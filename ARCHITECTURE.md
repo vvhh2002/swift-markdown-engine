@@ -66,8 +66,9 @@ or platform services such as `NSImage` and `LatexRenderer`.
 `MarkdownEngineUIKit` is a first iPadOS/iOS adapter built around `UITextView`.
 It supports live semantic styling through the core planner, headings,
 emphasis, links/wiki-links, inline/fenced code, task checkbox attributes,
-basic list paragraph styling, and syntax-token color mapping via
-`UIKitTheme`.
+basic list paragraph styling, shared typing shortcuts for Markdown pairs,
+lists, horizontal rules, and code fences, and syntax-token color mapping
+via `UIKitTheme`.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,

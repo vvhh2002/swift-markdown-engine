@@ -64,6 +64,60 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "  • item") == "  • ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "- [x] item") == "  - [ ] ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "3. [ ] item") == "4. [ ] ")
+    }
+
+    @Test func typingRulesMirrorSharedMarkdownShortcuts() throws {
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "-",
+            affectedRange: NSRange(location: 1, length: 0),
+            replacement: ">"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 1),
+            replacement: "→",
+            selectedRange: NSRange(location: 1, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "[",
+            affectedRange: NSRange(location: 1, length: 0),
+            replacement: "["
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 1, length: 0),
+            replacement: "[]]",
+            selectedRange: NSRange(location: 2, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "-",
+            affectedRange: NSRange(location: 1, length: 0),
+            replacement: " "
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 1),
+            replacement: "\t• ",
+            selectedRange: NSRange(location: 3, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "```swift",
+            affectedRange: NSRange(location: 8, length: 0),
+            replacement: "\n"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 8, length: 0),
+            replacement: "\n\n```",
+            selectedRange: NSRange(location: 9, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "- [x] item",
+            affectedRange: NSRange(location: 10, length: 0),
+            replacement: "\n"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 10, length: 0),
+            replacement: "\n  - [ ] ",
+            selectedRange: NSRange(location: 19, length: 0)
+        ))
     }
 
     @Test func stylePlannerEmitsSemanticStylesWithoutPlatformTypes() {

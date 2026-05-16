@@ -32,16 +32,25 @@ public enum MarkdownListRules {
         let markerRange = match.range(at: 1)
         guard markerRange.location != NSNotFound else { return nil }
         let marker = nsLine.substring(with: markerRange)
+        let trimmedMarker = marker.trimmingCharacters(in: .whitespaces)
         let whitespaceRange = leadingWhitespaceRegex.firstMatch(in: line, range: fullRange)?.range
             ?? NSRange(location: 0, length: 0)
         let whitespace = nsLine.substring(with: whitespaceRange)
         guard indentLevel(from: whitespace) <= maximumNestingLevel else { return nil }
+        let hasCheckbox = marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil
 
         if let ordered = marker.range(of: #"(\d+)\."#, options: .regularExpression) {
             let numberText = String(marker[ordered]).dropLast()
             let nextNumber = (Int(numberText) ?? 0) + 1
-            return "\(whitespace)\(nextNumber). "
+            return hasCheckbox
+                ? "\(whitespace)\(nextNumber). [ ] "
+                : "\(whitespace)\(nextNumber). "
         }
-        return "\(whitespace)• "
+
+        let bulletChar = trimmedMarker.contains("•") ? "•" : "-"
+        let prefixIndent = whitespace.isEmpty ? "  " : whitespace
+        return hasCheckbox
+            ? "\(prefixIndent)\(bulletChar) [ ] "
+            : "\(prefixIndent)\(bulletChar) "
     }
 }

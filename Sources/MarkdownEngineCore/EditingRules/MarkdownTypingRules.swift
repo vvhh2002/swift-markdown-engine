@@ -1,0 +1,298 @@
+//
+//  MarkdownTypingRules.swift
+//  MarkdownEngineCore
+//
+//  Platform-neutral text edits for Markdown typing shortcuts.
+//
+
+import Foundation
+
+public struct MarkdownTextEdit: Sendable, Equatable {
+    public let range: NSRange
+    public let replacement: String
+    public let selectedRange: NSRange
+
+    public init(range: NSRange, replacement: String, selectedRange: NSRange) {
+        self.range = range
+        self.replacement = replacement
+        self.selectedRange = selectedRange
+    }
+}
+
+public enum MarkdownTypingRules {
+    public static func edit(
+        for text: String,
+        affectedRange: NSRange,
+        replacement: String,
+        configuration: MarkdownCoreConfiguration = .default,
+        horizontalRuleFillColumnCount: Int? = nil
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard affectedRange.location <= nsText.length else { return nil }
+
+        let safeRange = NSRange(
+            location: min(affectedRange.location, nsText.length),
+            length: min(affectedRange.length, max(0, nsText.length - min(affectedRange.location, nsText.length)))
+        )
+        let insertionLocation = safeRange.location
+        let isInCodeBlock = text.contains("`")
+            ? MarkdownDetection.isInsideCodeBlock(location: insertionLocation, in: text)
+            : false
+
+        if replacement == ">" && safeRange.length == 0 && !isInCodeBlock {
+            return arrowReplacementEdit(in: nsText, insertionLocation: insertionLocation)
+        }
+
+        if replacement == "[" {
+            return bracketEdit(
+                in: nsText,
+                affectedRange: safeRange,
+                insertionLocation: insertionLocation,
+                autoClosePairsEnabled: configuration.lists.autoClosePairsEnabled
+            )
+        }
+
+        if replacement == "(" || replacement == "{" {
+            guard configuration.lists.autoClosePairsEnabled else { return nil }
+            let close = replacement == "(" ? ")" : "}"
+            return autoPairEdit(open: replacement, close: close, affectedRange: safeRange)
+        }
+
+        if replacement == "\t" && !isInCodeBlock {
+            return listIndentEdit(
+                in: nsText,
+                affectedRange: safeRange,
+                insertionLocation: insertionLocation,
+                configuration: configuration
+            )
+        }
+
+        if replacement == " " && !isInCodeBlock {
+            return listMarkerExpansionEdit(
+                in: nsText,
+                insertionLocation: insertionLocation,
+                configuration: configuration
+            )
+        }
+
+        if replacement == "\n" {
+            return newlineEdit(
+                in: nsText,
+                affectedRange: safeRange,
+                insertionLocation: insertionLocation,
+                isInCodeBlock: isInCodeBlock,
+                configuration: configuration,
+                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount
+            )
+        }
+
+        return nil
+    }
+
+    private static func arrowReplacementEdit(in text: NSString, insertionLocation: Int) -> MarkdownTextEdit? {
+        guard insertionLocation > 0 else { return nil }
+        let previousCharRange = NSRange(location: insertionLocation - 1, length: 1)
+        guard text.substring(with: previousCharRange) == "-" else { return nil }
+        return MarkdownTextEdit(
+            range: previousCharRange,
+            replacement: "→",
+            selectedRange: NSRange(location: insertionLocation, length: 0)
+        )
+    }
+
+    private static func bracketEdit(
+        in text: NSString,
+        affectedRange: NSRange,
+        insertionLocation: Int,
+        autoClosePairsEnabled: Bool
+    ) -> MarkdownTextEdit? {
+        if insertionLocation > 0 {
+            let previousRange = NSRange(location: insertionLocation - 1, length: 1)
+            if text.substring(with: previousRange) == "[" {
+                let hasAutoCloseBracket = insertionLocation < text.length
+                    && text.substring(with: NSRange(location: insertionLocation, length: 1)) == "]"
+                let range = hasAutoCloseBracket
+                    ? NSRange(location: insertionLocation - 1, length: 2)
+                    : affectedRange
+                return MarkdownTextEdit(
+                    range: range,
+                    replacement: hasAutoCloseBracket ? "[[]]" : "[]]",
+                    selectedRange: NSRange(location: insertionLocation + 1, length: 0)
+                )
+            }
+        }
+
+        guard autoClosePairsEnabled else { return nil }
+        return autoPairEdit(open: "[", close: "]", affectedRange: affectedRange)
+    }
+
+    private static func autoPairEdit(open: String, close: String, affectedRange: NSRange) -> MarkdownTextEdit {
+        MarkdownTextEdit(
+            range: affectedRange,
+            replacement: "\(open)\(close)",
+            selectedRange: NSRange(location: affectedRange.location + open.utf16.count, length: 0)
+        )
+    }
+
+    private static func listIndentEdit(
+        in text: NSString,
+        affectedRange: NSRange,
+        insertionLocation: Int,
+        configuration: MarkdownCoreConfiguration
+    ) -> MarkdownTextEdit? {
+        guard configuration.lists.helpersEnabled else { return nil }
+        let currentLineRange = text.lineRange(for: NSRange(location: min(insertionLocation, text.length), length: 0))
+        let currentLine = text.substring(with: currentLineRange)
+        let fullLineRange = NSRange(location: 0, length: (currentLine as NSString).length)
+        let isListLine = MarkdownListRules.listRegex.firstMatch(in: currentLine, range: fullLineRange) != nil
+        let isDashPrefix = MarkdownListRules.dashNoSpaceRegex.firstMatch(in: currentLine, range: fullLineRange) != nil
+        guard isListLine || isDashPrefix else { return nil }
+        guard listIndentLevel(in: currentLine) < configuration.lists.maximumNestingLevel else { return nil }
+
+        return MarkdownTextEdit(
+            range: NSRange(location: currentLineRange.location, length: 0),
+            replacement: "\t",
+            selectedRange: NSRange(location: insertionLocation + 1, length: 0)
+        )
+    }
+
+    private static func listMarkerExpansionEdit(
+        in text: NSString,
+        insertionLocation: Int,
+        configuration: MarkdownCoreConfiguration
+    ) -> MarkdownTextEdit? {
+        guard configuration.lists.helpersEnabled, insertionLocation > 0 else { return nil }
+        let previousCharRange = NSRange(location: insertionLocation - 1, length: 1)
+        let currentLineRange = text.lineRange(for: NSRange(location: insertionLocation - 1, length: 0))
+        let currentLine = text.substring(with: currentLineRange)
+        let fullLineRange = NSRange(location: 0, length: (currentLine as NSString).length)
+
+        if let match = MarkdownListRules.numberRegex.firstMatch(in: currentLine, range: fullLineRange) {
+            let number = (currentLine as NSString).substring(with: match.range(at: 1))
+            let markerRange = NSRange(
+                location: currentLineRange.location + match.range.location,
+                length: match.range.length
+            )
+            let replacement = "\t\(number). "
+            return MarkdownTextEdit(
+                range: markerRange,
+                replacement: replacement,
+                selectedRange: NSRange(location: markerRange.location + replacement.utf16.count, length: 0)
+            )
+        }
+
+        guard text.substring(with: previousCharRange) == "-" else { return nil }
+        let beforePreviousIndex = insertionLocation - 2
+        let isAtLineStart = beforePreviousIndex < 0
+            || text.substring(with: NSRange(location: beforePreviousIndex, length: 1)) == "\n"
+        guard isAtLineStart else { return nil }
+        return MarkdownTextEdit(
+            range: previousCharRange,
+            replacement: "\t• ",
+            selectedRange: NSRange(location: previousCharRange.location + 3, length: 0)
+        )
+    }
+
+    private static func newlineEdit(
+        in nsText: NSString,
+        affectedRange: NSRange,
+        insertionLocation: Int,
+        isInCodeBlock: Bool,
+        configuration: MarkdownCoreConfiguration,
+        horizontalRuleFillColumnCount: Int?
+    ) -> MarkdownTextEdit? {
+        let currentLineRange = nsText.lineRange(for: NSRange(location: min(insertionLocation, nsText.length), length: 0))
+        let currentLineWithNewline = nsText.substring(with: currentLineRange)
+        let currentLine = currentLineWithNewline.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if currentLine.range(of: #"^-{3,}$"#, options: .regularExpression) != nil,
+           let horizontalRuleFillColumnCount {
+            let fullLine = String(repeating: "-", count: max(horizontalRuleFillColumnCount, 3))
+            return MarkdownTextEdit(
+                range: currentLineRange,
+                replacement: "\(fullLine)\n",
+                selectedRange: NSRange(location: currentLineRange.location + fullLine.utf16.count + 1, length: 0)
+            )
+        }
+
+        if currentLine.range(of: #"^```\w*$"#, options: .regularExpression) != nil {
+            let textBeforeLine = nsText.substring(to: currentLineRange.location)
+            let openingCount = textBeforeLine.components(separatedBy: "```").count - 1
+            let afterLineStart = currentLineRange.location + currentLineRange.length
+            let hasClosingAfter = afterLineStart < nsText.length
+                && nsText.substring(from: afterLineStart).contains("```")
+            let lineEnd = currentLineRange.location + max(0, currentLineRange.length - 1)
+            let cursorAtLineEnd = affectedRange.location >= lineEnd
+
+            if openingCount.isMultiple(of: 2), cursorAtLineEnd, !hasClosingAfter {
+                return MarkdownTextEdit(
+                    range: affectedRange,
+                    replacement: "\n\n```",
+                    selectedRange: NSRange(location: insertionLocation + 1, length: 0)
+                )
+            }
+        }
+
+        guard configuration.lists.helpersEnabled && !isInCodeBlock else { return nil }
+        return listContinuationEdit(
+            in: nsText,
+            currentLineRange: currentLineRange,
+            affectedRange: affectedRange,
+            maximumNestingLevel: configuration.lists.maximumNestingLevel
+        )
+    }
+
+    private static func listContinuationEdit(
+        in text: NSString,
+        currentLineRange: NSRange,
+        affectedRange: NSRange,
+        maximumNestingLevel: Int
+    ) -> MarkdownTextEdit? {
+        let listLine = text.substring(with: currentLineRange)
+        let fullLineRange = NSRange(location: 0, length: (listLine as NSString).length)
+        guard let match = MarkdownListRules.listRegex.firstMatch(in: listLine, range: fullLineRange) else {
+            return nil
+        }
+
+        let contentStart = match.range.location + match.range.length
+        let contentLength = max(0, (listLine as NSString).length - contentStart)
+        let contentText = (listLine as NSString)
+            .substring(with: NSRange(location: contentStart, length: contentLength))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if contentText.isEmpty {
+            let removalLengthRaw = match.range.location + match.range.length
+            let lineEnd = currentLineRange.location + currentLineRange.length
+            let hasNewline = currentLineRange.length > 0
+                && lineEnd <= text.length
+                && text.substring(with: NSRange(location: lineEnd - 1, length: 1)) == "\n"
+            let maxBodyLength = hasNewline ? currentLineRange.length - 1 : currentLineRange.length
+            let removalLength = min(removalLengthRaw, maxBodyLength)
+            return MarkdownTextEdit(
+                range: NSRange(location: currentLineRange.location, length: removalLength),
+                replacement: "",
+                selectedRange: NSRange(location: currentLineRange.location, length: 0)
+            )
+        }
+
+        guard let prefix = MarkdownListRules.listContinuationPrefix(
+            for: listLine,
+            maximumNestingLevel: maximumNestingLevel
+        ) else { return nil }
+        let replacement = "\n\(prefix)"
+        return MarkdownTextEdit(
+            range: affectedRange,
+            replacement: replacement,
+            selectedRange: NSRange(location: affectedRange.location + replacement.utf16.count, length: 0)
+        )
+    }
+
+    private static func listIndentLevel(in line: String) -> Int {
+        let fullLineRange = NSRange(location: 0, length: (line as NSString).length)
+        let whitespaceRange = MarkdownListRules.leadingWhitespaceRegex
+            .firstMatch(in: line, range: fullLineRange)?
+            .range ?? NSRange(location: 0, length: 0)
+        let whitespace = (line as NSString).substring(with: whitespaceRange)
+        return MarkdownListRules.indentLevel(from: whitespace)
+    }
+}

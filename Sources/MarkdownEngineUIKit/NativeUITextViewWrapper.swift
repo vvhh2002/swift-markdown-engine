@@ -114,8 +114,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             replacementText text: String
         ) -> Bool {
             guard let nativeTextView = textView as? NativeUITextView else { return true }
-            if text == "\n",
-               handleListContinuation(in: nativeTextView, range: range) {
+            if let edit = MarkdownTypingRules.edit(
+                for: nativeTextView.text ?? "",
+                affectedRange: range,
+                replacement: text,
+                configuration: nativeTextView.markdownConfiguration.core,
+                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: nativeTextView)
+            ) {
+                apply(edit, to: nativeTextView)
                 return false
             }
             return true
@@ -202,54 +208,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             isApplyingText = false
         }
 
-        private func handleListContinuation(
-            in textView: NativeUITextView,
-            range: NSRange
-        ) -> Bool {
-            let nsText = (textView.text ?? "") as NSString
-            guard range.location <= nsText.length else { return false }
-
-            let currentLineRange = nsText.lineRange(for: NSRange(location: range.location, length: 0))
-            let currentLine = nsText.substring(with: currentLineRange)
-            let localCaret = max(0, range.location - currentLineRange.location)
-            let beforeCaretRange = NSRange(location: 0, length: min(localCaret, (currentLine as NSString).length))
-            let beforeCaret = (currentLine as NSString).substring(with: beforeCaretRange)
-            let fullLineRange = NSRange(location: 0, length: (currentLine as NSString).length)
-
-            guard let match = MarkdownListRules.listRegex.firstMatch(in: currentLine, range: fullLineRange) else {
-                return false
-            }
-
-            let markerEnd = match.range(at: 1).location + match.range(at: 1).length
-            let contentBeforeCaret = localCaret > markerEnd
-                ? (currentLine as NSString).substring(with: NSRange(location: markerEnd, length: localCaret - markerEnd))
-                : ""
-
-            if contentBeforeCaret.trimmingCharacters(in: .whitespaces).isEmpty,
-               beforeCaret.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count <= markerEnd {
-                textView.textStorage.replaceCharacters(
-                    in: NSRange(location: currentLineRange.location, length: localCaret),
-                    with: ""
-                )
-                textView.selectedRange = NSRange(location: currentLineRange.location, length: 0)
-                syncStorageState(from: textView)
-                restyle(textView)
-                return true
-            }
-
-            guard let prefix = MarkdownListRules.listContinuationPrefix(for: currentLine) else {
-                return false
-            }
-
-            let insertion = "\n\(prefix)"
-            textView.textStorage.replaceCharacters(in: range, with: insertion)
-            textView.selectedRange = NSRange(
-                location: range.location + insertion.utf16.count,
-                length: 0
-            )
+        private func apply(_ edit: MarkdownTextEdit, to textView: NativeUITextView) {
+            textView.textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
+            textView.selectedRange = edit.selectedRange
             syncStorageState(from: textView)
             restyle(textView)
-            return true
+        }
+
+        private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
+            let availableWidth = textView.bounds.width
+                - textView.textContainerInset.left
+                - textView.textContainerInset.right
+            guard availableWidth > 0 else { return nil }
+            let hyphenWidth = ("-" as NSString).size(withAttributes: [.font: textView.baseMarkdownFont]).width
+            guard hyphenWidth > 0 else { return nil }
+            return Int(availableWidth / hyphenWidth)
         }
     }
 }
