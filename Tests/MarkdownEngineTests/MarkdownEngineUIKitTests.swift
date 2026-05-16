@@ -152,6 +152,39 @@ struct MarkdownEngineUIKitTests {
         #expect(selections.first?.code.contains("let value = 1") == true)
     }
 
+    @MainActor
+    @Test func uiKitCoordinatorSuppressesAutocorrectionInsideTechnicalTokens() {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = "`code` plain [[Node]]"
+
+        textView.selectedRange = NSRange(location: 2, length: 0)
+        coordinator.restyle(textView)
+        #expect(textView.autocorrectionType == .no)
+        #expect(textView.spellCheckingType == .no)
+        #expect(textView.smartQuotesType == .no)
+        #expect(textView.smartDashesType == .no)
+
+        textView.selectedRange = NSRange(location: 8, length: 0)
+        coordinator.restyle(textView)
+        #expect(textView.autocorrectionType == .yes)
+        #expect(textView.spellCheckingType == .yes)
+        #expect(textView.smartQuotesType == .yes)
+        #expect(textView.smartDashesType == .no)
+
+        textView.selectedRange = NSRange(location: 17, length: 0)
+        coordinator.restyle(textView)
+        #expect(textView.autocorrectionType == .no)
+        #expect(textView.spellCheckingType == .no)
+    }
+
     @Test func uiKitAppliesImageAndLatexAttachments() throws {
         let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
         MarkdownStyleApplierUIKit.apply(

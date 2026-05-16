@@ -74,6 +74,8 @@ protocols, maps Core attachment plans to `NSTextAttachment`, and mirrors the
 macOS paste pipeline for image embeds, sanitized text, and text file URLs.
 Inline wiki-link/image selection state and replacement requests are shared as
 Core models so UIKit can drive the same autocomplete/rename flows as AppKit.
+UIKit also follows the AppKit spelling/autocorrection suppression policy while
+the caret is inside code, LaTeX, links, wiki-links, or image embeds.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,

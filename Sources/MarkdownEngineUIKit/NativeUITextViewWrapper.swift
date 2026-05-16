@@ -61,6 +61,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.isEditable = isEditable
         textView.isSelectable = true
+        textView.autocorrectionType = .yes
+        textView.spellCheckingType = .yes
+        textView.smartQuotesType = .yes
+        textView.smartDashesType = .no
         textView.onPasteImage = onPasteImage
         textView.alwaysBounceVertical = true
         textView.textContainerInset = UIEdgeInsets(
@@ -157,6 +161,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private var busObserverTokens: [NSObjectProtocol] = []
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
+        private var cachedSpellingDisabled: Bool?
 
         init(
             text: Binding<String>,
@@ -364,6 +369,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 tokens: tokens,
                 in: nsText
             )
+            updateAutocorrectionSettings(nativeTextView, tokens: tokens)
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:)
@@ -499,6 +505,35 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let hyphenWidth = ("-" as NSString).size(withAttributes: [.font: textView.baseMarkdownFont]).width
             guard hyphenWidth > 0 else { return nil }
             return Int(availableWidth / hyphenWidth)
+        }
+
+        private func updateAutocorrectionSettings(_ textView: NativeUITextView, tokens: [MarkdownToken]) {
+            let text = textView.text ?? ""
+            let nsText = text as NSString
+            let caretLocation = min(textView.selectedRange.location, nsText.length)
+            let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+            let latexTokens = tokens.filter { $0.kind == .inlineLatex || $0.kind == .blockLatex }
+            let inSuppressedInlineToken = tokens.contains { token in
+                guard token.kind == .wikiLink || token.kind == .link || token.kind == .imageEmbed else {
+                    return false
+                }
+                return NSLocationInRange(caretLocation, token.range)
+            }
+            let shouldDisableSpelling = MarkdownDetection.isInsideCodeBlock(
+                location: caretLocation,
+                codeTokens: codeTokens
+            ) || MarkdownDetection.isInsideLatex(
+                location: caretLocation,
+                latexTokens: latexTokens
+            ) || inSuppressedInlineToken
+
+            guard cachedSpellingDisabled != shouldDisableSpelling else { return }
+            cachedSpellingDisabled = shouldDisableSpelling
+
+            textView.autocorrectionType = shouldDisableSpelling ? .no : .yes
+            textView.spellCheckingType = shouldDisableSpelling ? .no : .yes
+            textView.smartQuotesType = shouldDisableSpelling ? .no : .yes
+            textView.smartDashesType = .no
         }
 
         private func inlineSelectionState(in textView: NativeUITextView) -> InlineSelectionState? {
