@@ -9,6 +9,7 @@
 import Foundation
 import Highlighter
 import MarkdownEngineCore
+import MarkdownEngineUIKit
 import UIKit
 
 /// A UIKit/iPadOS ``SyntaxHighlightingService`` backed by HighlighterSwift.
@@ -17,29 +18,52 @@ import UIKit
 /// encodes HighlighterSwift foreground colors into deterministic token-kind
 /// strings; ``MarkdownStyleApplierUIKit`` decodes those strings back into
 /// `UIColor` while preserving the platform-neutral Core protocol.
-public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService, @unchecked Sendable {
+public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService, UIKitUserInterfaceStyleAwareSyntaxHighlighter, @unchecked Sendable {
     private let highlighter: Highlighter?
-    private let theme: String
+    private let lightTheme: String
+    private let darkTheme: String
+    private let autoSwitchAppearance: Bool
     private let cacheLock = NSLock()
+    private var currentTheme: String = ""
+    private var currentUserInterfaceStyle: UIUserInterfaceStyle
     private var highlightCache: [String: [SyntaxHighlightSpan]] = [:]
     private var unsupportedLanguages: Set<String> = []
 
-    public init(theme: String = "atom-one-light") {
+    public init(
+        lightTheme: String = "atom-one-light",
+        darkTheme: String = "atom-one-dark",
+        autoSwitchAppearance: Bool = true
+    ) {
         self.highlighter = Highlighter()
-        self.theme = theme
-        self.highlighter?.setTheme(theme)
+        self.lightTheme = lightTheme
+        self.darkTheme = darkTheme
+        self.autoSwitchAppearance = autoSwitchAppearance
+        self.currentUserInterfaceStyle = UITraitCollection.current.userInterfaceStyle
+        applyAppearanceTheme()
+    }
+
+    public convenience init(theme: String) {
+        self.init(lightTheme: theme, darkTheme: theme, autoSwitchAppearance: false)
     }
 
     public func clearCache() {
         cacheLock.lock()
         highlightCache.removeAll()
+        unsupportedLanguages.removeAll()
         cacheLock.unlock()
     }
 
+    public func updateUserInterfaceStyle(_ style: UIUserInterfaceStyle) {
+        currentUserInterfaceStyle = style
+        applyAppearanceTheme()
+    }
+
     public func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        applyAppearanceTheme()
         guard let highlighter else { return [] }
         let normalizedLanguage = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let languageKey = normalizedLanguage?.isEmpty == false ? normalizedLanguage! : "auto"
+        let theme = currentTheme
         let cacheKey = "\(theme)|\(languageKey)|\(code)"
 
         cacheLock.lock()
@@ -81,6 +105,23 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService, @unch
         highlightCache[cacheKey] = spans
         cacheLock.unlock()
         return spans
+    }
+
+    private func applyAppearanceTheme() {
+        guard let highlighter else { return }
+        let theme = resolvedTheme()
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard currentTheme != theme else { return }
+        currentTheme = theme
+        highlighter.setTheme(theme)
+        highlightCache.removeAll()
+        unsupportedLanguages.removeAll()
+    }
+
+    private func resolvedTheme() -> String {
+        guard autoSwitchAppearance else { return lightTheme }
+        return currentUserInterfaceStyle == .dark ? darkTheme : lightTheme
     }
 
     public static func tokenKind(for color: UIColor) -> String {

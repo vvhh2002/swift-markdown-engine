@@ -67,8 +67,8 @@ The package ships multiple library products — add only what you need:
 | `MarkdownEngineAppKit` | You want the native macOS editor adapter directly. |
 | `MarkdownEngineUIKit` | You want the iOS/iPadOS `UITextView` adapter MVP. |
 | `MarkdownEngine` | You want the legacy macOS import surface. Re-exports AppKit + Core. |
-| `MarkdownEngineCodeBlocks` | You want the AppKit HighlighterSwift bridge. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
-| `MarkdownEngineLatex` | You want the AppKit SwiftMath bridge. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
+| `MarkdownEngineCodeBlocks` | You want the AppKit/UIKit HighlighterSwift bridges. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
+| `MarkdownEngineLatex` | You want the AppKit/UIKit SwiftMath bridges. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
 
 ## Quick Start
 
@@ -111,15 +111,16 @@ struct EditorScreen: View {
 
 ### Service Protocols
 
-The engine talks to your app through four service protocols, each with
-a no-op default so you only implement what you actually need:
+The engine talks to your app through service protocols, each with a
+no-op default so you only implement what you actually need. AppKit and
+UIKit use matching roles with platform-native image/theme types.
 
 | Protocol | What you supply | Ready-made bridge / suggested library |
 |---|---|---|
 | `WikiLinkResolver` | Resolve a `[[Name]]` to a stable opaque id | (your data model) |
-| `EmbeddedImageProvider` | Look up an `NSImage` for `![[Name]]` | (your asset store) |
-| `SyntaxHighlighter` | Highlight code blocks for a given language | **`HighlighterSwiftBridge`** ([recommended](#code-blocks)) — built on [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) |
-| `LatexRenderer` | Render a LaTeX string to an `NSImage` | **`SwiftMathBridge`** ([recommended](#latex-rendering)) — built on [SwiftMath](https://github.com/mgriebling/SwiftMath) |
+| `EmbeddedImageProvider` | Look up an `NSImage` / `UIImage` for `![[Name]]` | (your asset store) |
+| `SyntaxHighlighter` / `SyntaxHighlightingService` | Highlight code blocks for a given language | **`HighlighterSwiftBridge`** / **`UIKitHighlighterSwiftBridge`** ([recommended](#code-blocks)) — built on [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) |
+| `LatexRenderer` | Render a LaTeX string to an `NSImage` / `UIImage` | **`SwiftMathBridge`** / **`UIKitSwiftMathBridge`** ([recommended](#latex-rendering)) — built on [SwiftMath](https://github.com/mgriebling/SwiftMath) |
 
 Implement what you need and pass it through `MarkdownEditorServices`:
 
@@ -141,7 +142,7 @@ Each protocol and its no-op default are documented in DocC.
 ### Code Blocks
 
 **Recommended path: depend on the `MarkdownEngineCodeBlocks` product
-and use the bundled `HighlighterSwiftBridge`.** Rolling your own
+and use the bundled HighlighterSwift bridge for your platform.** Rolling your own
 `SyntaxHighlighter` has subtle footguns the bridge already handles —
 line-height metrics across light/dark themes, appearance-change
 observation, layout-pass timing, font name extraction from the theme,
@@ -152,24 +153,34 @@ specifically need a non-HighlighterSwift library.
 import MarkdownEngineCodeBlocks
 
 var configuration = MarkdownEditorConfiguration.default
+#if os(macOS)
 configuration.services = MarkdownEditorServices(
     syntaxHighlighter: HighlighterSwiftBridge()
 )
+#else
+configuration.services = MarkdownEditorServices(
+    syntaxHighlighter: UIKitHighlighterSwiftBridge()
+)
+#endif
 ```
 
-The bridge auto-switches between `atom-one-light` and `atom-one-dark`
-with system appearance. Different theme names or a pinned single theme
-are configurable via init params — see DocC.
+The AppKit bridge auto-switches between `atom-one-light` and
+`atom-one-dark` with system appearance. The UIKit bridge accepts the
+same light/dark theme names and is updated from the host `UITextView`
+trait collection so iPadOS color-appearance changes restyle code blocks.
+Different theme names or a pinned single theme are configurable via init
+params — see DocC.
 
 Need a different highlighter library entirely? Implement
-`SyntaxHighlighter` yourself (see [Service Protocols](#service-protocols)
-above for the declaration) and reference the bundled bridge in
+`SyntaxHighlighter` (AppKit) or `SyntaxHighlightingService` (UIKit)
+yourself (see [Service Protocols](#service-protocols) above for the
+declaration) and reference the bundled bridge in
 `Sources/MarkdownEngineCodeBlocks/` as a working example.
 
 ### LaTeX Rendering
 
 **Recommended path: depend on the `MarkdownEngineLatex` product and use
-the bundled `SwiftMathBridge`.** Hand-rolling a `LatexRenderer` has
+the bundled SwiftMath bridge for your platform.** Hand-rolling a `LatexRenderer` has
 real footguns the bridge already handles — appearance-aware text color,
 zero-sized output guards (`lockFocus` crashes on 0×0 images),
 window-vs-NSApp appearance distinction, single-letter padding, and an
@@ -179,9 +190,15 @@ internal cache keyed by (latex, font size, appearance, theme color).
 import MarkdownEngineLatex
 
 var configuration = MarkdownEditorConfiguration.default
+#if os(macOS)
 configuration.services = MarkdownEditorServices(
     latex: SwiftMathBridge()
 )
+#else
+configuration.services = MarkdownEditorServices(
+    latex: UIKitSwiftMathBridge()
+)
+#endif
 ```
 
 The bridge uses the Latin Modern math font and tints formulas with

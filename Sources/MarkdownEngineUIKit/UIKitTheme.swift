@@ -68,6 +68,18 @@ public struct MarkdownEditorBus: Sendable {
     public static let `default` = MarkdownEditorBus()
 }
 
+/// Optional UIKit-side hook for syntax highlighters that need the host view's
+/// current color appearance before producing token spans.
+public protocol UIKitUserInterfaceStyleAwareSyntaxHighlighter: SyntaxHighlightingService {
+    func updateUserInterfaceStyle(_ style: UIUserInterfaceStyle)
+}
+
+/// Optional UIKit-side hook for syntax highlighters that can notify the editor
+/// when their appearance source changes outside normal UIKit trait updates.
+public protocol SyntaxHighlightingAppearanceObservable: SyntaxHighlightingService {
+    var appearanceDidChangeNotification: Notification.Name? { get }
+}
+
 public protocol EmbeddedImageProvider: Sendable {
     func image(for reference: EmbeddedImageRequest) -> UIImage?
     func fingerprint() -> AnyHashable

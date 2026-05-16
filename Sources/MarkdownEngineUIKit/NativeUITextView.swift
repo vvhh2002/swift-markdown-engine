@@ -8,6 +8,7 @@ public final class NativeUITextView: UITextView {
     public var isRestylingMarkdown = false
     public var performMarkdownBacktab: (() -> Void)?
     public var onPasteImage: ((UIPasteboard) -> String?)?
+    public var onColorAppearanceChange: (() -> Void)?
 
     public override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
@@ -21,6 +22,15 @@ public final class NativeUITextView: UITextView {
 
     @objc private func handleMarkdownBacktabCommand(_ command: UIKeyCommand) {
         performMarkdownBacktab?()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard let previousTraitCollection,
+              previousTraitCollection.hasDifferentColorAppearance(comparedTo: traitCollection) else {
+            return
+        }
+        onColorAppearanceChange?()
     }
 
     public override func paste(_ sender: Any?) {

@@ -39,6 +39,18 @@ struct MarkdownEngineUIKitTests {
         #expect(attrs[.foregroundColor] is UIColor)
     }
 
+    @Test func uiKitHighlighterBridgeAcceptsAppearanceUpdates() {
+        let highlighter = UIKitHighlighterSwiftBridge(
+            lightTheme: "atom-one-light",
+            darkTheme: "atom-one-dark"
+        )
+
+        highlighter.updateUserInterfaceStyle(.dark)
+        let spans = highlighter.highlight(code: "let value = 1", language: "swift")
+
+        #expect(!spans.isEmpty)
+    }
+
     @Test func uiKitSwiftMathBridgeRendersLatexImage() throws {
         let renderer = UIKitSwiftMathBridge()
         let result = try #require(renderer.render(
@@ -223,6 +235,35 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitCoordinatorRestylesAfterHighlighterAppearanceChange() async throws {
+        let notificationName = Notification.Name("syntax.appearance.changed")
+        let highlighter = CountingUIKitSyntaxHighlighter(notificationName: notificationName)
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = "```swift\nlet value = 1\n```"
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(syntaxHighlighter: highlighter)
+        )
+
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+        coordinator.restyle(textView)
+        let callCountBeforeNotification = highlighter.highlightCallCount
+
+        NotificationCenter.default.post(name: notificationName, object: nil)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(highlighter.highlightCallCount > callCountBeforeNotification)
+        #expect(highlighter.userInterfaceStyles.last == textView.traitCollection.userInterfaceStyle)
+    }
+
+    @MainActor
     @Test func uiKitCoordinatorSuppressesAutocorrectionInsideTechnicalTokens() {
         var storageText = ""
         var isWikiLinkActive = false
@@ -340,6 +381,31 @@ private struct FixedUIKitLatexRenderer: LatexRenderer {
             size: CGSize(width: 10, height: 8),
             baselineOffset: -2
         )
+    }
+}
+
+private final class CountingUIKitSyntaxHighlighter: SyntaxHighlightingService,
+    SyntaxHighlightingAppearanceObservable,
+    UIKitUserInterfaceStyleAwareSyntaxHighlighter,
+    @unchecked Sendable {
+    let appearanceDidChangeNotification: Notification.Name?
+    private(set) var highlightCallCount = 0
+    private(set) var userInterfaceStyles: [UIUserInterfaceStyle] = []
+
+    init(notificationName: Notification.Name) {
+        self.appearanceDidChangeNotification = notificationName
+    }
+
+    func updateUserInterfaceStyle(_ style: UIUserInterfaceStyle) {
+        userInterfaceStyles.append(style)
+    }
+
+    func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        highlightCallCount += 1
+        return [SyntaxHighlightSpan(
+            range: NSRange(location: 0, length: min(3, (code as NSString).length)),
+            tokenKind: "keyword"
+        )]
     }
 }
 #endif

@@ -52,6 +52,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard let textView, let coordinator else { return }
             coordinator.handleBacktab(in: textView)
         }
+        textView.onColorAppearanceChange = { [weak textView, weak coordinator = context.coordinator] in
+            guard let textView, let coordinator else { return }
+            coordinator.handleColorAppearanceChange(in: textView)
+        }
         let checkboxTapRecognizer = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:))
@@ -159,6 +163,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var documentId: String = "default"
         var lastAppliedInlineReplacementID: UUID?
         private var busObserverTokens: [NSObjectProtocol] = []
+        private var highlighterAppearanceObserverToken: NSObjectProtocol?
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
         private var cachedSpellingDisabled: Bool?
@@ -177,10 +182,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         deinit {
             unsubscribeFromBusNotifications()
+            unsubscribeFromHighlighterAppearanceNotification()
         }
 
         func configure(configuration: MarkdownEditorConfiguration, textView: NativeUITextView) {
             unsubscribeFromBusNotifications()
+            unsubscribeFromHighlighterAppearanceNotification()
+            updateSyntaxHighlighterAppearance(for: textView)
             let center = NotificationCenter.default
             let bus = configuration.services.bus
 
@@ -263,6 +271,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
                 busObserverTokens.append(token)
             }
+
+            if let observable = configuration.services.syntaxHighlighter as? any SyntaxHighlightingAppearanceObservable,
+               let name = observable.appearanceDidChangeNotification {
+                highlighterAppearanceObserverToken = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    self.handleHighlighterAppearanceChange(notification, in: textView)
+                }
+            }
         }
 
         func wikiLinkID(for range: NSRange) -> String? {
@@ -278,6 +298,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             isWikiLinkActive = false
             onInlineSelectionChange?(nil)
             onCodeBlockSelectionChange?([])
+        }
+
+        func handleColorAppearanceChange(in textView: NativeUITextView) {
+            updateSyntaxHighlighterAppearance(for: textView)
+            restyle(textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
         }
 
         public func textViewDidChange(_ textView: UITextView) {
@@ -688,6 +715,28 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let center = NotificationCenter.default
             busObserverTokens.forEach(center.removeObserver(_:))
             busObserverTokens.removeAll()
+        }
+
+        private func unsubscribeFromHighlighterAppearanceNotification() {
+            if let highlighterAppearanceObserverToken {
+                NotificationCenter.default.removeObserver(highlighterAppearanceObserverToken)
+            }
+            highlighterAppearanceObserverToken = nil
+        }
+
+        private func handleHighlighterAppearanceChange(_ notification: Notification, in textView: NativeUITextView) {
+            if let sender = notification.object as? UITextView, sender !== textView {
+                return
+            }
+            handleColorAppearanceChange(in: textView)
+        }
+
+        private func updateSyntaxHighlighterAppearance(for textView: NativeUITextView) {
+            guard let highlighter = textView.markdownConfiguration.services.syntaxHighlighter
+                as? any UIKitUserInterfaceStyleAwareSyntaxHighlighter else {
+                return
+            }
+            highlighter.updateUserInterfaceStyle(textView.traitCollection.userInterfaceStyle)
         }
 
         private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) {
