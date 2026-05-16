@@ -115,10 +115,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             right: configuration.safeAreaInsets.trailing
         )
 
-        // Let NSTextView auto-initialize its own TextKit 2 stack via init(frame:).
-        let textView = NativeTextView(frame: .zero)
+        // Opt into TextKit 2 explicitly. `init(frame:)` can produce a TextKit 1
+        // stack on older supported macOS releases, leaving `textLayoutManager`
+        // nil at runtime.
+        let textView = NativeTextView(usingTextLayoutManager: true)
 
-        // Configure the auto-created text container.
+        // Configure the TextKit 2 text container.
         guard let textContainer = textView.textContainer,
               let textLayoutManager = textView.textLayoutManager else {
             fatalError("NSTextView did not create a TextKit 2 stack on this OS version")
