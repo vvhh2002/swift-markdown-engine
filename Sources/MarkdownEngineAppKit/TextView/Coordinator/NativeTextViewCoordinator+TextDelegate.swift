@@ -528,6 +528,26 @@ extension NativeTextViewCoordinator {
                 userInfo: ["isItalic": isSelectionItalic(in: nsText, range: selRange)]
             )
         }
+        if let name = bus.selectionTaskCheckboxAvailabilityDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let availability = MarkdownTaskEditingRules.availability(
+                for: sourceText,
+                selectedRange: sourceSelection
+            )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownTaskCheckboxAvailability.notificationUserInfoKey: availability,
+                MarkdownTaskCheckboxAvailability.canToggleUserInfoKey: availability.canToggle
+            ]
+            if let isChecked = availability.isChecked {
+                userInfo[MarkdownTaskCheckboxAvailability.isCheckedUserInfoKey] = isChecked
+            }
+            center.post(
+                name: name,
+                object: nil,
+                userInfo: userInfo
+            )
+        }
         if let name = bus.selectionTableEditAvailabilityDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

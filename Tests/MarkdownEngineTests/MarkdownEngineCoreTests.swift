@@ -231,6 +231,25 @@ struct MarkdownEngineCoreTests {
         ))
         #expect(uncheckedEdit.range == nsText.range(of: "[x]"))
         #expect(uncheckedEdit.replacement == "[ ]")
+
+        let uncheckedAvailability = MarkdownTaskEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "todo")
+        )
+        #expect(uncheckedAvailability.canToggle)
+        #expect(uncheckedAvailability.isChecked == false)
+
+        let checkedAvailability = MarkdownTaskEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "done")
+        )
+        #expect(checkedAvailability.canToggle)
+        #expect(checkedAvailability.isChecked == true)
+
+        #expect(MarkdownTaskEditingRules.availability(
+            for: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .none)
         #expect(MarkdownTaskEditingRules.toggleCheckboxEdit(
             for: "plain",
             selectedRange: NSRange(location: 0, length: 0)

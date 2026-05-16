@@ -305,6 +305,54 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionPostsTaskCheckboxAvailabilityInWysiwyg() throws {
+        let availabilityName = Notification.Name("task.availability.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: availabilityName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "- [x] Done"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionTaskCheckboxAvailabilityDidChange: availabilityName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Done"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let availability = try #require(
+            userInfo[MarkdownTaskCheckboxAvailability.notificationUserInfoKey] as? MarkdownTaskCheckboxAvailability
+        )
+
+        #expect(availability.canToggle)
+        #expect(availability.isChecked == true)
+        #expect(userInfo[MarkdownTaskCheckboxAvailability.canToggleUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownTaskCheckboxAvailability.isCheckedUserInfoKey] as? Bool == true)
+    }
+
+    @MainActor
     @Test func appKitTableAlignmentMenuReflectsCurrentColumnAlignment() {
         var storageText = ""
         var isWikiLinkActive = false
