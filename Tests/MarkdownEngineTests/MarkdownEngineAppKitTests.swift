@@ -401,6 +401,54 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionPostsListStateInWysiwyg() throws {
+        let stateName = Notification.Name("list.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "- [ ] Task"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionListDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Task"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let listState = try #require(
+            userInfo[MarkdownListSelectionState.notificationUserInfoKey] as? MarkdownListSelectionState
+        )
+
+        #expect(listState.kind == .task)
+        #expect(listState.isList)
+        #expect(userInfo[MarkdownListSelectionState.isListUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownListSelectionState.kindUserInfoKey] as? String == MarkdownListSelectionKind.task.rawValue)
+    }
+
+    @MainActor
     @Test func appKitTableAlignmentMenuReflectsCurrentColumnAlignment() {
         var storageText = ""
         var isWikiLinkActive = false

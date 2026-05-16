@@ -47,6 +47,7 @@ public struct MarkdownEditorBus: Sendable {
     public var selectionBoldDidChange: Notification.Name?
     public var selectionItalicDidChange: Notification.Name?
     public var selectionHeadingDidChange: Notification.Name?
+    public var selectionListDidChange: Notification.Name?
     public var selectionTaskCheckboxAvailabilityDidChange: Notification.Name?
     public var selectionTableEditAvailabilityDidChange: Notification.Name?
     public var findScrollToRange: Notification.Name?
@@ -61,6 +62,7 @@ public struct MarkdownEditorBus: Sendable {
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
+        selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
         selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
@@ -74,6 +76,7 @@ public struct MarkdownEditorBus: Sendable {
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
+        self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange
         self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
         self.findScrollToRange = findScrollToRange

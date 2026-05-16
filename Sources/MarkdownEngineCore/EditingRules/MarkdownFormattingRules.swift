@@ -29,6 +29,34 @@ public struct MarkdownHeadingSelectionState: Sendable, Equatable {
     public static let body = MarkdownHeadingSelectionState(level: nil)
 }
 
+public enum MarkdownListSelectionKind: String, Sendable, Equatable {
+    case unordered
+    case ordered
+    case task
+}
+
+public struct MarkdownListSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "listSelectionState"
+    public static let isListUserInfoKey = "isList"
+    public static let kindUserInfoKey = "listKind"
+
+    public let kind: MarkdownListSelectionKind?
+
+    public var isList: Bool {
+        kind != nil
+    }
+
+    public var kindRawValue: String? {
+        kind?.rawValue
+    }
+
+    public init(kind: MarkdownListSelectionKind?) {
+        self.kind = kind
+    }
+
+    public static let none = MarkdownListSelectionState(kind: nil)
+}
+
 public enum MarkdownFormattingRules {
     public static let unorderedListPrefix = "\t• "
     public static let orderedListPrefix = "1. "
@@ -165,11 +193,36 @@ public enum MarkdownFormattingRules {
     }
 
     public static func isSelectionList(text: String, selectedRange: NSRange) -> Bool {
+        listSelectionState(text: text, selectedRange: selectedRange).isList
+    }
+
+    public static func listSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownListSelectionState {
         let nsText = text as NSString
-        guard selectedRange.location <= nsText.length else { return false }
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length else {
+            return .none
+        }
         let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
         let line = nsText.substring(with: lineRange)
-        return line.hasPrefix(unorderedListPrefix) || line.hasPrefix(orderedListPrefix)
+        let lineRangeLocal = NSRange(location: 0, length: (line as NSString).length)
+        guard let match = MarkdownListRules.listRegex.firstMatch(in: line, range: lineRangeLocal) else {
+            return .none
+        }
+
+        let markerRange = match.range(at: 1)
+        let marker = (line as NSString).substring(with: markerRange)
+        if marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil {
+            return MarkdownListSelectionState(kind: .task)
+        }
+        if match.range(at: 2).location != NSNotFound {
+            return MarkdownListSelectionState(kind: .ordered)
+        }
+        return MarkdownListSelectionState(kind: .unordered)
     }
 
     private static func toggleEmphasis(

@@ -548,6 +548,26 @@ extension NativeTextViewCoordinator {
                 userInfo: userInfo
             )
         }
+        if let name = bus.selectionListDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let state = MarkdownFormattingRules.listSelectionState(
+                text: sourceText,
+                selectedRange: sourceSelection
+            )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownListSelectionState.notificationUserInfoKey: state,
+                MarkdownListSelectionState.isListUserInfoKey: state.isList
+            ]
+            if let kind = state.kindRawValue {
+                userInfo[MarkdownListSelectionState.kindUserInfoKey] = kind
+            }
+            center.post(
+                name: name,
+                object: nil,
+                userInfo: userInfo
+            )
+        }
         if let name = bus.selectionTaskCheckboxAvailabilityDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

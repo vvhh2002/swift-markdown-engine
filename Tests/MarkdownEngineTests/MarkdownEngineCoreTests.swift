@@ -1217,6 +1217,22 @@ struct MarkdownEngineCoreTests {
             text: "\t• item",
             selectedRange: NSRange(location: 3, length: 4)
         ))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: "\t• item",
+            selectedRange: NSRange(location: 3, length: 4)
+        ) == MarkdownListSelectionState(kind: .unordered))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: "1. item",
+            selectedRange: NSRange(location: 3, length: 4)
+        ) == MarkdownListSelectionState(kind: .ordered))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: "- [x] task",
+            selectedRange: NSRange(location: 6, length: 4)
+        ) == MarkdownListSelectionState(kind: .task))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .none)
     }
 
     @Test func pasteRulesSanitizeTextAndInsertBlockEmbeds() throws {
