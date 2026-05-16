@@ -113,9 +113,35 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     }
 
     public func storageRange(forDisplayRange displayRange: NSRange) -> NSRange {
+        if displayRange.length > 0,
+           let contained = storageRangeForDisplayRangeContainedInSingleSegment(displayRange) {
+            return contained
+        }
         let start = storageLocation(forDisplayLocation: displayRange.location, edge: .start)
         let end = storageLocation(forDisplayLocation: NSMaxRange(displayRange), edge: .end)
         return NSRange(location: min(start, end), length: abs(end - start))
+    }
+
+    private func storageRangeForDisplayRangeContainedInSingleSegment(_ displayRange: NSRange) -> NSRange? {
+        guard displayRange.location != NSNotFound else { return nil }
+        for segment in segments {
+            let segmentStart = segment.displayRange.location
+            let segmentEnd = NSMaxRange(segment.displayRange)
+            guard displayRange.location >= segmentStart,
+                  NSMaxRange(displayRange) <= segmentEnd else { continue }
+
+            switch segment.kind {
+            case .text:
+                let offset = displayRange.location - segmentStart
+                return NSRange(
+                    location: segment.storageRange.location + offset,
+                    length: min(displayRange.length, segment.storageRange.length - offset)
+                )
+            case .atom:
+                return segment.storageRange
+            }
+        }
+        return nil
     }
 
     public func displayLocation(forStorageLocation location: Int, edge: MarkdownRangeEdge) -> Int {
@@ -340,7 +366,9 @@ public enum MarkdownDisplayService {
                     operations.append(contentsOf: token.markerRanges.map {
                         DisplayOperation(storageRange: $0, replacement: "", kind: nil)
                     })
-                case .table, .taskListItem, .footnoteDefinition, .footnoteReference:
+                case .footnoteReference:
+                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
+                case .table, .taskListItem, .footnoteDefinition:
                     break
                 }
             }

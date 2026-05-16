@@ -210,6 +210,24 @@ struct MarkdownEngineCoreTests {
         #expect(edited.display == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
     }
 
+    @Test func wysiwygDisplayStateHidesFootnoteReferenceMarkers() {
+        let initial = MarkdownDisplayService.makeDisplayState(
+            from: "See [^note].\n\n[^note]: Footnote body",
+            mode: .wysiwyg
+        )
+
+        #expect(initial.display == "See note.\n\n[^note]: Footnote body")
+        #expect(initial.storageRange(forDisplayRange: NSRange(location: 4, length: 4)) == NSRange(location: 6, length: 4))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: "See other.\n\n[^note]: Footnote body",
+            previousState: initial
+        )
+
+        #expect(edited.storage == "See [^other].\n\n[^note]: Footnote body")
+        #expect(edited.display == "See other.\n\n[^note]: Footnote body")
+    }
+
     @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "# Title\n\n**bold** and [site](https://example.com)",
@@ -234,6 +252,26 @@ struct MarkdownEngineCoreTests {
                     return false
                 }
         })
+    }
+
+    @Test func stylePlannerProjectsFootnoteLinksIntoWysiwygDisplayCoordinates() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "See [^note].\n\n[^note]: Body",
+            mode: .wysiwyg
+        )
+        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 4, length: 4)
+                && $0.styles.contains { style in
+                    if case .link(let url) = style {
+                        return url?.scheme == "markdownengine-footnote"
+                            && url?.host == "note"
+                    }
+                    return false
+                }
+        })
+        #expect(!plans.contains { $0.range.location == 4 && $0.range.length > 4 })
     }
 
     @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {
