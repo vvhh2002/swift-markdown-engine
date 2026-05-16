@@ -118,6 +118,44 @@ struct MarkdownEngineCoreTests {
             replacement: "\n  - [ ] ",
             selectedRange: NSRange(location: 19, length: 0)
         ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "$$x$$",
+            affectedRange: NSRange(location: 5, length: 0),
+            replacement: "a"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 5, length: 0),
+            replacement: "\na",
+            selectedRange: NSRange(location: 7, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "before\n![[Image]]",
+            affectedRange: NSRange(location: 7, length: 0),
+            replacement: "x"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 6, length: 0),
+            replacement: "x",
+            selectedRange: NSRange(location: 7, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.backtabEdit(
+            for: "\t\t• item",
+            selectedRange: NSRange(location: 4, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 1),
+            replacement: "",
+            selectedRange: NSRange(location: 3, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.backtabEdit(
+            for: "    - item",
+            selectedRange: NSRange(location: 6, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 2),
+            replacement: "",
+            selectedRange: NSRange(location: 4, length: 0)
+        ))
     }
 
     @Test func formattingRulesMirrorHostDrivenCommands() throws {

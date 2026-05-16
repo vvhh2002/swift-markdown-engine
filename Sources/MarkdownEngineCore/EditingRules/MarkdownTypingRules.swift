@@ -39,6 +39,15 @@ public enum MarkdownTypingRules {
             ? MarkdownDetection.isInsideCodeBlock(location: insertionLocation, in: text)
             : false
 
+        if let blockBoundaryEdit = blockBoundaryEdit(
+            in: nsText,
+            affectedRange: safeRange,
+            replacement: replacement,
+            tokenKinds: [.blockLatex, .imageEmbed]
+        ) {
+            return blockBoundaryEdit
+        }
+
         if replacement == ">" && safeRange.length == 0 && !isInCodeBlock {
             return arrowReplacementEdit(in: nsText, insertionLocation: insertionLocation)
         }
@@ -84,6 +93,117 @@ public enum MarkdownTypingRules {
                 configuration: configuration,
                 horizontalRuleFillColumnCount: horizontalRuleFillColumnCount
             )
+        }
+
+        return nil
+    }
+
+    public static func backtabEdit(
+        for text: String,
+        selectedRange: NSRange,
+        configuration: MarkdownCoreConfiguration = .default
+    ) -> MarkdownTextEdit? {
+        guard configuration.lists.helpersEnabled else { return nil }
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length else { return nil }
+
+        let caretLocation = min(selectedRange.location, nsText.length)
+        let lineRange = nsText.lineRange(for: NSRange(location: caretLocation, length: 0))
+        let line = nsText.substring(with: lineRange)
+        let fullLineRange = NSRange(location: 0, length: (line as NSString).length)
+
+        let pattern = #"^([\t ]*)((\d+)\.|-|•)\s"#
+        let regex = try? NSRegularExpression(pattern: pattern)
+        if let match = regex?.firstMatch(in: line, range: fullLineRange) {
+            let whitespaceRange = match.range(at: 1)
+            let whitespace = (line as NSString).substring(with: whitespaceRange)
+            guard MarkdownListRules.indentLevel(from: whitespace) > 1 else { return nil }
+            guard whitespaceRange.length > 0 else { return nil }
+
+            let removeLength: Int
+            if whitespace.hasPrefix("\t") {
+                removeLength = 1
+            } else {
+                var count = 0
+                for character in whitespace {
+                    if character == " ", count < 2 {
+                        count += 1
+                    } else {
+                        break
+                    }
+                }
+                removeLength = count == 0 ? min(2, whitespaceRange.length) : count
+            }
+
+            let removalRange = NSRange(
+                location: lineRange.location + whitespaceRange.location,
+                length: removeLength
+            )
+            return MarkdownTextEdit(
+                range: removalRange,
+                replacement: "",
+                selectedRange: NSRange(location: max(0, caretLocation - removeLength), length: 0)
+            )
+        }
+
+        if line.hasPrefix("\t") {
+            return MarkdownTextEdit(
+                range: NSRange(location: lineRange.location, length: 1),
+                replacement: "",
+                selectedRange: NSRange(location: max(0, caretLocation - 1), length: 0)
+            )
+        }
+
+        return nil
+    }
+
+    private static func blockBoundaryEdit(
+        in text: NSString,
+        affectedRange: NSRange,
+        replacement: String,
+        tokenKinds: [MarkdownTokenKind]
+    ) -> MarkdownTextEdit? {
+        guard !replacement.isEmpty, replacement != "\n" else { return nil }
+        let tokens = MarkdownTokenizer.parseTokens(in: text as String).filter { tokenKinds.contains($0.kind) }
+
+        for token in tokens {
+            let tokenEnd = token.range.location + token.range.length
+
+            if affectedRange.location == tokenEnd {
+                if tokenEnd < text.length,
+                   text.substring(with: NSRange(location: tokenEnd, length: 1)) == "\n" {
+                    return MarkdownTextEdit(
+                        range: NSRange(location: tokenEnd + 1, length: 0),
+                        replacement: replacement,
+                        selectedRange: NSRange(location: tokenEnd + 1 + (replacement as NSString).length, length: 0)
+                    )
+                }
+
+                let insertion = "\n\(replacement)"
+                return MarkdownTextEdit(
+                    range: affectedRange,
+                    replacement: insertion,
+                    selectedRange: NSRange(location: affectedRange.location + (insertion as NSString).length, length: 0)
+                )
+            }
+
+            if affectedRange.location == token.range.location {
+                if token.range.location > 0,
+                   text.substring(with: NSRange(location: token.range.location - 1, length: 1)) == "\n" {
+                    return MarkdownTextEdit(
+                        range: NSRange(location: token.range.location - 1, length: 0),
+                        replacement: replacement,
+                        selectedRange: NSRange(location: token.range.location - 1 + (replacement as NSString).length, length: 0)
+                    )
+                }
+
+                let insertion = "\(replacement)\n"
+                return MarkdownTextEdit(
+                    range: affectedRange,
+                    replacement: insertion,
+                    selectedRange: NSRange(location: affectedRange.location + (replacement as NSString).length, length: 0)
+                )
+            }
         }
 
         return nil

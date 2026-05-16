@@ -27,6 +27,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public func makeUIView(context: Context) -> NativeUITextView {
         let textView = NativeUITextView()
         textView.delegate = context.coordinator
+        textView.performMarkdownBacktab = { [weak textView, weak coordinator = context.coordinator] in
+            guard let textView, let coordinator else { return }
+            coordinator.handleBacktab(in: textView)
+        }
         let checkboxTapRecognizer = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:))
@@ -287,6 +291,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 wikiLinkIDProvider: wikiLinkID(for:)
             )
             applyFindHighlights(to: nativeTextView)
+        }
+
+        func handleBacktab(in textView: NativeUITextView) {
+            guard let edit = MarkdownTypingRules.backtabEdit(
+                for: textView.text ?? "",
+                selectedRange: textView.selectedRange,
+                configuration: textView.markdownConfiguration.core
+            ) else { return }
+            apply(edit, to: textView)
         }
 
         private func syncStorageState(from textView: NativeUITextView) {

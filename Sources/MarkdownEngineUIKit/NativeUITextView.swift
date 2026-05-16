@@ -6,6 +6,21 @@ public final class NativeUITextView: UITextView {
     public var markdownConfiguration: MarkdownEditorConfiguration = .default
     public var baseMarkdownFont: UIFont = .preferredFont(forTextStyle: .body)
     public var isRestylingMarkdown = false
+    public var performMarkdownBacktab: (() -> Void)?
+
+    public override var keyCommands: [UIKeyCommand]? {
+        var commands = super.keyCommands ?? []
+        commands.append(UIKeyCommand(
+            input: "\t",
+            modifierFlags: [.shift],
+            action: #selector(handleMarkdownBacktabCommand(_:))
+        ))
+        return commands
+    }
+
+    @objc private func handleMarkdownBacktabCommand(_ command: UIKeyCommand) {
+        performMarkdownBacktab?()
+    }
 
     public func restyleMarkdown(
         activeTokenIndices: Set<Int> = [],
