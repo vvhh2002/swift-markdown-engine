@@ -72,11 +72,13 @@ list outdent, formatting/find bus notifications, and syntax-token color
 mapping via `UIKitTheme`. It also exposes UIKit image/LaTeX provider
 protocols, maps Core attachment plans to `NSTextAttachment`, and mirrors the
 macOS paste pipeline for image embeds, sanitized text, and text file URLs.
+Inline wiki-link/image selection state and replacement requests are shared as
+Core models so UIKit can drive the same autocomplete/rename flows as AppKit.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
 TextKit 2 custom drawing fragments, macOS-level image/LaTeX layout fidelity,
-or code block overlay buttons.
+or pixel-perfect code block overlay buttons.
 
 ## Products
 

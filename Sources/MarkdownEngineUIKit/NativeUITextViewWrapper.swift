@@ -5,26 +5,44 @@ import MarkdownEngineCore
 
 public struct NativeUITextViewWrapper: UIViewRepresentable {
     @Binding public var text: String
+    @Binding public var isWikiLinkActive: Bool
+    @Binding public var pendingInlineReplacement: InlineReplacementRequest?
     public var configuration: MarkdownEditorConfiguration
     public var font: UIFont
+    public var documentId: String
     public var isEditable: Bool
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onLinkClick: ((String) -> Void)?
+    public var onCaretRectChange: ((CGRect) -> Void)?
+    public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
+    public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
 
     public init(
         text: Binding<String>,
+        isWikiLinkActive: Binding<Bool> = .constant(false),
+        pendingInlineReplacement: Binding<InlineReplacementRequest?> = .constant(nil),
         configuration: MarkdownEditorConfiguration = .default,
         font: UIFont = .preferredFont(forTextStyle: .body),
+        documentId: String = "default",
         isEditable: Bool = true,
         onPasteImage: ((UIPasteboard) -> String?)? = nil,
-        onLinkClick: ((String) -> Void)? = nil
+        onLinkClick: ((String) -> Void)? = nil,
+        onCaretRectChange: ((CGRect) -> Void)? = nil,
+        onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
+        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil
     ) {
         self._text = text
+        self._isWikiLinkActive = isWikiLinkActive
+        self._pendingInlineReplacement = pendingInlineReplacement
         self.configuration = configuration
         self.font = font
+        self.documentId = documentId
         self.isEditable = isEditable
         self.onPasteImage = onPasteImage
         self.onLinkClick = onLinkClick
+        self.onCaretRectChange = onCaretRectChange
+        self.onInlineSelectionChange = onInlineSelectionChange
+        self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
     }
 
     public func makeUIView(context: Context) -> NativeUITextView {
@@ -57,17 +75,31 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         let displayState = WikiLinkService.makeDisplayState(from: text)
         context.coordinator.wikiLinkMetadata = displayState.metadata
         context.coordinator.lastSyncedText = text
+        context.coordinator.documentId = documentId
+        context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onInlineSelectionChange = onInlineSelectionChange
+        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         textView.text = displayState.display
         context.coordinator.restyle(textView)
+        context.coordinator.updateCodeBlockSelections(in: textView)
         return textView
     }
 
     public func updateUIView(_ uiView: NativeUITextView, context: Context) {
+        let isDocumentSwitch = context.coordinator.documentId != documentId
+        if isDocumentSwitch {
+            context.coordinator.documentId = documentId
+            context.coordinator.lastAppliedInlineReplacementID = nil
+            context.coordinator.wikiLinkMetadata.removeAll()
+        }
         uiView.markdownConfiguration = configuration
         uiView.baseMarkdownFont = font
         uiView.isEditable = isEditable
         uiView.onPasteImage = onPasteImage
         context.coordinator.onLinkClick = onLinkClick
+        context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onInlineSelectionChange = onInlineSelectionChange
+        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.configure(configuration: configuration, textView: uiView)
         uiView.textContainerInset = UIEdgeInsets(
             top: configuration.core.textInsets.vertical,
@@ -76,33 +108,66 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             right: configuration.core.textInsets.horizontal
         )
 
+        if let pendingInlineReplacement {
+            if pendingInlineReplacement.documentId == documentId,
+               context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
+                context.coordinator.applyInlineReplacement(pendingInlineReplacement, to: uiView)
+            }
+            DispatchQueue.main.async {
+                if self.pendingInlineReplacement?.id == pendingInlineReplacement.id {
+                    self.pendingInlineReplacement = nil
+                }
+            }
+            return
+        }
+
         if !context.coordinator.isApplyingText,
-           context.coordinator.lastSyncedText != text {
+           isDocumentSwitch || context.coordinator.lastSyncedText != text {
             let displayState = WikiLinkService.makeDisplayState(from: text)
             context.coordinator.wikiLinkMetadata = displayState.metadata
             context.coordinator.lastSyncedText = text
             uiView.text = displayState.display
         }
         context.coordinator.restyle(uiView)
+        context.coordinator.updateInlineSelectionState(in: uiView)
+        context.coordinator.updateCodeBlockSelections(in: uiView)
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, onLinkClick: onLinkClick)
+        Coordinator(
+            text: $text,
+            isWikiLinkActive: $isWikiLinkActive,
+            onLinkClick: onLinkClick,
+            onInlineSelectionChange: onInlineSelectionChange
+        )
     }
 
     public final class Coordinator: NSObject, UITextViewDelegate {
         @Binding private var text: String
+        @Binding private var isWikiLinkActive: Bool
         var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
         var lastSyncedText: String = ""
         var isApplyingText = false
         var onLinkClick: ((String) -> Void)?
+        var onCaretRectChange: ((CGRect) -> Void)?
+        var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
+        var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+        var documentId: String = "default"
+        var lastAppliedInlineReplacementID: UUID?
         private var busObserverTokens: [NSObjectProtocol] = []
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
 
-        init(text: Binding<String>, onLinkClick: ((String) -> Void)?) {
+        init(
+            text: Binding<String>,
+            isWikiLinkActive: Binding<Bool>,
+            onLinkClick: ((String) -> Void)?,
+            onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
+        ) {
             self._text = text
+            self._isWikiLinkActive = isWikiLinkActive
             self.onLinkClick = onLinkClick
+            self.onInlineSelectionChange = onInlineSelectionChange
         }
 
         deinit {
@@ -205,6 +270,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             syncStorageState(from: nativeTextView)
             restyle(nativeTextView)
             postSelectionStates(from: nativeTextView)
+            updateInlineSelectionState(in: nativeTextView)
+            updateCodeBlockSelections(in: nativeTextView)
         }
 
         public func textViewDidChangeSelection(_ textView: UITextView) {
@@ -212,6 +279,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard !nativeTextView.isRestylingMarkdown else { return }
             restyle(nativeTextView)
             postSelectionStates(from: nativeTextView)
+            updateInlineSelectionState(in: nativeTextView)
+            updateCodeBlockSelections(in: nativeTextView)
         }
 
         public func textView(
@@ -240,6 +309,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             interaction: UITextItemInteraction
         ) -> Bool {
             if let target = UIKitMarkdownLink.wikiLinkID(from: URL) {
+                isWikiLinkActive = false
+                onInlineSelectionChange?(nil)
                 onLinkClick?(target)
                 return false
             }
@@ -281,6 +352,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             )
             syncStorageState(from: textView)
             restyle(textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
         }
 
         func restyle(_ nativeTextView: NativeUITextView) {
@@ -307,6 +380,90 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             apply(edit, to: textView)
         }
 
+        func applyInlineReplacement(_ request: InlineReplacementRequest, to textView: NativeUITextView) {
+            lastAppliedInlineReplacementID = request.id
+
+            let currentText = (textView.text ?? "") as NSString
+            let range = request.selection.displayRange
+            guard range.location != NSNotFound,
+                  range.location + range.length <= currentText.length else {
+                return
+            }
+
+            let replacementDisplay: String
+            let linkID: String?
+            if request.isImageEmbedMode {
+                replacementDisplay = request.storageFragment
+                linkID = nil
+            } else {
+                let replacementInfo = WikiLinkService.displayFragmentAndID(from: request.storageFragment)
+                replacementDisplay = replacementInfo.display
+                linkID = replacementInfo.id
+            }
+
+            textView.textStorage.replaceCharacters(in: range, with: replacementDisplay)
+
+            if let linkID, !linkID.isEmpty {
+                let contentLength = max(0, (replacementDisplay as NSString).length - 4)
+                if contentLength > 0 {
+                    let contentRange = NSRange(location: range.location + 2, length: contentLength)
+                    textView.textStorage.addAttribute(.wikiLinkID, value: linkID, range: contentRange)
+                }
+            }
+
+            let caretRange = WikiLinkService.caretRangeAfterReplacing(
+                displayRange: range,
+                with: request.storageFragment
+            )
+            let documentLength = (textView.textStorage.string as NSString).length
+            textView.selectedRange = NSRange(
+                location: min(max(caretRange.location, 0), documentLength),
+                length: 0
+            )
+
+            syncStorageState(from: textView)
+            restyle(textView)
+            postSelectionStates(from: textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
+        }
+
+        func updateInlineSelectionState(in textView: NativeUITextView) {
+            let state = inlineSelectionState(in: textView)
+            isWikiLinkActive = state?.kind == .wikiLink
+            onInlineSelectionChange?(state)
+            if let range = state?.selection.displayRange,
+               let rect = rect(forCharacterRange: range, in: textView) {
+                onCaretRectChange?(rect)
+            }
+        }
+
+        func updateCodeBlockSelections(in textView: NativeUITextView, tokens: [MarkdownToken]? = nil) {
+            let text = textView.text ?? ""
+            let nsText = text as NSString
+            let parsedTokens = tokens ?? MarkdownTokenizer.parseTokens(in: text)
+            let activeTokens = MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: textView.selectedRange,
+                tokens: parsedTokens,
+                in: nsText
+            )
+
+            let selections = parsedTokens.enumerated().compactMap { index, token -> CodeBlockSelection? in
+                guard token.kind == .codeBlock,
+                      !activeTokens.contains(index),
+                      let rect = rect(forCharacterRange: token.range, in: textView) else {
+                    return nil
+                }
+                return CodeBlockSelection(
+                    id: index,
+                    rect: rect,
+                    language: MarkdownTokenizer.extractLanguage(from: token, in: text),
+                    code: nsText.substring(with: token.contentRange)
+                )
+            }
+            onCodeBlockSelectionChange?(selections)
+        }
+
         private func syncStorageState(from textView: NativeUITextView) {
             let storageState = WikiLinkService.makeStorageState(
                 from: textView.text ?? "",
@@ -330,6 +487,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             syncStorageState(from: textView)
             restyle(textView)
             postSelectionStates(from: textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
         }
 
         private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
@@ -340,6 +499,93 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let hyphenWidth = ("-" as NSString).size(withAttributes: [.font: textView.baseMarkdownFont]).width
             guard hyphenWidth > 0 else { return nil }
             return Int(availableWidth / hyphenWidth)
+        }
+
+        private func inlineSelectionState(in textView: NativeUITextView) -> InlineSelectionState? {
+            let text = textView.text ?? ""
+            let nsText = text as NSString
+            let tokens = MarkdownTokenizer.parseTokens(in: text)
+            let codeTokens = tokens.filter { $0.kind == .codeBlock }
+            let selectionLocation = min(textView.selectedRange.location, nsText.length)
+
+            for token in tokens where token.kind == .imageEmbed {
+                guard token.containsSelectionOrStandaloneParagraph(selectionLocation, in: nsText),
+                      !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else {
+                    continue
+                }
+                let displayRange = selectionDisplayRange(for: token, openingMarkerLength: 3)
+                return InlineSelectionState(
+                    kind: .imageEmbed,
+                    selection: WikiLinkSelection(
+                        displayRange: displayRange,
+                        storageRange: nil,
+                        placeholder: nsText.substring(with: displayRange)
+                    )
+                )
+            }
+
+            for token in tokens where token.kind == .wikiLink {
+                let start = token.range.location + 2
+                let end = NSMaxRange(token.range) - 2
+                guard selectionLocation >= start,
+                      selectionLocation <= end,
+                      !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else {
+                    continue
+                }
+                let displayRange = selectionDisplayRange(for: token, openingMarkerLength: 2)
+                return InlineSelectionState(
+                    kind: .wikiLink,
+                    selection: WikiLinkSelection(
+                        displayRange: displayRange,
+                        storageRange: wikiLinkMetadata[WikiLinkService.RangeKey(displayRange)]?.storageRange,
+                        placeholder: nsText.substring(with: displayRange)
+                    )
+                )
+            }
+
+            return nil
+        }
+
+        private func selectionDisplayRange(for token: MarkdownToken, openingMarkerLength: Int) -> NSRange {
+            let leftRange = token.markerRanges.first
+                ?? NSRange(location: token.range.location, length: min(openingMarkerLength, token.range.length))
+            let rightRange = token.markerRanges.last
+                ?? NSRange(
+                    location: max(token.range.location, NSMaxRange(token.range) - min(2, token.range.length)),
+                    length: min(2, token.range.length)
+                )
+            return NSRange(location: leftRange.location, length: rightRange.location + rightRange.length - leftRange.location)
+        }
+
+        private func rect(forCharacterRange range: NSRange, in textView: NativeUITextView) -> CGRect? {
+            let fullLength = (textView.textStorage.string as NSString).length
+            guard range.location >= 0,
+                  range.location <= fullLength,
+                  range.location + range.length <= fullLength else {
+                return nil
+            }
+
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
+            if range.length > 0 {
+                let glyphRange = textView.layoutManager.glyphRange(
+                    forCharacterRange: range,
+                    actualCharacterRange: nil
+                )
+                if glyphRange.length > 0 {
+                    var rect = textView.layoutManager.boundingRect(
+                        forGlyphRange: glyphRange,
+                        in: textView.textContainer
+                    )
+                    rect.origin.x += textView.textContainerInset.left
+                    rect.origin.y += textView.textContainerInset.top
+                    return rect
+                }
+            }
+
+            guard let position = textView.position(from: textView.beginningOfDocument, offset: range.location) else {
+                return nil
+            }
+            return textView.caretRect(for: position)
         }
 
         private func handleFindScrollToRange(_ notification: Notification, in textView: NativeUITextView) {

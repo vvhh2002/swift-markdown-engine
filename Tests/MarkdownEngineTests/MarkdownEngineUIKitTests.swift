@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Foundation
 import Testing
+import SwiftUI
 import UIKit
 import MarkdownEngineCore
 @testable import MarkdownEngineUIKit
@@ -84,6 +85,71 @@ struct MarkdownEngineUIKitTests {
 
         #expect(textView.text == "before\n![[Pasted]]\n after")
         #expect(textView.selectedRange.location == 19)
+    }
+
+    @MainActor
+    @Test func uiKitCoordinatorReportsInlineSelectionAndAppliesReplacement() throws {
+        var storageText = "[[Old|old-id]]"
+        var isWikiLinkActive = false
+        var reportedState: InlineSelectionState?
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: { reportedState = $0 }
+        )
+        let displayState = WikiLinkService.makeDisplayState(from: storageText)
+        coordinator.wikiLinkMetadata = displayState.metadata
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = NSRange(location: 3, length: 0)
+
+        coordinator.textViewDidChangeSelection(textView)
+
+        let state = try #require(reportedState)
+        #expect(isWikiLinkActive)
+        #expect(state.kind == .wikiLink)
+        #expect(state.selection.displayRange == NSRange(location: 0, length: 7))
+
+        coordinator.applyInlineReplacement(
+            InlineReplacementRequest(
+                documentId: "default",
+                selection: state.selection,
+                storageFragment: "[[New|new-id]]",
+                isImageEmbedMode: false
+            ),
+            to: textView
+        )
+
+        #expect(textView.text == "[[New]]")
+        #expect(storageText == "[[New|new-id]]")
+        #expect(textView.selectedRange == NSRange(location: 7, length: 0))
+    }
+
+    @MainActor
+    @Test func uiKitCoordinatorReportsCodeBlockSelections() {
+        var storageText = ""
+        var isWikiLinkActive = false
+        var selections: [CodeBlockSelection] = []
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.onCodeBlockSelectionChange = { selections = $0 }
+
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        textView.text = "outside\n```swift\nlet value = 1\n```\n"
+        textView.selectedRange = NSRange(location: 0, length: 0)
+
+        coordinator.updateCodeBlockSelections(in: textView)
+
+        #expect(selections.count == 1)
+        #expect(selections.first?.language == "swift")
+        #expect(selections.first?.code.contains("let value = 1") == true)
     }
 
     @Test func uiKitAppliesImageAndLatexAttachments() throws {
