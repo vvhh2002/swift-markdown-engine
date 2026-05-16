@@ -321,6 +321,7 @@ struct MarkdownEngineUIKitTests {
         #expect(menuTitles.contains("Format"))
         #expect(menuTitles.contains("Heading"))
         #expect(menuTitles.contains("Lists"))
+        #expect(menuTitles.contains("Table"))
     }
 
     @Test func uiKitAppliesImageLatexAndMermaidAttachments() throws {

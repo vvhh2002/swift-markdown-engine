@@ -52,7 +52,29 @@ extension NativeTextViewWrapper.Coordinator {
             listSubmenu.addItem(orderedItem)
             listItem.submenu = listSubmenu
             customMenu.insertItem(listItem, at: fontIndex + 2)
-            customMenu.insertItem(NSMenuItem.separator(), at: fontIndex + 3)
+
+            let tableItem = NSMenuItem(title: "Table", action: nil, keyEquivalent: "")
+            let tableSubmenu = NSMenu(title: "Table")
+            let insertRowAboveItem = NSMenuItem(title: "Insert Row Above", action: #selector(didMarkdownInsertTableRowAbove(_:)), keyEquivalent: "")
+            insertRowAboveItem.target = self
+            tableSubmenu.addItem(insertRowAboveItem)
+            let insertRowBelowItem = NSMenuItem(title: "Insert Row Below", action: #selector(didMarkdownInsertTableRowBelow(_:)), keyEquivalent: "")
+            insertRowBelowItem.target = self
+            tableSubmenu.addItem(insertRowBelowItem)
+            tableSubmenu.addItem(NSMenuItem.separator())
+            let deleteRowItem = NSMenuItem(title: "Delete Row", action: #selector(didMarkdownDeleteTableRow(_:)), keyEquivalent: "")
+            deleteRowItem.target = self
+            tableSubmenu.addItem(deleteRowItem)
+            tableSubmenu.addItem(NSMenuItem.separator())
+            let insertColumnAfterItem = NSMenuItem(title: "Insert Column After", action: #selector(didMarkdownInsertTableColumnAfter(_:)), keyEquivalent: "")
+            insertColumnAfterItem.target = self
+            tableSubmenu.addItem(insertColumnAfterItem)
+            let deleteColumnItem = NSMenuItem(title: "Delete Column", action: #selector(didMarkdownDeleteTableColumn(_:)), keyEquivalent: "")
+            deleteColumnItem.target = self
+            tableSubmenu.addItem(deleteColumnItem)
+            tableItem.submenu = tableSubmenu
+            customMenu.insertItem(tableItem, at: fontIndex + 3)
+            customMenu.insertItem(NSMenuItem.separator(), at: fontIndex + 4)
         }
 
         return customMenu
@@ -232,6 +254,47 @@ extension NativeTextViewWrapper.Coordinator {
         wrapSelection(with: "*")
     }
 
+    @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
+        applyTableEdit(.insertRowAbove, actionName: "Insert Table Row")
+    }
+
+    @objc func didMarkdownInsertTableRowBelow(_ sender: Any?) {
+        applyTableEdit(.insertRowBelow, actionName: "Insert Table Row")
+    }
+
+    @objc func didMarkdownDeleteTableRow(_ sender: Any?) {
+        applyTableEdit(.deleteRow, actionName: "Delete Table Row")
+    }
+
+    @objc func didMarkdownInsertTableColumnAfter(_ sender: Any?) {
+        applyTableEdit(.insertColumnAfter, actionName: "Insert Table Column")
+    }
+
+    @objc func didMarkdownDeleteTableColumn(_ sender: Any?) {
+        applyTableEdit(.deleteColumn, actionName: "Delete Table Column")
+    }
+
+    private func applyTableEdit(_ command: MarkdownTableEditCommand, actionName: String) {
+        guard let tv = textView else { return }
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
+            return
+        }
+
+        guard let edit = makeEdit(tv.string, tv.selectedRange()),
+              tv.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+            return
+        }
+
+        tv.replaceCharacters(in: edit.range, with: edit.replacement)
+        tv.didChangeText()
+        tv.setSelectedRange(edit.selectedRange)
+        tv.undoManager?.setActionName(actionName)
+        DispatchQueue.main.async { self.text = tv.string }
+    }
+
     private func insertEmptyMarkers(_ marker: String) {
         guard let tv = textView else { return }
         let range = tv.selectedRange()
@@ -282,7 +345,8 @@ extension NativeTextViewWrapper.Coordinator {
 
     private func applyWYSIWYGFormattingRule(
         _ makeEdit: (String, NSRange) -> MarkdownTextEdit?,
-        to textView: NSTextView
+        to textView: NSTextView,
+        actionName: String? = nil
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
@@ -294,7 +358,7 @@ extension NativeTextViewWrapper.Coordinator {
         guard let edit = makeEdit(currentState.storage, storageSelection) else {
             return true
         }
-        return applyWYSIWYGStorageEdit(edit, to: textView)
+        return applyWYSIWYGStorageEdit(edit, to: textView, actionName: actionName)
     }
 }
 
@@ -316,8 +380,30 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         case #selector(didMarkdownUnorderedList(_:)),
              #selector(didMarkdownOrderedList(_:)):
             return !isSelectionList(in: nsText, range: range)
+        case #selector(didMarkdownInsertTableRowAbove(_:)):
+            return canApplyTableEdit(.insertRowAbove, in: tv)
+        case #selector(didMarkdownInsertTableRowBelow(_:)):
+            return canApplyTableEdit(.insertRowBelow, in: tv)
+        case #selector(didMarkdownDeleteTableRow(_:)):
+            return canApplyTableEdit(.deleteRow, in: tv)
+        case #selector(didMarkdownInsertTableColumnAfter(_:)):
+            return canApplyTableEdit(.insertColumnAfter, in: tv)
+        case #selector(didMarkdownDeleteTableColumn(_:)):
+            return canApplyTableEdit(.deleteColumn, in: tv)
         default:
             return true
         }
+    }
+
+    private func canApplyTableEdit(_ command: MarkdownTableEditCommand, in textView: NSTextView) -> Bool {
+        let source = formattingSourceAndSelection(
+            fallbackText: textView.string,
+            fallbackSelection: textView.selectedRange()
+        )
+        return MarkdownTableEditingRules.edit(
+            for: source.text,
+            selectedRange: source.selection,
+            command: command
+        ) != nil
     }
 }

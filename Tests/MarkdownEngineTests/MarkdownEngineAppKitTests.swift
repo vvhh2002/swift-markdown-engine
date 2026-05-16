@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import Testing
+import SwiftUI
 import MarkdownEngineCore
 import MarkdownEngineDiagrams
 @testable import MarkdownEngineAppKit
@@ -46,6 +47,77 @@ struct MarkdownEngineAppKitTests {
         #expect(config.coreConfiguration.headings.fontMultiplier(for: 1) == 3)
         #expect(config.coreConfiguration.textInsets.horizontal == 12)
         #expect(config.coreConfiguration.textInsets.vertical == 8)
+    }
+
+    @MainActor
+    @Test func appKitContextMenuAddsTableEditingActions() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Cut", action: nil, keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Font", action: nil, keyEquivalent: ""))
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        let customMenu = try #require(coordinator.textView(textView, menu: menu, for: event, at: 0))
+        let tableMenu = try #require(customMenu.items.first { $0.title == "Table" }?.submenu)
+        let tableActions = tableMenu.items.map(\.title)
+
+        #expect(tableActions.contains("Insert Row Above"))
+        #expect(tableActions.contains("Insert Row Below"))
+        #expect(tableActions.contains("Delete Row"))
+        #expect(tableActions.contains("Insert Column After"))
+        #expect(tableActions.contains("Delete Column"))
+    }
+
+    @MainActor
+    @Test func appKitTableMenuCommandAppliesWysiwygStorageEdit() throws {
+        var storageText = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "A"))
+        coordinator.textView = textView
+
+        coordinator.didMarkdownInsertTableRowBelow(nil)
+
+        #expect(storageText.contains("|  |  |"))
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+        #expect(textView.selectedRange().length == 0)
     }
 
     @Test func appKitStyleApplierMapsMermaidDiagramAttachment() {

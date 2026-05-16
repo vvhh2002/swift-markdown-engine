@@ -7,7 +7,34 @@
 
 import Foundation
 
+public enum MarkdownTableEditCommand: Sendable, Equatable {
+    case insertRowAbove
+    case insertRowBelow
+    case deleteRow
+    case insertColumnAfter
+    case deleteColumn
+}
+
 public enum MarkdownTableEditingRules {
+    public static func edit(
+        for text: String,
+        selectedRange: NSRange,
+        command: MarkdownTableEditCommand
+    ) -> MarkdownTextEdit? {
+        switch command {
+        case .insertRowAbove:
+            return insertRowAboveEdit(for: text, selectedRange: selectedRange)
+        case .insertRowBelow:
+            return insertRowBelowEdit(for: text, selectedRange: selectedRange)
+        case .deleteRow:
+            return deleteRowEdit(for: text, selectedRange: selectedRange)
+        case .insertColumnAfter:
+            return insertColumnAfterEdit(for: text, selectedRange: selectedRange)
+        case .deleteColumn:
+            return deleteColumnEdit(for: text, selectedRange: selectedRange)
+        }
+    }
+
     public static func nextCellEdit(
         for text: String,
         selectedRange: NSRange

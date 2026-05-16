@@ -1086,7 +1086,46 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 children: [bullet, numbered]
             )
 
-            return [formatMenu, headingMenu, listMenu]
+            func tableAction(
+                title: String,
+                command: MarkdownTableEditCommand,
+                destructive: Bool = false
+            ) -> UIAction {
+                var attributes: UIMenuElement.Attributes = []
+                if destructive {
+                    attributes.insert(.destructive)
+                }
+                if MarkdownTableEditingRules.edit(
+                    for: formatting.text,
+                    selectedRange: formatting.selection,
+                    command: command
+                ) == nil {
+                    attributes.insert(.disabled)
+                }
+
+                return UIAction(
+                    title: title,
+                    attributes: attributes
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)
+                    }, to: textView)
+                }
+            }
+
+            let tableMenu = UIMenu(
+                title: "Table",
+                children: [
+                    tableAction(title: "Insert Row Above", command: .insertRowAbove),
+                    tableAction(title: "Insert Row Below", command: .insertRowBelow),
+                    tableAction(title: "Delete Row", command: .deleteRow, destructive: true),
+                    tableAction(title: "Insert Column After", command: .insertColumnAfter),
+                    tableAction(title: "Delete Column", command: .deleteColumn, destructive: true)
+                ]
+            )
+
+            return [formatMenu, headingMenu, listMenu, tableMenu]
         }
 
         private func postSelectionStates(from textView: NativeUITextView) {
