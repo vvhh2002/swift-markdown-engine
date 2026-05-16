@@ -616,7 +616,78 @@ struct MarkdownEngineAppKitTests {
         coordinator.updateSelectionStates(textView)
 
         let userInfo = try #require(capture.userInfo)
-        #expect(userInfo["isInlineCode"] as? Bool == true)
+        let inlineCodeState = try #require(
+            userInfo[MarkdownInlineCodeSelectionState.notificationUserInfoKey] as? MarkdownInlineCodeSelectionState
+        )
+        #expect(inlineCodeState == .active)
+        #expect(userInfo[MarkdownInlineCodeSelectionState.isInlineCodeUserInfoKey] as? Bool == true)
+    }
+
+    @MainActor
+    @Test func appKitSelectionPostsEmphasisStateInWysiwyg() throws {
+        let boldName = Notification.Name("bold.state.\(UUID().uuidString)")
+        let italicName = Notification.Name("italic.state.\(UUID().uuidString)")
+        let boldCapture = NotificationUserInfoCapture()
+        let italicCapture = NotificationUserInfoCapture()
+        let boldObserver = NotificationCenter.default.addObserver(
+            forName: boldName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            boldCapture.userInfo = notification.userInfo
+        }
+        let italicObserver = NotificationCenter.default.addObserver(
+            forName: italicName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            italicCapture.userInfo = notification.userInfo
+        }
+        defer {
+            NotificationCenter.default.removeObserver(boldObserver)
+            NotificationCenter.default.removeObserver(italicObserver)
+        }
+
+        var storageText = "***word***"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(
+            selectionBoldDidChange: boldName,
+            selectionItalicDidChange: italicName
+        )
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "word"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let boldUserInfo = try #require(boldCapture.userInfo)
+        let boldState = try #require(
+            boldUserInfo[MarkdownBoldSelectionState.notificationUserInfoKey] as? MarkdownBoldSelectionState
+        )
+        #expect(boldState == .active)
+        #expect(boldUserInfo[MarkdownBoldSelectionState.isBoldUserInfoKey] as? Bool == true)
+
+        let italicUserInfo = try #require(italicCapture.userInfo)
+        let italicState = try #require(
+            italicUserInfo[MarkdownItalicSelectionState.notificationUserInfoKey] as? MarkdownItalicSelectionState
+        )
+        #expect(italicState == .active)
+        #expect(italicUserInfo[MarkdownItalicSelectionState.isItalicUserInfoKey] as? Bool == true)
     }
 
     @MainActor

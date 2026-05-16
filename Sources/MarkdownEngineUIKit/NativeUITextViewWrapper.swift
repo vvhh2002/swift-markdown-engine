@@ -1417,38 +1417,44 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let formatting = formattingInput(for: textView)
 
             if let name = bus.selectionBoldDidChange {
+                let state = MarkdownFormattingRules.boldSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
                 center.post(
                     name: name,
                     object: nil,
                     userInfo: [
-                        "isBold": MarkdownFormattingRules.isSelectionBold(
-                            text: formatting.text,
-                            selectedRange: formatting.selection
-                        )
+                        MarkdownBoldSelectionState.notificationUserInfoKey: state,
+                        MarkdownBoldSelectionState.isBoldUserInfoKey: state.isBold
                     ]
                 )
             }
             if let name = bus.selectionItalicDidChange {
+                let state = MarkdownFormattingRules.italicSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
                 center.post(
                     name: name,
                     object: nil,
                     userInfo: [
-                        "isItalic": MarkdownFormattingRules.isSelectionItalic(
-                            text: formatting.text,
-                            selectedRange: formatting.selection
-                        )
+                        MarkdownItalicSelectionState.notificationUserInfoKey: state,
+                        MarkdownItalicSelectionState.isItalicUserInfoKey: state.isItalic
                     ]
                 )
             }
             if let name = bus.selectionInlineCodeDidChange {
+                let state = MarkdownFormattingRules.inlineCodeSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
                 center.post(
                     name: name,
                     object: nil,
                     userInfo: [
-                        "isInlineCode": MarkdownFormattingRules.isSelectionInlineCode(
-                            text: formatting.text,
-                            selectedRange: formatting.selection
-                        )
+                        MarkdownInlineCodeSelectionState.notificationUserInfoKey: state,
+                        MarkdownInlineCodeSelectionState.isInlineCodeUserInfoKey: state.isInlineCode
                     ]
                 )
             }

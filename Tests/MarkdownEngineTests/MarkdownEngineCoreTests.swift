@@ -1352,14 +1352,38 @@ struct MarkdownEngineCoreTests {
             text: "**hello**",
             selectedRange: NSRange(location: 2, length: 5)
         ))
+        #expect(MarkdownFormattingRules.boldSelectionState(
+            text: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        ) == .active)
+        #expect(MarkdownFormattingRules.boldSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .inactive)
         #expect(MarkdownFormattingRules.isSelectionItalic(
             text: "*hello*",
             selectedRange: NSRange(location: 1, length: 5)
         ))
+        #expect(MarkdownFormattingRules.italicSelectionState(
+            text: "*hello*",
+            selectedRange: NSRange(location: 1, length: 5)
+        ) == .active)
+        #expect(MarkdownFormattingRules.italicSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .inactive)
         #expect(MarkdownFormattingRules.isSelectionInlineCode(
             text: "`hello`",
             selectedRange: NSRange(location: 1, length: 5)
         ))
+        #expect(MarkdownFormattingRules.inlineCodeSelectionState(
+            text: "`hello`",
+            selectedRange: NSRange(location: 1, length: 5)
+        ) == .active)
+        #expect(MarkdownFormattingRules.inlineCodeSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .inactive)
         #expect(MarkdownFormattingRules.codeBlockSelectionState(
             text: "```swift\nlet x = 1\n```",
             selectedRange: NSRange(location: 9, length: 9)

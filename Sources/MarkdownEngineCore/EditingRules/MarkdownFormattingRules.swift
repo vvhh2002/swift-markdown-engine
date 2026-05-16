@@ -7,6 +7,48 @@
 
 import Foundation
 
+public struct MarkdownBoldSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "boldSelectionState"
+    public static let isBoldUserInfoKey = "isBold"
+
+    public let isBold: Bool
+
+    public init(isBold: Bool) {
+        self.isBold = isBold
+    }
+
+    public static let active = MarkdownBoldSelectionState(isBold: true)
+    public static let inactive = MarkdownBoldSelectionState(isBold: false)
+}
+
+public struct MarkdownItalicSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "italicSelectionState"
+    public static let isItalicUserInfoKey = "isItalic"
+
+    public let isItalic: Bool
+
+    public init(isItalic: Bool) {
+        self.isItalic = isItalic
+    }
+
+    public static let active = MarkdownItalicSelectionState(isItalic: true)
+    public static let inactive = MarkdownItalicSelectionState(isItalic: false)
+}
+
+public struct MarkdownInlineCodeSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "inlineCodeSelectionState"
+    public static let isInlineCodeUserInfoKey = "isInlineCode"
+
+    public let isInlineCode: Bool
+
+    public init(isInlineCode: Bool) {
+        self.isInlineCode = isInlineCode
+    }
+
+    public static let active = MarkdownInlineCodeSelectionState(isInlineCode: true)
+    public static let inactive = MarkdownInlineCodeSelectionState(isInlineCode: false)
+}
+
 public struct MarkdownHeadingSelectionState: Sendable, Equatable {
     public static let notificationUserInfoKey = "headingSelectionState"
     public static let isHeadingUserInfoKey = "isHeading"
@@ -666,12 +708,33 @@ public enum MarkdownFormattingRules {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.bold, .boldItalic]) != nil
     }
 
+    public static func boldSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownBoldSelectionState {
+        MarkdownBoldSelectionState(isBold: isSelectionBold(text: text, selectedRange: selectedRange))
+    }
+
     public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.italic, .boldItalic]) != nil
     }
 
+    public static func italicSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownItalicSelectionState {
+        MarkdownItalicSelectionState(isItalic: isSelectionItalic(text: text, selectedRange: selectedRange))
+    }
+
     public static func isSelectionInlineCode(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) != nil
+    }
+
+    public static func inlineCodeSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownInlineCodeSelectionState {
+        MarkdownInlineCodeSelectionState(isInlineCode: isSelectionInlineCode(text: text, selectedRange: selectedRange))
     }
 
     public static func isSelectionCodeBlock(text: String, selectedRange: NSRange) -> Bool {

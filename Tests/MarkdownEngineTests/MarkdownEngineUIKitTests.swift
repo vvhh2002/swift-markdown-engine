@@ -85,6 +85,9 @@ struct MarkdownEngineUIKitTests {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
+        let italicName = Notification.Name("format.italic")
+        let boldStateName = Notification.Name("format.bold.state")
+        let italicStateName = Notification.Name("format.italic.state")
         let inlineCodeName = Notification.Name("format.inline-code")
         let inlineCodeStateName = Notification.Name("format.inline-code.state")
         let codeBlockName = Notification.Name("format.code-block")
@@ -103,6 +106,7 @@ struct MarkdownEngineUIKitTests {
         let tableAvailabilityName = Notification.Name("format.table.availability")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyItalicRequest: italicName,
             applyInlineCodeRequest: inlineCodeName,
             applyCodeBlockRequest: codeBlockName,
             applyLinkRequest: linkName,
@@ -111,6 +115,8 @@ struct MarkdownEngineUIKitTests {
             applyListRequest: applyListName,
             applyTaskCheckboxToggleRequest: taskName,
             applyTableEditRequest: tableName,
+            selectionBoldDidChange: boldStateName,
+            selectionItalicDidChange: italicStateName,
             selectionInlineCodeDidChange: inlineCodeStateName,
             selectionCodeBlockDidChange: codeBlockStateName,
             selectionLinkDidChange: linkStateName,
@@ -129,6 +135,7 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyItalicRequest == italicName)
         #expect(services.bus.applyInlineCodeRequest == inlineCodeName)
         #expect(services.bus.applyCodeBlockRequest == codeBlockName)
         #expect(services.bus.applyLinkRequest == linkName)
@@ -137,6 +144,8 @@ struct MarkdownEngineUIKitTests {
         #expect(services.bus.applyListRequest == applyListName)
         #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
         #expect(services.bus.applyTableEditRequest == tableName)
+        #expect(services.bus.selectionBoldDidChange == boldStateName)
+        #expect(services.bus.selectionItalicDidChange == italicStateName)
         #expect(services.bus.selectionInlineCodeDidChange == inlineCodeStateName)
         #expect(services.bus.selectionCodeBlockDidChange == codeBlockStateName)
         #expect(services.bus.selectionLinkDidChange == linkStateName)
@@ -284,6 +293,118 @@ struct MarkdownEngineUIKitTests {
         #expect(codeBlockState == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "swift"))
         #expect(userInfo[MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey] as? Bool == true)
         #expect(userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] as? String == "swift")
+    }
+
+    @MainActor
+    @Test func uiKitSelectionPostsInlineCodeStateInWysiwyg() throws {
+        let stateName = Notification.Name("inline-code.state.\(UUID().uuidString)")
+        let capture = UIKitNotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "`code`"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = displayState
+
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "code")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(selectionInlineCodeDidChange: stateName)
+            ),
+            editingMode: .wysiwyg
+        )
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        coordinator.textViewDidChangeSelection(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let inlineCodeState = try #require(
+            userInfo[MarkdownInlineCodeSelectionState.notificationUserInfoKey] as? MarkdownInlineCodeSelectionState
+        )
+        #expect(inlineCodeState == .active)
+        #expect(userInfo[MarkdownInlineCodeSelectionState.isInlineCodeUserInfoKey] as? Bool == true)
+    }
+
+    @MainActor
+    @Test func uiKitSelectionPostsEmphasisStateInWysiwyg() throws {
+        let boldName = Notification.Name("bold.state.\(UUID().uuidString)")
+        let italicName = Notification.Name("italic.state.\(UUID().uuidString)")
+        let boldCapture = UIKitNotificationUserInfoCapture()
+        let italicCapture = UIKitNotificationUserInfoCapture()
+        let boldObserver = NotificationCenter.default.addObserver(
+            forName: boldName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            boldCapture.userInfo = notification.userInfo
+        }
+        let italicObserver = NotificationCenter.default.addObserver(
+            forName: italicName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            italicCapture.userInfo = notification.userInfo
+        }
+        defer {
+            NotificationCenter.default.removeObserver(boldObserver)
+            NotificationCenter.default.removeObserver(italicObserver)
+        }
+
+        var storageText = "***word***"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = displayState
+
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "word")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(
+                    selectionBoldDidChange: boldName,
+                    selectionItalicDidChange: italicName
+                )
+            ),
+            editingMode: .wysiwyg
+        )
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        coordinator.textViewDidChangeSelection(textView)
+
+        let boldUserInfo = try #require(boldCapture.userInfo)
+        let boldState = try #require(
+            boldUserInfo[MarkdownBoldSelectionState.notificationUserInfoKey] as? MarkdownBoldSelectionState
+        )
+        #expect(boldState == .active)
+        #expect(boldUserInfo[MarkdownBoldSelectionState.isBoldUserInfoKey] as? Bool == true)
+
+        let italicUserInfo = try #require(italicCapture.userInfo)
+        let italicState = try #require(
+            italicUserInfo[MarkdownItalicSelectionState.notificationUserInfoKey] as? MarkdownItalicSelectionState
+        )
+        #expect(italicState == .active)
+        #expect(italicUserInfo[MarkdownItalicSelectionState.isItalicUserInfoKey] as? Bool == true)
     }
 
     @MainActor

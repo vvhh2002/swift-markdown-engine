@@ -182,11 +182,17 @@ public struct MarkdownEditorBus: Sendable {
     /// Expected `userInfo["command"]` as either ``MarkdownTableEditCommand``
     /// or the command's raw string value.
     public var applyTableEditRequest: Notification.Name?
-    /// Posted by the engine after every selection change with `userInfo["isBold"] as? Bool`.
+    /// Posted by the engine after every selection change with bold state.
+    /// User info includes `MarkdownBoldSelectionState.notificationUserInfoKey`
+    /// as ``MarkdownBoldSelectionState`` plus the legacy `"isBold" as Bool`.
     public var selectionBoldDidChange: Notification.Name?
-    /// Posted by the engine after every selection change with `userInfo["isItalic"] as? Bool`.
+    /// Posted by the engine after every selection change with italic state.
+    /// User info includes `MarkdownItalicSelectionState.notificationUserInfoKey`
+    /// as ``MarkdownItalicSelectionState`` plus the legacy `"isItalic" as Bool`.
     public var selectionItalicDidChange: Notification.Name?
-    /// Posted by the engine after every selection change with `userInfo["isInlineCode"] as? Bool`.
+    /// Posted by the engine after every selection change with inline-code state.
+    /// User info includes `MarkdownInlineCodeSelectionState.notificationUserInfoKey`
+    /// as ``MarkdownInlineCodeSelectionState`` plus the legacy `"isInlineCode" as Bool`.
     public var selectionInlineCodeDidChange: Notification.Name?
     /// Posted by the engine after every selection change with fenced code-block state.
     /// User info includes:

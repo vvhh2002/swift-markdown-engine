@@ -517,21 +517,33 @@ extension NativeTextViewCoordinator {
         let bus = configuration.services.bus
         let center = NotificationCenter.default
         if let name = bus.selectionBoldDidChange {
+            let state = MarkdownBoldSelectionState(isBold: isSelectionBold(in: nsText, range: selRange))
             center.post(
                 name: name, object: nil,
-                userInfo: ["isBold": isSelectionBold(in: nsText, range: selRange)]
+                userInfo: [
+                    MarkdownBoldSelectionState.notificationUserInfoKey: state,
+                    MarkdownBoldSelectionState.isBoldUserInfoKey: state.isBold
+                ]
             )
         }
         if let name = bus.selectionItalicDidChange {
+            let state = MarkdownItalicSelectionState(isItalic: isSelectionItalic(in: nsText, range: selRange))
             center.post(
                 name: name, object: nil,
-                userInfo: ["isItalic": isSelectionItalic(in: nsText, range: selRange)]
+                userInfo: [
+                    MarkdownItalicSelectionState.notificationUserInfoKey: state,
+                    MarkdownItalicSelectionState.isItalicUserInfoKey: state.isItalic
+                ]
             )
         }
         if let name = bus.selectionInlineCodeDidChange {
+            let state = MarkdownInlineCodeSelectionState(isInlineCode: isSelectionInlineCode(in: nsText, range: selRange))
             center.post(
                 name: name, object: nil,
-                userInfo: ["isInlineCode": isSelectionInlineCode(in: nsText, range: selRange)]
+                userInfo: [
+                    MarkdownInlineCodeSelectionState.notificationUserInfoKey: state,
+                    MarkdownInlineCodeSelectionState.isInlineCodeUserInfoKey: state.isInlineCode
+                ]
             )
         }
         if let name = bus.selectionCodeBlockDidChange {
