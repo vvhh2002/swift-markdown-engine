@@ -8,6 +8,9 @@
 import Foundation
 
 public enum MarkdownFormattingRules {
+    public static let unorderedListPrefix = "\t• "
+    public static let orderedListPrefix = "1. "
+
     public static func toggleBold(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         toggleEmphasis(
             text: text,
@@ -62,12 +65,67 @@ public enum MarkdownFormattingRules {
         )
     }
 
+    public static func applyUnorderedList(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        applyList(prefix: unorderedListPrefix, text: text, selectedRange: selectedRange)
+    }
+
+    public static func applyOrderedList(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        applyList(prefix: orderedListPrefix, text: text, selectedRange: selectedRange)
+    }
+
+    public static func applyList(prefix: String, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        guard !prefix.isEmpty else { return nil }
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
+        let originalLine = nsText.substring(with: lineRange)
+        let lineNSString = originalLine as NSString
+        let hasNewline = lineNSString.length > 0
+            && lineNSString.substring(with: NSRange(location: lineNSString.length - 1, length: 1)) == "\n"
+        let bodyLength = lineNSString.length - (hasNewline ? 1 : 0)
+        var content = lineNSString.substring(with: NSRange(location: 0, length: bodyLength))
+        if content.hasPrefix(prefix) {
+            content = String(content.dropFirst(prefix.count))
+        }
+        let replacement = prefix + content + (hasNewline ? "\n" : "")
+        return MarkdownTextEdit(
+            range: lineRange,
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: lineRange.location + (prefix as NSString).length,
+                length: (content as NSString).length
+            )
+        )
+    }
+
     public static func isSelectionBold(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.bold, .boldItalic]) != nil
     }
 
     public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.italic, .boldItalic]) != nil
+    }
+
+    public static func isSelectionHeading(level: Int, text: String, selectedRange: NSRange) -> Bool {
+        let clampedLevel = max(1, min(level, 6))
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length else { return false }
+        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
+        let line = nsText.substring(with: lineRange)
+        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedLine.hasPrefix(String(repeating: "#", count: clampedLevel) + " ")
+    }
+
+    public static func isSelectionList(text: String, selectedRange: NSRange) -> Bool {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length else { return false }
+        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
+        let line = nsText.substring(with: lineRange)
+        return line.hasPrefix(unorderedListPrefix) || line.hasPrefix(orderedListPrefix)
     }
 
     private static func toggleEmphasis(

@@ -185,6 +185,32 @@ struct MarkdownEngineUIKitTests {
         #expect(textView.spellCheckingType == .no)
     }
 
+    @MainActor
+    @Test func uiKitCoordinatorAddsMarkdownEditMenuActions() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = "hello"
+        textView.selectedRange = NSRange(location: 0, length: 5)
+
+        let menu = try #require(coordinator.textView(
+            textView,
+            editMenuForTextIn: textView.selectedRange,
+            suggestedActions: []
+        ))
+        let menuTitles = menu.children.compactMap { ($0 as? UIMenu)?.title }
+
+        #expect(menuTitles.contains("Format"))
+        #expect(menuTitles.contains("Heading"))
+        #expect(menuTitles.contains("Lists"))
+    }
+
     @Test func uiKitAppliesImageAndLatexAttachments() throws {
         let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
         MarkdownStyleApplierUIKit.apply(

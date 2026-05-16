@@ -322,6 +322,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return true
         }
 
+        public func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard let nativeTextView = textView as? NativeUITextView else { return nil }
+            return UIMenu(children: suggestedActions + markdownEditMenuActions(for: nativeTextView))
+        }
+
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended,
                   let textView = recognizer.view as? NativeUITextView else { return }
@@ -673,6 +682,100 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) {
             guard let edit else { return }
             apply(edit, to: textView)
+        }
+
+        private func markdownEditMenuActions(for textView: NativeUITextView) -> [UIMenuElement] {
+            let text = textView.text ?? ""
+            let selection = textView.selectedRange
+
+            let bold = UIAction(
+                title: "Bold",
+                image: UIImage(systemName: "bold"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: MarkdownFormattingRules.isSelectionBold(text: text, selectedRange: selection) ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingEdit(
+                    MarkdownFormattingRules.toggleBold(text: textView.text ?? "", selectedRange: textView.selectedRange),
+                    to: textView
+                )
+            }
+
+            let italic = UIAction(
+                title: "Italic",
+                image: UIImage(systemName: "italic"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: MarkdownFormattingRules.isSelectionItalic(text: text, selectedRange: selection) ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingEdit(
+                    MarkdownFormattingRules.toggleItalic(text: textView.text ?? "", selectedRange: textView.selectedRange),
+                    to: textView
+                )
+            }
+
+            let formatMenu = UIMenu(title: "Format", children: [bold, italic])
+            let headingMenu = UIMenu(
+                title: "Heading",
+                children: (1...3).map { level in
+                    UIAction(
+                        title: "H\(level)",
+                        identifier: UIAction.Identifier("markdown.heading.\(level)"),
+                        state: MarkdownFormattingRules.isSelectionHeading(
+                            level: level,
+                            text: text,
+                            selectedRange: selection
+                        ) ? .on : .off
+                    ) { [weak self, weak textView] _ in
+                        guard let self, let textView else { return }
+                        self.applyFormattingEdit(
+                            MarkdownFormattingRules.applyHeading(
+                                level: level,
+                                text: textView.text ?? "",
+                                selectedRange: textView.selectedRange
+                            ),
+                            to: textView
+                        )
+                    }
+                }
+            )
+
+            let bullet = UIAction(
+                title: "Bullet",
+                image: UIImage(systemName: "list.bullet")
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingEdit(
+                    MarkdownFormattingRules.applyUnorderedList(
+                        text: textView.text ?? "",
+                        selectedRange: textView.selectedRange
+                    ),
+                    to: textView
+                )
+            }
+            let numbered = UIAction(
+                title: "Numbered",
+                image: UIImage(systemName: "list.number")
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingEdit(
+                    MarkdownFormattingRules.applyOrderedList(
+                        text: textView.text ?? "",
+                        selectedRange: textView.selectedRange
+                    ),
+                    to: textView
+                )
+            }
+            let listMenu = UIMenu(
+                title: "Lists",
+                children: [bullet, numbered]
+            )
+
+            return [formatMenu, headingMenu, listMenu]
         }
 
         private func postSelectionStates(from textView: NativeUITextView) {

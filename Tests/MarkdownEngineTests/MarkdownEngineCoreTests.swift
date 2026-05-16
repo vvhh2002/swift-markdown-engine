@@ -196,6 +196,24 @@ struct MarkdownEngineCoreTests {
             selectedRange: NSRange(location: 3, length: 3)
         ))
 
+        #expect(try #require(MarkdownFormattingRules.applyUnorderedList(
+            text: "item\nnext",
+            selectedRange: NSRange(location: 1, length: 2)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 5),
+            replacement: "\t• item\n",
+            selectedRange: NSRange(location: 3, length: 4)
+        ))
+
+        #expect(try #require(MarkdownFormattingRules.applyOrderedList(
+            text: "\t• item",
+            selectedRange: NSRange(location: 3, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 7),
+            replacement: "1. \t• item",
+            selectedRange: NSRange(location: 3, length: 7)
+        ))
+
         #expect(MarkdownFormattingRules.isSelectionBold(
             text: "**hello**",
             selectedRange: NSRange(location: 2, length: 5)
@@ -203,6 +221,15 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownFormattingRules.isSelectionItalic(
             text: "*hello*",
             selectedRange: NSRange(location: 1, length: 5)
+        ))
+        #expect(MarkdownFormattingRules.isSelectionHeading(
+            level: 2,
+            text: "## Heading",
+            selectedRange: NSRange(location: 4, length: 3)
+        ))
+        #expect(MarkdownFormattingRules.isSelectionList(
+            text: "\t• item",
+            selectedRange: NSRange(location: 3, length: 4)
         ))
     }
 
