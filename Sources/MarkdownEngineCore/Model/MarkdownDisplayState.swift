@@ -406,8 +406,9 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode = .source
     ) -> MarkdownDisplayState {
         let tokens = MarkdownTokenizer.parseTokens(in: storageText)
-        let state = buildDisplayState(storageText: storageText, mode: mode, tokens: tokens)
-        let metadata = wikiLinkMetadata(in: storageText, tokens: tokens, state: state)
+        let markup = MarkdownMarkupParser.parse(storageText, tokens: tokens)
+        let state = buildDisplayState(storageText: storageText, mode: mode, tokens: tokens, markup: markup)
+        let metadata = wikiLinkMetadata(in: storageText, markup: markup, state: state)
         return MarkdownDisplayState(
             mode: mode,
             storage: state.storage,
@@ -495,11 +496,11 @@ public enum MarkdownDisplayService {
     private static func buildDisplayState(
         storageText: String,
         mode: MarkdownEditingMode,
-        tokens: [MarkdownToken]
+        tokens: [MarkdownToken],
+        markup: MarkdownMarkupNode
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
-        let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, tokens: tokens)
-        let markup = MarkdownMarkupParser.parse(storageText, tokens: tokens)
+        let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
         var collector = DisplayOperationCollector(
             mode: mode,
             sourceText: storageText,
@@ -525,13 +526,21 @@ public enum MarkdownDisplayService {
 
     private static func listMarkerDisplayReplacements(
         in storageText: String,
-        tokens: [MarkdownToken]
+        markup: MarkdownMarkupNode
     ) -> [String: String] {
         let nsStorage = storageText as NSString
-        let listItems = tokens
-            .compactMap { token -> MarkdownListItem? in
-                guard token.kind == .listItem else { return nil }
-                return MarkdownTokenizer.listItem(from: token, in: storageText)
+        let listItems = markup
+            .descendants(includingSelf: true)
+            .compactMap { node -> DisplayListItem? in
+                guard case .listItem(_, let orderedNumber, let indentLevel, let checked) = node.kind,
+                      checked == nil,
+                      let markerRange = node.markerRanges.first else { return nil }
+                return DisplayListItem(
+                    range: node.range,
+                    markerRange: markerRange,
+                    orderedNumber: orderedNumber,
+                    indentLevel: indentLevel
+                )
             }
             .sorted { $0.range.location < $1.range.location }
 
@@ -579,6 +588,13 @@ public enum MarkdownDisplayService {
         }
 
         return replacements
+    }
+
+    private struct DisplayListItem {
+        let range: NSRange
+        let markerRange: NSRange
+        let orderedNumber: Int?
+        let indentLevel: Int
     }
 
     private static func orderedMarkerText(number: Int, markerRange: NSRange, in storage: NSString) -> String {
@@ -718,13 +734,6 @@ public enum MarkdownDisplayService {
         return operations
     }
 
-    private static func hiddenRangesAroundContent(for token: MarkdownToken) -> [DisplayOperation] {
-        hiddenRangesAroundContent(
-            range: token.range,
-            contentRange: token.contentRange
-        )
-    }
-
     private static func hiddenRangesAroundContent(for node: MarkdownMarkupNode) -> [DisplayOperation] {
         guard let contentRange = node.contentRange else { return [] }
         return hiddenRangesAroundContent(range: node.range, contentRange: contentRange)
@@ -752,14 +761,6 @@ public enum MarkdownDisplayService {
         return operations
     }
 
-    private static func wikiLinkIdentifierTailRange(for token: MarkdownToken) -> NSRange? {
-        guard token.kind == .wikiLink,
-              let closingMarker = token.markerRanges.last else { return nil }
-        let tailStart = NSMaxRange(token.contentRange)
-        guard tailStart < closingMarker.location else { return nil }
-        return NSRange(location: tailStart, length: closingMarker.location - tailStart)
-    }
-
     private static func wikiLinkIdentifierTailRange(for node: MarkdownMarkupNode) -> NSRange? {
         guard node.kind == .wikiLink,
               let contentRange = node.contentRange,
@@ -771,18 +772,18 @@ public enum MarkdownDisplayService {
 
     private static func wikiLinkMetadata(
         in storageText: String,
-        tokens: [MarkdownToken],
+        markup: MarkdownMarkupNode,
         state: MarkdownDisplayState
     ) -> [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
         let nsStorage = storageText as NSString
         var metadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
 
-        for token in tokens where token.kind == .wikiLink {
-            guard let displayRange = state.mergedDisplayRange(intersectingStorageRange: token.range) else {
+        for node in markup.descendants(includingSelf: true) where node.kind == .wikiLink {
+            guard let displayRange = state.mergedDisplayRange(intersectingStorageRange: node.range) else {
                 continue
             }
             var id: String?
-            if let idTail = wikiLinkIdentifierTailRange(for: token), idTail.length > 1 {
+            if let idTail = wikiLinkIdentifierTailRange(for: node), idTail.length > 1 {
                 let raw = nsStorage.substring(with: idTail)
                 if raw.hasPrefix("|") {
                     id = String(raw.dropFirst())
@@ -790,7 +791,7 @@ public enum MarkdownDisplayService {
             }
             metadata[WikiLinkService.RangeKey(displayRange)] = WikiLinkService.LinkMetadata(
                 id: id,
-                storageRange: token.range
+                storageRange: node.range
             )
         }
 
