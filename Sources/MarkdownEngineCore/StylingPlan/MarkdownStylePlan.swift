@@ -137,6 +137,8 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     let nsText: NSString
     let scope: MarkdownStyleScope
     let configuration: MarkdownCoreConfiguration
+    let performanceDecision: MarkdownStylingPerformanceDecision
+    let syntaxHighlighter: (any SyntaxHighlightingService)?
     let suppressedInlineRanges: [NSRange]
     let activeTokenIndices: Set<Int>
     let wikiLinkResolver: (any WikiLinkResolver)?
@@ -192,6 +194,22 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             range: node.range,
             styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
         ))
+    }
+
+    mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        appendCodeBlock(for: node)
+    }
+
+    mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if !isActive(node),
+           let request = mermaidDiagramRequest(for: node) {
+            plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(.mermaidDiagram(request))]))
+            return
+        }
+        appendCodeBlock(for: node)
     }
 
     mutating func visitListItem(_ node: MarkdownMarkupNode) {
@@ -270,10 +288,12 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     mutating func visitInline(_ node: MarkdownMarkupNode) {
-        guard scope.includes(node.range),
-              !isSuppressedInline(node.range) else { return }
+        guard scope.includes(node.range) else { return }
+        if isSuppressedInline(node) { return }
 
         switch node.kind {
+        case .inlineCode:
+            appendInlineCode(for: node)
         case .emphasis:
             appendInlineFont(.italic, for: node)
         case .strong:
@@ -298,8 +318,52 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
     }
 
-    private func isSuppressedInline(_ range: NSRange) -> Bool {
-        suppressedInlineRanges.contains { NSIntersectionRange($0, range).length > 0 }
+    private func isSuppressedInline(_ node: MarkdownMarkupNode) -> Bool {
+        if case .inlineCode = node.kind {
+            return false
+        }
+        return suppressedInlineRanges.contains { NSIntersectionRange($0, node.range).length > 0 }
+    }
+
+    private mutating func appendCodeBlock(for node: MarkdownMarkupNode) {
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]
+        ))
+        appendSyntaxHighlighting(for: node)
+        let markerStyles: [MarkdownStyleValue] = isActive(node)
+            ? [.mutedText, .font(.code)]
+            : [.font(.hiddenMarker)]
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
+        }
+    }
+
+    private mutating func appendSyntaxHighlighting(for node: MarkdownMarkupNode) {
+        guard let contentRange = node.contentRange else { return }
+        let shouldHighlightCode =
+            !performanceDecision.skipsSyntaxHighlighting
+            && (!configuration.performance.isEnabled
+                || contentRange.length <= configuration.performance.maxHighlightedCodeBlockLength)
+        guard shouldHighlightCode else { return }
+
+        let code = nsText.substring(with: contentRange)
+        let spans = syntaxHighlighter?.highlight(code: code, language: codeLanguage(for: node)) ?? []
+        for span in spans {
+            let absoluteRange = NSRange(location: contentRange.location + span.range.location, length: span.range.length)
+            plan.append(StyledRangePlan(range: absoluteRange, styles: [.syntaxToken(kind: span.tokenKind)]))
+        }
+    }
+
+    private mutating func appendInlineCode(for node: MarkdownMarkupNode) {
+        guard let contentRange = node.contentRange else { return }
+        plan.append(StyledRangePlan(range: contentRange, styles: [.font(.code), .codeBlockBackground]))
+        let markerStyles: [MarkdownStyleValue] = isActive(node)
+            ? [.mutedText, .font(.code)]
+            : [.mutedText, .font(.hiddenMarker)]
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
+        }
     }
 
     private mutating func appendInlineFont(_ font: FontRole, for node: MarkdownMarkupNode) {
@@ -374,6 +438,28 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id
         return URL(string: "markdownengine-footnote://\(encoded)")
     }
+
+    private func mermaidDiagramRequest(for node: MarkdownMarkupNode) -> MermaidDiagramRequest? {
+        guard let contentRange = node.contentRange else { return nil }
+        let source = nsText.substring(with: contentRange)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return nil }
+        return MermaidDiagramRequest(source: source, language: codeLanguage(for: node) ?? "mermaid")
+    }
+
+    private func codeLanguage(for node: MarkdownMarkupNode) -> String? {
+        if case .codeBlock(let language) = node.kind {
+            return language
+        }
+        guard let openingMarker = node.markerRanges.first,
+              openingMarker.location >= 0,
+              NSMaxRange(openingMarker) <= nsText.length,
+              openingMarker.length > 4 else { return nil }
+        let languageRange = NSRange(location: openingMarker.location + 3, length: openingMarker.length - 4)
+        let language = nsText.substring(with: languageRange)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return language.isEmpty ? nil : language
+    }
 }
 
 public enum MarkdownStylePlanner {
@@ -414,6 +500,8 @@ public enum MarkdownStylePlanner {
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
             configuration: configuration,
+            performanceDecision: performanceDecision,
+            syntaxHighlighter: syntaxHighlighter,
             scope: scope,
             wikiLinkResolver: wikiLinkResolver,
             wikiLinkIDProvider: wikiLinkIDProvider,
@@ -425,17 +513,6 @@ public enum MarkdownStylePlanner {
             tokens: tokens,
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
-            scope: scope,
-            to: &plan
-        )
-        appendCode(
-            text: text,
-            nsText: nsText,
-            tokens: tokens,
-            activeTokenIndices: activeTokenIndices,
-            configuration: configuration,
-            performanceDecision: performanceDecision,
-            highlighter: syntaxHighlighter,
             scope: scope,
             to: &plan
         )
@@ -487,6 +564,8 @@ public enum MarkdownStylePlanner {
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
         configuration: MarkdownCoreConfiguration,
+        performanceDecision: MarkdownStylingPerformanceDecision,
+        syntaxHighlighter: (any SyntaxHighlightingService)?,
         scope: MarkdownStyleScope,
         wikiLinkResolver: (any WikiLinkResolver)?,
         wikiLinkIDProvider: @escaping (NSRange) -> String?,
@@ -496,6 +575,8 @@ public enum MarkdownStylePlanner {
             nsText: nsText,
             scope: scope,
             configuration: configuration,
+            performanceDecision: performanceDecision,
+            syntaxHighlighter: syntaxHighlighter,
             suppressedInlineRanges: codeTokens.map(\.range),
             activeTokenIndices: activeTokenIndices,
             wikiLinkResolver: wikiLinkResolver,
@@ -528,63 +609,6 @@ public enum MarkdownStylePlanner {
                 guard let match, let url = match.url else { return }
                 if MarkdownDetection.isInsideCodeBlock(range: match.range, codeTokens: codeTokens) { return }
                 plan.append(StyledRangePlan(range: match.range, styles: [.link(url)]))
-            }
-        }
-    }
-
-    private static func appendCode(
-        text: String,
-        nsText: NSString,
-        tokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        configuration: MarkdownCoreConfiguration,
-        performanceDecision: MarkdownStylingPerformanceDecision,
-        highlighter: (any SyntaxHighlightingService)?,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() {
-            guard scope.includes(token.range) else { continue }
-            switch token.kind {
-            case .codeBlock, .mermaidBlock:
-                let isActive = activeTokenIndices.contains(index)
-                if token.kind == .mermaidBlock {
-                    plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-                    if !isActive,
-                       let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: text) {
-                        plan.append(StyledRangePlan(range: token.range, styles: [.imageAttachment(.mermaidDiagram(request))]))
-                        continue
-                    }
-                }
-
-                plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]))
-                let language = MarkdownTokenizer.extractLanguage(from: token, in: text)
-                let code = nsText.substring(with: token.contentRange)
-                let shouldHighlightCode =
-                    !performanceDecision.skipsSyntaxHighlighting
-                    && (!configuration.performance.isEnabled
-                        || token.contentRange.length <= configuration.performance.maxHighlightedCodeBlockLength)
-                let spans = shouldHighlightCode ? highlighter?.highlight(code: code, language: language) ?? [] : []
-                for span in spans {
-                    let absoluteRange = NSRange(location: token.contentRange.location + span.range.location, length: span.range.length)
-                    plan.append(StyledRangePlan(range: absoluteRange, styles: [.syntaxToken(kind: span.tokenKind)]))
-                }
-                let markerStyles: [MarkdownStyleValue] = isActive
-                    ? [.mutedText, .font(.code)]
-                    : [.font(.hiddenMarker)]
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
-                }
-            case .inlineCode:
-                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.code), .codeBlockBackground]))
-                let markerStyles: [MarkdownStyleValue] = activeTokenIndices.contains(index)
-                    ? [.mutedText, .font(.code)]
-                    : [.mutedText, .font(.hiddenMarker)]
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
-                }
-            default:
-                continue
             }
         }
     }

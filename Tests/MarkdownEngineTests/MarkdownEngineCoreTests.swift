@@ -2394,6 +2394,57 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func markupTokenIndicesDriveActiveCodeStyling() throws {
+        let text = """
+        `code`
+
+        ```mmd
+        graph TD
+        ```
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let inlineCodeIndex = try #require(tokens.firstIndex { $0.kind == .inlineCode })
+        let mermaidIndex = try #require(tokens.firstIndex { $0.kind == .mermaidBlock })
+        let inlineCodeToken = tokens[inlineCodeIndex]
+        let mermaidToken = tokens[mermaidIndex]
+        let document = MarkdownMarkupParser.parse(text, tokens: tokens)
+
+        let inlineCodeNode = try #require(document.firstDescendant {
+            $0.kind == .inlineCode && $0.range == inlineCodeToken.range
+        })
+        let mermaidNode = try #require(document.firstDescendant {
+            $0.kind == .mermaidBlock && $0.range == mermaidToken.range
+        })
+        #expect(inlineCodeNode.tokenIndex == inlineCodeIndex)
+        #expect(mermaidNode.tokenIndex == mermaidIndex)
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [inlineCodeIndex, mermaidIndex],
+            tokens: tokens
+        )
+
+        #expect(plans.contains {
+            $0.range == inlineCodeToken.contentRange
+                && $0.styles.contains(.font(.code))
+                && $0.styles.contains(.codeBlockBackground)
+        })
+        #expect(plans.contains {
+            $0.range == inlineCodeToken.markerRanges[0]
+                && $0.styles.contains(.mutedText)
+                && $0.styles.contains(.font(.code))
+        })
+        #expect(plans.contains {
+            $0.range == mermaidToken.range && $0.styles.contains(.codeBlockBackground)
+        })
+        #expect(!plans.contains {
+            $0.range == mermaidToken.range && $0.styles.contains {
+                if case .imageAttachment(.mermaidDiagram) = $0 { return true }
+                return false
+            }
+        })
+    }
+
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
         guard case .table(let columns) = kind else { return nil }
         return columns
