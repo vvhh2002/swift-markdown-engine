@@ -2351,6 +2351,49 @@ struct MarkdownEngineCoreTests {
         #expect(allStyles.contains(.font(.bold)))
     }
 
+    @Test func markupTokenIndicesDriveActiveInlineLinkAndFootnoteStyling() throws {
+        let text = "[link](example.com) [^n]\n\n[^n]: Note"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let linkIndex = try #require(tokens.firstIndex { $0.kind == .link })
+        let footnoteReferenceIndex = try #require(tokens.firstIndex { $0.kind == .footnoteReference })
+        let linkToken = tokens[linkIndex]
+        let footnoteToken = tokens[footnoteReferenceIndex]
+        let document = MarkdownMarkupParser.parse(text, tokens: tokens)
+
+        let linkNode = try #require(document.firstDescendant {
+            $0.kind == .link && $0.range == linkToken.range
+        })
+        let footnoteNode = try #require(document.firstDescendant {
+            $0.kind == .footnoteReference(id: "n") && $0.range == footnoteToken.range
+        })
+        #expect(linkNode.tokenIndex == linkIndex)
+        #expect(footnoteNode.tokenIndex == footnoteReferenceIndex)
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [linkIndex, footnoteReferenceIndex],
+            tokens: tokens
+        )
+
+        #expect(plans.contains {
+            $0.range == linkToken.contentRange && $0.styles.contains(.mutedText)
+        })
+        #expect(!plans.contains {
+            $0.range == linkToken.contentRange && $0.styles.contains {
+                if case .link = $0 { return true }
+                return false
+            }
+        })
+        #expect(!plans.contains {
+            $0.range == footnoteToken.range && $0.styles.contains {
+                if case .link(let url) = $0 {
+                    return url?.scheme == "markdownengine-footnote"
+                }
+                return false
+            }
+        })
+    }
+
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
         guard case .table(let columns) = kind else { return nil }
         return columns

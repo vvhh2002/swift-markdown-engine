@@ -138,6 +138,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     let scope: MarkdownStyleScope
     let configuration: MarkdownCoreConfiguration
     let suppressedInlineRanges: [NSRange]
+    let activeTokenIndices: Set<Int>
+    let wikiLinkResolver: (any WikiLinkResolver)?
+    let wikiLinkIDProvider: (NSRange) -> String?
     var plan: [StyledRangePlan] = []
 
     mutating func defaultVisit(_ node: MarkdownMarkupNode) {
@@ -282,6 +285,14 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
                 plan.append(StyledRangePlan(range: contentRange, styles: [.strikethrough]))
             }
             appendMutedMarkers(for: node)
+        case .wikiLink:
+            appendWikiLink(for: node)
+        case .link:
+            appendMarkdownLink(for: node)
+        case .footnoteReference:
+            appendFootnoteReference(for: node)
+        case .footnoteDefinition:
+            appendFootnoteDefinition(for: node)
         default:
             break
         }
@@ -303,6 +314,66 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.hiddenMarker)]))
         }
     }
+
+    private mutating func appendWikiLink(for node: MarkdownMarkupNode) {
+        guard let contentRange = node.contentRange else { return }
+        let nodeName = nsText.substring(with: contentRange)
+        let resolution = wikiLinkResolver?.resolve(displayName: nodeName, range: contentRange)
+        let linkID = wikiLinkIDProvider(node.range) ?? resolution?.id
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        plan.append(StyledRangePlan(
+            range: contentRange,
+            styles: [.wikiLink(id: linkID, exists: resolution?.exists ?? false, active: isActive(node))]
+        ))
+        appendMutedMarkersWithoutHiddenFont(for: node)
+    }
+
+    private mutating func appendMarkdownLink(for node: MarkdownMarkupNode) {
+        guard let contentRange = node.contentRange,
+              let url = markdownLinkURL(for: node) else { return }
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        plan.append(StyledRangePlan(range: contentRange, styles: isActive(node) ? [.mutedText] : [.link(url)]))
+        appendMutedMarkersWithoutHiddenFont(for: node)
+    }
+
+    private mutating func appendFootnoteReference(for node: MarkdownMarkupNode) {
+        guard case .footnoteReference(let id) = node.kind else { return }
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if !isActive(node) {
+            plan.append(StyledRangePlan(range: node.range, styles: [.link(Self.footnoteURL(for: id))]))
+        }
+        appendMutedMarkersWithoutHiddenFont(for: node)
+    }
+
+    private mutating func appendFootnoteDefinition(for node: MarkdownMarkupNode) {
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        appendMutedMarkersWithoutHiddenFont(for: node)
+    }
+
+    private func isActive(_ node: MarkdownMarkupNode) -> Bool {
+        guard let tokenIndex = node.tokenIndex else { return false }
+        return activeTokenIndices.contains(tokenIndex)
+    }
+
+    private mutating func appendMutedMarkersWithoutHiddenFont(for node: MarkdownMarkupNode) {
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+        }
+    }
+
+    private func markdownLinkURL(for node: MarkdownMarkupNode) -> URL? {
+        let raw = nsText.substring(with: node.range)
+        guard let urlStart = raw.firstIndex(of: "("),
+              let urlEnd = raw.lastIndex(of: ")") else { return nil }
+        let rawURL = String(raw[raw.index(after: urlStart)..<urlEnd])
+        let urlCandidate = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
+        return URL(string: urlCandidate)
+    }
+
+    private static func footnoteURL(for id: String) -> URL? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id
+        return URL(string: "markdownengine-footnote://\(encoded)")
+    }
 }
 
 public enum MarkdownStylePlanner {
@@ -317,7 +388,7 @@ public enum MarkdownStylePlanner {
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
-        wikiLinkIDProvider: (NSRange) -> String? = { _ in nil },
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
         let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: text)
@@ -341,21 +412,14 @@ public enum MarkdownStylePlanner {
             markup: MarkdownMarkupParser.parse(text, tokens: tokens),
             nsText: nsText,
             codeTokens: codeTokens,
+            activeTokenIndices: activeTokenIndices,
             configuration: configuration,
             scope: scope,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
             to: &plan
         )
         appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
-        appendWikiLinks(
-            tokens: tokens,
-            nsText: nsText,
-            codeTokens: codeTokens,
-            activeTokenIndices: activeTokenIndices,
-            scope: scope,
-            resolver: wikiLinkResolver,
-            idProvider: wikiLinkIDProvider,
-            to: &plan
-        )
         appendMarkdownImages(
             text: text,
             tokens: tokens,
@@ -364,15 +428,6 @@ public enum MarkdownStylePlanner {
             scope: scope,
             to: &plan
         )
-        appendMarkdownLinks(
-            tokens: tokens,
-            nsText: nsText,
-            codeTokens: codeTokens,
-            activeTokenIndices: activeTokenIndices,
-            scope: scope,
-            to: &plan
-        )
-        appendFootnotes(text: text, tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         appendCode(
             text: text,
             nsText: nsText,
@@ -399,7 +454,7 @@ public enum MarkdownStylePlanner {
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
-        wikiLinkIDProvider: (NSRange) -> String? = { _ in nil },
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
         let sourcePlan = makePlan(
@@ -430,15 +485,21 @@ public enum MarkdownStylePlanner {
         markup: MarkdownMarkupNode,
         nsText: NSString,
         codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
         configuration: MarkdownCoreConfiguration,
         scope: MarkdownStyleScope,
+        wikiLinkResolver: (any WikiLinkResolver)?,
+        wikiLinkIDProvider: @escaping (NSRange) -> String?,
         to plan: inout [StyledRangePlan]
     ) {
         var collector = MarkdownMarkupStyleCollector(
             nsText: nsText,
             scope: scope,
             configuration: configuration,
-            suppressedInlineRanges: codeTokens.map(\.range)
+            suppressedInlineRanges: codeTokens.map(\.range),
+            activeTokenIndices: activeTokenIndices,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider
         )
         collector.visit(markup)
         plan.append(contentsOf: collector.plan)
@@ -467,60 +528,6 @@ public enum MarkdownStylePlanner {
                 guard let match, let url = match.url else { return }
                 if MarkdownDetection.isInsideCodeBlock(range: match.range, codeTokens: codeTokens) { return }
                 plan.append(StyledRangePlan(range: match.range, styles: [.link(url)]))
-            }
-        }
-    }
-
-    private static func appendWikiLinks(
-        tokens: [MarkdownToken],
-        nsText: NSString,
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        resolver: (any WikiLinkResolver)?,
-        idProvider: (NSRange) -> String?,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() where token.kind == .wikiLink {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            let nodeName = nsText.substring(with: token.contentRange)
-            let resolution = resolver?.resolve(displayName: nodeName, range: token.contentRange)
-            let linkID = idProvider(token.range) ?? resolution?.id
-            let isActive = activeTokenIndices.contains(index)
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-            plan.append(StyledRangePlan(
-                range: token.contentRange,
-                styles: [.wikiLink(id: linkID, exists: resolution?.exists ?? false, active: isActive)]
-            ))
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-            }
-        }
-    }
-
-    private static func appendMarkdownLinks(
-        tokens: [MarkdownToken],
-        nsText: NSString,
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() where token.kind == .link {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            let fullMatch = nsText.substring(with: token.range)
-            guard let urlStart = fullMatch.firstIndex(of: "("),
-                  let urlEnd = fullMatch.lastIndex(of: ")") else { continue }
-            let rawUrl = String(fullMatch[fullMatch.index(after: urlStart)..<urlEnd])
-            let urlCandidate = rawUrl.contains("://") ? rawUrl : "https://\(rawUrl)"
-            let url = URL(string: urlCandidate)
-            let isActive = activeTokenIndices.contains(index)
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-            plan.append(StyledRangePlan(range: token.contentRange, styles: isActive ? [.mutedText] : [.link(url)]))
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
             }
         }
     }
@@ -580,44 +587,6 @@ public enum MarkdownStylePlanner {
                 continue
             }
         }
-    }
-
-    private static func appendFootnotes(
-        text: String,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated()
-        where token.kind == .footnoteDefinition || token.kind == .footnoteReference {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard let footnote = MarkdownTokenizer.footnote(from: token, in: text) else { continue }
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-            switch token.kind {
-            case .footnoteReference:
-                let isActive = activeTokenIndices.contains(index)
-                if !isActive {
-                    plan.append(StyledRangePlan(range: token.range, styles: [.link(footnoteURL(for: footnote.id))]))
-                }
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-            case .footnoteDefinition:
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-            default:
-                break
-            }
-        }
-    }
-
-    private static func footnoteURL(for id: String) -> URL? {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id
-        return URL(string: "markdownengine-footnote://\(encoded)")
     }
 
     private static func appendImageEmbeds(
