@@ -375,6 +375,38 @@ struct MarkdownEngineCoreTests {
         #expect(collector.kinds.contains(.tableBody))
     }
 
+    @Test func markdownMarkupParserAttachesInlineNodesToSemanticParents() throws {
+        let text = """
+        # **Bold** [Site](https://example.com)
+
+        - Item with `code` and [[Page]]
+
+        Paragraph ![Alt](https://example.com/a.png) and $x^2$ [^n]
+
+        [^n]: Note
+        """
+        let document = MarkdownMarkupParser.parse(text)
+
+        let heading = try #require(document.firstDescendant { $0.kind == .heading(level: 1) })
+        #expect(heading.children.contains { $0.kind == .strong })
+        #expect(heading.children.contains { $0.kind == .link })
+
+        let listItem = try #require(document.firstDescendant { node in
+            if case .listItem = node.kind { return true }
+            return false
+        })
+        #expect(listItem.children.contains { $0.kind == .inlineCode })
+        #expect(listItem.children.contains { $0.kind == .wikiLink })
+
+        let paragraph = try #require(document.firstDescendant { node in
+            node.kind == .paragraph && node.children.contains { $0.kind == .image }
+        })
+        #expect(paragraph.children.contains { $0.kind == .latexInline })
+        #expect(paragraph.children.contains { $0.kind == .footnoteReference(id: "n") })
+
+        #expect(document.firstDescendant { $0.kind == .footnoteDefinition(id: "n") } != nil)
+    }
+
     @Test func tokenizerDoesNotParseGFMBlocksInsideFencedCode() {
         let text = """
         ```markdown

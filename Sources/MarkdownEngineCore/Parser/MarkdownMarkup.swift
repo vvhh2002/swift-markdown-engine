@@ -161,6 +161,7 @@ public struct MarkdownSourceMap: Sendable, Equatable {
 
 public enum MarkdownMarkupKind: Sendable, Equatable {
     case document
+    case paragraph
     case heading(level: Int)
     case blockQuote(level: Int)
     case thematicBreak
@@ -240,6 +241,7 @@ public protocol MarkdownMarkupVisitor {
     mutating func defaultVisit(_ node: MarkdownMarkupNode) -> Result
     mutating func visit(_ node: MarkdownMarkupNode) -> Result
     mutating func visitDocument(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitParagraph(_ node: MarkdownMarkupNode) -> Result
     mutating func visitHeading(_ node: MarkdownMarkupNode) -> Result
     mutating func visitBlockQuote(_ node: MarkdownMarkupNode) -> Result
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) -> Result
@@ -261,6 +263,8 @@ public extension MarkdownMarkupVisitor {
         switch node.kind {
         case .document:
             return visitDocument(node)
+        case .paragraph:
+            return visitParagraph(node)
         case .heading:
             return visitHeading(node)
         case .blockQuote:
@@ -294,6 +298,7 @@ public extension MarkdownMarkupVisitor {
     }
 
     mutating func visitDocument(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitParagraph(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitHeading(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitBlockQuote(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
@@ -329,6 +334,7 @@ public enum MarkdownMarkupParser {
         tokens: [MarkdownToken],
         sourceMap: MarkdownSourceMap
     ) -> [MarkdownMarkupNode] {
+        let nsText = text as NSString
         let sortedTokens = tokens
             .filter(isStructuralToken)
             .sorted { lhs, rhs in
@@ -343,25 +349,38 @@ public enum MarkdownMarkupParser {
             let token = sortedTokens[index]
             switch token.kind {
             case .table:
-                if let table = tableNode(from: token, in: text, sourceMap: sourceMap) {
+                if let table = tableNode(from: token, in: text, tokens: tokens, sourceMap: sourceMap) {
                     nodes.append(table)
                 }
                 index += 1
             case .listItem, .taskListItem:
                 let end = listRunEnd(startingAt: index, in: sortedTokens, text: text)
                 let run = Array(sortedTokens[index..<end])
-                if let list = listNode(from: run, in: text, sourceMap: sourceMap) {
+                if let list = listNode(from: run, in: text, tokens: tokens, sourceMap: sourceMap) {
                     nodes.append(list)
                 }
                 index = end
             default:
-                if let node = node(from: token, in: text, sourceMap: sourceMap) {
+                if let node = node(from: token, in: text, tokens: tokens, sourceMap: sourceMap) {
                     nodes.append(node)
                 }
                 index += 1
             }
         }
-        return nodes
+
+        nodes.append(contentsOf: paragraphNodes(
+            in: text,
+            nsText: nsText,
+            tokens: tokens,
+            coveredRanges: nodes.map(\.range),
+            sourceMap: sourceMap
+        ))
+
+        return nodes.sorted { lhs, rhs in
+            lhs.range.location == rhs.range.location
+                ? lhs.range.length > rhs.range.length
+                : lhs.range.location < rhs.range.location
+        }
     }
 
     private static func isStructuralToken(_ token: MarkdownToken) -> Bool {
@@ -369,6 +388,16 @@ public enum MarkdownMarkupParser {
         case .heading, .codeBlock, .mermaidBlock, .horizontalRule, .blockQuote,
              .table, .listItem, .taskListItem, .footnoteDefinition, .linkReferenceDefinition,
              .blockLatex:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isInlineToken(_ token: MarkdownToken) -> Bool {
+        switch token.kind {
+        case .italic, .boldItalic, .bold, .strikethrough, .image, .link, .wikiLink,
+             .inlineCode, .footnoteReference, .inlineLatex, .imageEmbed:
             return true
         default:
             return false
@@ -402,6 +431,7 @@ public enum MarkdownMarkupParser {
     private static func listNode(
         from tokens: [MarkdownToken],
         in text: String,
+        tokens allTokens: [MarkdownToken],
         sourceMap: MarkdownSourceMap
     ) -> MarkdownMarkupNode? {
         guard let firstToken = tokens.first,
@@ -421,6 +451,7 @@ public enum MarkdownMarkupParser {
                 range: item.range,
                 contentRange: item.contentRange,
                 markerRanges: token.markerRanges,
+                children: inlineNodes(in: item.contentRange, text: text, tokens: allTokens, sourceMap: sourceMap),
                 sourceMap: sourceMap
             )
         }
@@ -485,12 +516,15 @@ public enum MarkdownMarkupParser {
     private static func tableNode(
         from token: MarkdownToken,
         in text: String,
+        tokens: [MarkdownToken],
         sourceMap: MarkdownSourceMap
     ) -> MarkdownMarkupNode? {
         guard let structure = MarkdownTokenizer.tableStructure(from: token, in: text) else { return nil }
         let headRow = tableRowNode(
             from: structure.rows.first { $0.index == 0 },
             columns: structure.columns,
+            text: text,
+            tokens: tokens,
             sourceMap: sourceMap
         )
         let headChildren = headRow.map { [$0] } ?? []
@@ -503,7 +537,9 @@ public enum MarkdownMarkupParser {
 
         let bodyRows = structure.rows
             .filter { $0.index > 0 }
-            .compactMap { tableRowNode(from: $0, columns: structure.columns, sourceMap: sourceMap) }
+            .compactMap {
+                tableRowNode(from: $0, columns: structure.columns, text: text, tokens: tokens, sourceMap: sourceMap)
+            }
         let bodyRange = bodyRows.reduce(NSRange(location: NSMaxRange(structure.delimiterRange), length: 0)) { partial, row in
             if partial.length == 0 {
                 return row.range
@@ -527,6 +563,8 @@ public enum MarkdownMarkupParser {
     private static func tableRowNode(
         from row: MarkdownTableRow?,
         columns: [MarkdownTableColumn],
+        text: String,
+        tokens: [MarkdownToken],
         sourceMap: MarkdownSourceMap
     ) -> MarkdownMarkupNode? {
         guard let row else { return nil }
@@ -536,6 +574,7 @@ public enum MarkdownMarkupParser {
                 kind: .tableCell(row: cell.rowIndex, column: cell.columnIndex, alignment: alignment),
                 range: cell.range,
                 contentRange: cell.contentRange,
+                children: inlineNodes(in: cell.contentRange, text: text, tokens: tokens, sourceMap: sourceMap),
                 sourceMap: sourceMap
             )
         }
@@ -550,6 +589,7 @@ public enum MarkdownMarkupParser {
     private static func node(
         from token: MarkdownToken,
         in text: String,
+        tokens: [MarkdownToken],
         sourceMap: MarkdownSourceMap
     ) -> MarkdownMarkupNode? {
         let kind: MarkdownMarkupKind
@@ -579,8 +619,143 @@ public enum MarkdownMarkupParser {
             range: token.range,
             contentRange: token.contentRange,
             markerRanges: token.markerRanges,
+            children: childNodes(for: token, text: text, tokens: tokens, sourceMap: sourceMap),
             sourceMap: sourceMap
         )
+    }
+
+    private static func childNodes(
+        for token: MarkdownToken,
+        text: String,
+        tokens: [MarkdownToken],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        switch token.kind {
+        case .heading, .blockQuote:
+            return inlineNodes(in: token.contentRange, text: text, tokens: tokens, sourceMap: sourceMap)
+        default:
+            return []
+        }
+    }
+
+    private static func paragraphNodes(
+        in text: String,
+        nsText: NSString,
+        tokens: [MarkdownToken],
+        coveredRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        let inlineTokens = tokens
+            .filter(isInlineToken)
+            .filter { token in
+                !coveredRanges.contains { NSIntersectionRange($0, token.range).length > 0 }
+            }
+            .sorted { $0.range.location < $1.range.location }
+
+        var tokensByParagraph: [String: [MarkdownToken]] = [:]
+        var paragraphRanges: [String: NSRange] = [:]
+        for token in inlineTokens {
+            let paragraphRange = contentRangeExcludingLineEnding(nsText.paragraphRange(for: token.range), in: nsText)
+            guard paragraphRange.length > 0 else { continue }
+            let key = rangeKey(paragraphRange)
+            tokensByParagraph[key, default: []].append(token)
+            paragraphRanges[key] = paragraphRange
+        }
+
+        return paragraphRanges.values
+            .sorted { $0.location < $1.location }
+            .map { range in
+                makeNode(
+                    kind: .paragraph,
+                    range: range,
+                    contentRange: range,
+                    children: inlineNodes(
+                        in: range,
+                        text: text,
+                        tokens: tokensByParagraph[rangeKey(range)] ?? [],
+                        sourceMap: sourceMap
+                    ),
+                    sourceMap: sourceMap
+                )
+            }
+    }
+
+    private static func inlineNodes(
+        in range: NSRange,
+        text: String,
+        tokens: [MarkdownToken],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        tokens
+            .filter(isInlineToken)
+            .filter { contains($0.range, in: range) }
+            .sorted { lhs, rhs in
+                lhs.range.location == rhs.range.location
+                    ? lhs.range.length > rhs.range.length
+                    : lhs.range.location < rhs.range.location
+            }
+            .compactMap { inlineNode(from: $0, in: text, sourceMap: sourceMap) }
+    }
+
+    private static func inlineNode(
+        from token: MarkdownToken,
+        in text: String,
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        let kind: MarkdownMarkupKind
+        switch token.kind {
+        case .italic:
+            kind = .emphasis
+        case .bold, .boldItalic:
+            kind = .strong
+        case .strikethrough:
+            kind = .strikethrough
+        case .image:
+            kind = .image
+        case .link:
+            kind = .link
+        case .wikiLink:
+            kind = .wikiLink
+        case .inlineCode:
+            kind = .inlineCode
+        case .footnoteReference:
+            kind = .footnoteReference(id: MarkdownTokenizer.footnote(from: token, in: text)?.id ?? "")
+        case .inlineLatex:
+            kind = .latexInline
+        case .imageEmbed:
+            kind = .imageEmbed
+        default:
+            return nil
+        }
+
+        return makeNode(
+            kind: kind,
+            range: token.range,
+            contentRange: token.contentRange,
+            markerRanges: token.markerRanges,
+            sourceMap: sourceMap
+        )
+    }
+
+    private static func contains(_ child: NSRange, in parent: NSRange) -> Bool {
+        child.location >= parent.location && NSMaxRange(child) <= NSMaxRange(parent)
+    }
+
+    private static func contentRangeExcludingLineEnding(_ range: NSRange, in text: NSString) -> NSRange {
+        var end = NSMaxRange(range)
+        while end > range.location {
+            let value = text.character(at: end - 1)
+            if value == 10 || value == 13 {
+                end -= 1
+            } else {
+                break
+            }
+        }
+        return NSRange(location: range.location, length: end - range.location)
+    }
+
+    private static func rangeKey(_ range: NSRange) -> String {
+        "\(range.location):\(range.length)"
     }
 
     private static func makeNode(
