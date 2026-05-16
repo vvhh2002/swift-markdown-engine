@@ -154,6 +154,8 @@ public struct MarkdownEditorBus: Sendable {
     public var applyBoldRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply italic styling.
     public var applyItalicRequest: Notification.Name?
+    /// Posted by the host UI to request the engine toggle inline-code styling.
+    public var applyInlineCodeRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply a heading command.
     /// Expected `userInfo["heading"]` as either ``MarkdownHeadingEditCommand``,
     /// `Int`, `"body"`, or `"h1"`...`"h6"`. Legacy `userInfo["level"] as? Int`
@@ -173,6 +175,8 @@ public struct MarkdownEditorBus: Sendable {
     public var selectionBoldDidChange: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isItalic"] as? Bool`.
     public var selectionItalicDidChange: Notification.Name?
+    /// Posted by the engine after every selection change with `userInfo["isInlineCode"] as? Bool`.
+    public var selectionInlineCodeDidChange: Notification.Name?
     /// Posted by the engine after every selection change with heading state
     /// for the current selection.
     /// User info includes:
@@ -216,12 +220,14 @@ public struct MarkdownEditorBus: Sendable {
     public init(
         applyBoldRequest: Notification.Name? = nil,
         applyItalicRequest: Notification.Name? = nil,
+        applyInlineCodeRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
+        selectionInlineCodeDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
         selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
@@ -231,12 +237,14 @@ public struct MarkdownEditorBus: Sendable {
     ) {
         self.applyBoldRequest = applyBoldRequest
         self.applyItalicRequest = applyItalicRequest
+        self.applyInlineCodeRequest = applyInlineCodeRequest
         self.applyHeadingRequest = applyHeadingRequest
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
+        self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange

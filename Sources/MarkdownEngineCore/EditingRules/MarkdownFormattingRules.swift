@@ -155,6 +155,38 @@ public enum MarkdownFormattingRules {
         )
     }
 
+    public static func toggleInlineCode(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) {
+            let content = nsText.substring(with: token.contentRange)
+            return MarkdownTextEdit(
+                range: token.range,
+                replacement: content,
+                selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+            )
+        }
+
+        if selectedRange.length > 0,
+           nsText.substring(with: selectedRange).rangeOfCharacter(from: .newlines) != nil {
+            return nil
+        }
+
+        if selectedRange.length == 0 {
+            return MarkdownTextEdit(
+                range: selectedRange,
+                replacement: "``",
+                selectedRange: NSRange(location: selectedRange.location + 1, length: 0)
+            )
+        }
+
+        return wrapSelection(in: nsText, selectedRange: selectedRange, marker: "`")
+    }
+
     public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         applyHeading(command: .heading(level), text: text, selectedRange: selectedRange)
     }
@@ -250,6 +282,10 @@ public enum MarkdownFormattingRules {
 
     public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.italic, .boldItalic]) != nil
+    }
+
+    public static func isSelectionInlineCode(text: String, selectedRange: NSRange) -> Bool {
+        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) != nil
     }
 
     public static func isSelectionHeading(level: Int, text: String, selectedRange: NSRange) -> Bool {

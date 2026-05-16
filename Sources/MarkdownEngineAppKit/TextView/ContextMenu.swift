@@ -28,6 +28,9 @@ extension NativeTextViewWrapper.Coordinator {
             let italicItem = NSMenuItem(title: "Italic", action: #selector(didMarkdownItalic(_:)), keyEquivalent: "")
             italicItem.target = self
             formatSubmenu.addItem(italicItem)
+            let inlineCodeItem = NSMenuItem(title: "Inline Code", action: #selector(didMarkdownInlineCode(_:)), keyEquivalent: "")
+            inlineCodeItem.target = self
+            formatSubmenu.addItem(inlineCodeItem)
             formatItem.submenu = formatSubmenu
             customMenu.insertItem(formatItem, at: fontIndex)
 
@@ -130,6 +133,14 @@ extension NativeTextViewWrapper.Coordinator {
     func isSelectionItalic(in nsText: NSString, range: NSRange) -> Bool {
         let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
         return enclosingItalicToken(for: source.selection, in: source.text) != nil
+    }
+
+    func isSelectionInlineCode(in nsText: NSString, range: NSRange) -> Bool {
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.isSelectionInlineCode(
+            text: source.text,
+            selectedRange: source.selection
+        )
     }
 
     private func tokenEncloses(_ token: MarkdownToken, selection: NSRange) -> Bool {
@@ -265,6 +276,21 @@ extension NativeTextViewWrapper.Coordinator {
         }
 
         wrapSelection(with: "*")
+    }
+
+    @objc func didMarkdownInlineCode(_ sender: Any?) {
+        guard let tv = textView else { return }
+        if applyWYSIWYGFormattingRule(MarkdownFormattingRules.toggleInlineCode, to: tv) {
+            return
+        }
+
+        guard let edit = MarkdownFormattingRules.toggleInlineCode(
+            text: tv.string,
+            selectedRange: tv.selectedRange()
+        ) else {
+            return
+        }
+        applySourceTextEdit(edit, to: tv, actionName: "Toggle Inline Code")
     }
 
     @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
@@ -403,6 +429,9 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return true
         case #selector(didMarkdownItalic(_:)):
             menuItem.state = isSelectionItalic(in: nsText, range: range) ? .on : .off
+            return true
+        case #selector(didMarkdownInlineCode(_:)):
+            menuItem.state = isSelectionInlineCode(in: nsText, range: range) ? .on : .off
             return true
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)

@@ -226,6 +226,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyInlineCodeRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.applyFormattingRule(MarkdownFormattingRules.toggleInlineCode, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyHeadingRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -1103,7 +1115,22 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 self.applyFormattingRule(MarkdownFormattingRules.toggleItalic, to: textView)
             }
 
-            let formatMenu = UIMenu(title: "Format", children: [bold, italic])
+            let inlineCode = UIAction(
+                title: "Inline Code",
+                image: UIImage(systemName: "chevron.left.forwardslash.chevron.right"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: MarkdownFormattingRules.isSelectionInlineCode(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                ) ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule(MarkdownFormattingRules.toggleInlineCode, to: textView)
+            }
+
+            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode])
             let body = UIAction(
                 title: "Body",
                 identifier: UIAction.Identifier("markdown.heading.body"),
@@ -1262,6 +1289,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     object: nil,
                     userInfo: [
                         "isItalic": MarkdownFormattingRules.isSelectionItalic(
+                            text: formatting.text,
+                            selectedRange: formatting.selection
+                        )
+                    ]
+                )
+            }
+            if let name = bus.selectionInlineCodeDidChange {
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: [
+                        "isInlineCode": MarkdownFormattingRules.isSelectionInlineCode(
                             text: formatting.text,
                             selectedRange: formatting.selection
                         )

@@ -85,6 +85,8 @@ struct MarkdownEngineUIKitTests {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
+        let inlineCodeName = Notification.Name("format.inline-code")
+        let inlineCodeStateName = Notification.Name("format.inline-code.state")
         let applyHeadingName = Notification.Name("format.heading.apply")
         let headingName = Notification.Name("format.heading.state")
         let applyListName = Notification.Name("format.list.apply")
@@ -95,10 +97,12 @@ struct MarkdownEngineUIKitTests {
         let tableAvailabilityName = Notification.Name("format.table.availability")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyInlineCodeRequest: inlineCodeName,
             applyHeadingRequest: applyHeadingName,
             applyListRequest: applyListName,
             applyTaskCheckboxToggleRequest: taskName,
             applyTableEditRequest: tableName,
+            selectionInlineCodeDidChange: inlineCodeStateName,
             selectionHeadingDidChange: headingName,
             selectionListDidChange: listName,
             selectionTaskCheckboxAvailabilityDidChange: taskAvailabilityName,
@@ -113,10 +117,12 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyInlineCodeRequest == inlineCodeName)
         #expect(services.bus.applyHeadingRequest == applyHeadingName)
         #expect(services.bus.applyListRequest == applyListName)
         #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
         #expect(services.bus.applyTableEditRequest == tableName)
+        #expect(services.bus.selectionInlineCodeDidChange == inlineCodeStateName)
         #expect(services.bus.selectionHeadingDidChange == headingName)
         #expect(services.bus.selectionListDidChange == listName)
         #expect(services.bus.selectionTaskCheckboxAvailabilityDidChange == taskAvailabilityName)
@@ -341,6 +347,8 @@ struct MarkdownEngineUIKitTests {
             suggestedActions: []
         ))
         let menuTitles = menu.children.compactMap { ($0 as? UIMenu)?.title }
+        let formatMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Format" })
+        let formatActions = formatMenu.children.compactMap { ($0 as? UIAction)?.title }
         let headingMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Heading" })
         let headingActions = headingMenu.children.compactMap { ($0 as? UIAction)?.title }
         let listMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Lists" })
@@ -350,8 +358,39 @@ struct MarkdownEngineUIKitTests {
         #expect(menuTitles.contains("Heading"))
         #expect(menuTitles.contains("Lists"))
         #expect(menuTitles.contains("Table"))
+        #expect(formatActions.contains("Inline Code"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
+    }
+
+    @MainActor
+    @Test func uiKitInlineCodeBusAppliesWysiwygStorageEdit() async throws {
+        let notificationName = Notification.Name("inline-code.edit.\(UUID().uuidString)")
+        var storageText = "code"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = storageText
+        textView.selectedRange = NSRange(location: 0, length: 4)
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(applyInlineCodeRequest: notificationName)
+            ),
+            editingMode: .wysiwyg
+        )
+        coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        NotificationCenter.default.post(name: notificationName, object: nil)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(storageText == "`code`")
+        #expect(textView.text == "code")
     }
 
     @MainActor

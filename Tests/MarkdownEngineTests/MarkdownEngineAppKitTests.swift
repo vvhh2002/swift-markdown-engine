@@ -78,6 +78,8 @@ struct MarkdownEngineAppKitTests {
         ))
 
         let customMenu = try #require(coordinator.textView(textView, menu: menu, for: event, at: 0))
+        let formatMenu = try #require(customMenu.items.first { $0.title == "Format" }?.submenu)
+        let formatActions = formatMenu.items.map(\.title)
         let headingMenu = try #require(customMenu.items.first { $0.title == "Heading" }?.submenu)
         let headingActions = headingMenu.items.map(\.title)
         let tableMenu = try #require(customMenu.items.first { $0.title == "Table" }?.submenu)
@@ -85,6 +87,7 @@ struct MarkdownEngineAppKitTests {
         let listMenu = try #require(customMenu.items.first { $0.title == "Lists" }?.submenu)
         let listActions = listMenu.items.map(\.title)
 
+        #expect(formatActions.contains("Inline Code"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
@@ -218,6 +221,33 @@ struct MarkdownEngineAppKitTests {
 
         #expect(storageText == "Title")
         #expect(textView.string == "Title")
+    }
+
+    @MainActor
+    @Test func appKitInlineCodeNotificationAppliesCommandInWysiwyg() throws {
+        var storageText = "code"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "code"))
+        coordinator.textView = textView
+
+        coordinator.handleInlineCodeNotification(Notification(name: Notification.Name("inline-code.edit")))
+
+        #expect(storageText == "`code`")
+        #expect(textView.string == "code")
     }
 
     @MainActor
@@ -420,6 +450,47 @@ struct MarkdownEngineAppKitTests {
         #expect(headingState.isHeading)
         #expect(userInfo[MarkdownHeadingSelectionState.isHeadingUserInfoKey] as? Bool == true)
         #expect(userInfo[MarkdownHeadingSelectionState.levelUserInfoKey] as? Int == 2)
+    }
+
+    @MainActor
+    @Test func appKitSelectionPostsInlineCodeStateInWysiwyg() throws {
+        let stateName = Notification.Name("inline-code.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "`code`"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionInlineCodeDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "code"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        #expect(userInfo["isInlineCode"] as? Bool == true)
     }
 
     @MainActor

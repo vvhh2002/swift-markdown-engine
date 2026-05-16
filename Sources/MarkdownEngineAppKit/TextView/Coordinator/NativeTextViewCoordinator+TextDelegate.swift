@@ -528,6 +528,12 @@ extension NativeTextViewCoordinator {
                 userInfo: ["isItalic": isSelectionItalic(in: nsText, range: selRange)]
             )
         }
+        if let name = bus.selectionInlineCodeDidChange {
+            center.post(
+                name: name, object: nil,
+                userInfo: ["isInlineCode": isSelectionInlineCode(in: nsText, range: selRange)]
+            )
+        }
         if let name = bus.selectionHeadingDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

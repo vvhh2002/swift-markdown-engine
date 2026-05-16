@@ -22,6 +22,10 @@ extension NativeTextViewCoordinator {
         didMarkdownItalic(nil)
     }
 
+    @objc func handleInlineCodeNotification(_ notification: Notification) {
+        didMarkdownInlineCode(nil)
+    }
+
     @objc func handleHeadingNotification(_ notification: Notification) {
         guard let command = MarkdownHeadingEditCommand(
             userInfoValue: notification.userInfo?[MarkdownHeadingEditCommand.notificationUserInfoKey]

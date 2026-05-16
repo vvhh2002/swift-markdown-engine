@@ -1163,6 +1163,34 @@ struct MarkdownEngineCoreTests {
             replacement: "**hello**",
             selectedRange: NSRange(location: 2, length: 5)
         ))
+        #expect(try #require(MarkdownFormattingRules.toggleInlineCode(
+            text: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 5),
+            replacement: "`hello`",
+            selectedRange: NSRange(location: 1, length: 5)
+        ))
+        #expect(try #require(MarkdownFormattingRules.toggleInlineCode(
+            text: "`hello`",
+            selectedRange: NSRange(location: 1, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 7),
+            replacement: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        ))
+        #expect(try #require(MarkdownFormattingRules.toggleInlineCode(
+            text: "hello",
+            selectedRange: NSRange(location: 3, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 3, length: 0),
+            replacement: "``",
+            selectedRange: NSRange(location: 4, length: 0)
+        ))
+        #expect(MarkdownFormattingRules.toggleInlineCode(
+            text: "a\nb",
+            selectedRange: NSRange(location: 0, length: 3)
+        ) == nil)
 
         #expect(try #require(MarkdownFormattingRules.applyHeading(
             level: 2,
@@ -1224,6 +1252,10 @@ struct MarkdownEngineCoreTests {
         ))
         #expect(MarkdownFormattingRules.isSelectionItalic(
             text: "*hello*",
+            selectedRange: NSRange(location: 1, length: 5)
+        ))
+        #expect(MarkdownFormattingRules.isSelectionInlineCode(
+            text: "`hello`",
             selectedRange: NSRange(location: 1, length: 5)
         ))
         #expect(MarkdownFormattingRules.isSelectionHeading(

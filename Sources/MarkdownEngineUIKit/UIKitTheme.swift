@@ -41,12 +41,14 @@ public struct UIKitTheme {
 public struct MarkdownEditorBus: Sendable {
     public var applyBoldRequest: Notification.Name?
     public var applyItalicRequest: Notification.Name?
+    public var applyInlineCodeRequest: Notification.Name?
     public var applyHeadingRequest: Notification.Name?
     public var applyListRequest: Notification.Name?
     public var applyTaskCheckboxToggleRequest: Notification.Name?
     public var applyTableEditRequest: Notification.Name?
     public var selectionBoldDidChange: Notification.Name?
     public var selectionItalicDidChange: Notification.Name?
+    public var selectionInlineCodeDidChange: Notification.Name?
     public var selectionHeadingDidChange: Notification.Name?
     public var selectionListDidChange: Notification.Name?
     public var selectionTaskCheckboxAvailabilityDidChange: Notification.Name?
@@ -57,12 +59,14 @@ public struct MarkdownEditorBus: Sendable {
     public init(
         applyBoldRequest: Notification.Name? = nil,
         applyItalicRequest: Notification.Name? = nil,
+        applyInlineCodeRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
+        selectionInlineCodeDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
         selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
@@ -72,12 +76,14 @@ public struct MarkdownEditorBus: Sendable {
     ) {
         self.applyBoldRequest = applyBoldRequest
         self.applyItalicRequest = applyItalicRequest
+        self.applyInlineCodeRequest = applyInlineCodeRequest
         self.applyHeadingRequest = applyHeadingRequest
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
+        self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange
