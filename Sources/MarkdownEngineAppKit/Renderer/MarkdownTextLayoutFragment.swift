@@ -345,14 +345,23 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
         for offset in 0..<documentLineRange.length {
             let location = documentLineRange.location + offset
-            guard nsString.character(at: location) == 9,
-                  let position = drawPosition(forDocumentCharAt: location, point: point) else {
+            guard nsString.character(at: location) == 9 else {
                 continue
             }
-            positions.append(position.x - 3)
+
+            let nextCellLocation = location + 1
+            guard nextCellLocation < NSMaxRange(documentLineRange),
+                  let position = drawPosition(forDocumentCharAt: nextCellLocation, point: point) else {
+                continue
+            }
+            positions.append(position.x - tableCellHorizontalPadding())
         }
 
         return positions
+    }
+
+    private func tableCellHorizontalPadding() -> CGFloat {
+        12
     }
 
     private func tableRangeContainsHeader(_ range: NSRange, textStorage: NSTextStorage) -> Bool {

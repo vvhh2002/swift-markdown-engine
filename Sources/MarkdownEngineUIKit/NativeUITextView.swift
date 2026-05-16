@@ -365,16 +365,23 @@ public final class NativeUITextView: UITextView {
         for offset in 0..<characterRange.length {
             let location = characterRange.location + offset
             guard nsString.character(at: location) == 9 else { continue }
+
+            let nextCellLocation = location + 1
+            guard nextCellLocation < NSMaxRange(characterRange) else { continue }
             let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: NSRange(location: location, length: 1),
+                forCharacterRange: NSRange(location: nextCellLocation, length: 1),
                 actualCharacterRange: nil
             )
             guard glyphRange.length > 0 else { continue }
             let glyphLocation = layoutManager.location(forGlyphAt: glyphRange.location)
-            positions.append(textContainerInset.left + glyphLocation.x - 3)
+            positions.append(textContainerInset.left + glyphLocation.x - tableCellHorizontalPadding())
         }
 
         return positions
+    }
+
+    private func tableCellHorizontalPadding() -> CGFloat {
+        12
     }
 
     private func tableRangeContainsHeader(_ range: NSRange) -> Bool {
