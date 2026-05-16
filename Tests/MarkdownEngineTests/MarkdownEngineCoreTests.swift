@@ -537,6 +537,54 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func blockQuoteBarRunsMergeAdjacentParagraphRangesWithoutCrossingBlankLines() {
+        let text = "> one\n> two\n\n> three"
+        let runs = [
+            MarkdownBlockQuoteRun(range: NSRange(location: 0, length: 6), level: 1),
+            MarkdownBlockQuoteRun(range: NSRange(location: 6, length: 6), level: 1),
+            MarkdownBlockQuoteRun(range: NSRange(location: 13, length: 7), level: 1)
+        ]
+
+        let merged = MarkdownBlockQuoteRunMerging.visualBarRuns(from: runs, in: text)
+
+        #expect(merged == [
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 0, length: 12), depth: 1),
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 13, length: 7), depth: 1)
+        ])
+    }
+
+    @Test func blockQuoteBarRunsMergeLineRangesWithoutTerminators() {
+        let text = "> one\n> two\n\n> three"
+        let runs = [
+            MarkdownBlockQuoteRun(range: NSRange(location: 0, length: 5), level: 1),
+            MarkdownBlockQuoteRun(range: NSRange(location: 6, length: 5), level: 1),
+            MarkdownBlockQuoteRun(range: NSRange(location: 13, length: 7), level: 1)
+        ]
+
+        let merged = MarkdownBlockQuoteRunMerging.visualBarRuns(from: runs, in: text)
+
+        #expect(merged == [
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 0, length: 11), depth: 1),
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 13, length: 7), depth: 1)
+        ])
+    }
+
+    @Test func blockQuoteBarRunsKeepOuterDepthContinuousAcrossNestedQuotes() {
+        let text = "> one\n>> two\n> three"
+        let runs = [
+            MarkdownBlockQuoteRun(range: NSRange(location: 0, length: 6), level: 1),
+            MarkdownBlockQuoteRun(range: NSRange(location: 6, length: 7), level: 2),
+            MarkdownBlockQuoteRun(range: NSRange(location: 13, length: 7), level: 1)
+        ]
+
+        let merged = MarkdownBlockQuoteRunMerging.visualBarRuns(from: runs, in: text)
+
+        #expect(merged == [
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 0, length: 20), depth: 1),
+            MarkdownBlockQuoteBarRun(range: NSRange(location: 6, length: 7), depth: 2)
+        ])
+    }
+
     @Test func stylePlannerEmitsUnderscoreEmphasisAndStrikethroughStyles() {
         let text = "__bold__ _italic_ ~~strike~~"
         let plans = MarkdownStylePlanner.makePlan(text: text)

@@ -202,16 +202,26 @@ public final class NativeUITextView: UITextView {
         let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard characterRange.length > 0 else { return }
 
-        textStorage.enumerateAttribute(.blockQuoteLevel, in: characterRange, options: []) { [weak self] value, attrRange, _ in
-            guard let self, let level = blockQuoteLevel(from: value), level > 0 else { return }
-            let visibleCharacterRange = NSIntersectionRange(characterRange, attrRange)
-            guard visibleCharacterRange.length > 0 else { return }
-            drawBlockQuoteBars(
-                level: level,
+        for run in blockQuoteBarRuns(in: characterRange) {
+            let visibleCharacterRange = NSIntersectionRange(characterRange, run.range)
+            guard visibleCharacterRange.length > 0 else { continue }
+            drawBlockQuoteBar(
+                depth: run.depth,
                 characterRange: visibleCharacterRange,
                 dirtyRect: rect
             )
         }
+    }
+
+    private func blockQuoteBarRuns(in characterRange: NSRange) -> [MarkdownBlockQuoteBarRun] {
+        var runs: [MarkdownBlockQuoteRun] = []
+        textStorage.enumerateAttribute(.blockQuoteLevel, in: characterRange, options: []) { value, attrRange, _ in
+            guard let level = blockQuoteLevel(from: value), level > 0 else { return }
+            let intersection = NSIntersectionRange(characterRange, attrRange)
+            guard intersection.length > 0 else { return }
+            runs.append(MarkdownBlockQuoteRun(range: intersection, level: level))
+        }
+        return MarkdownBlockQuoteRunMerging.visualBarRuns(from: runs, in: textStorage.string)
     }
 
     private func blockQuoteLevel(from value: Any?) -> Int? {
@@ -224,7 +234,7 @@ public final class NativeUITextView: UITextView {
         return nil
     }
 
-    private func drawBlockQuoteBars(level: Int, characterRange: NSRange, dirtyRect: CGRect) {
+    private func drawBlockQuoteBar(depth: Int, characterRange: NSRange, dirtyRect: CGRect) {
         let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
         guard glyphRange.length > 0 else { return }
 
@@ -241,31 +251,36 @@ public final class NativeUITextView: UITextView {
 
         let originX = textContainerInset.left + textContainer.lineFragmentPadding
         let originY = textContainerInset.top
-        color.withAlphaComponent(0.65).setFill()
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
 
         layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { [weak self] _, usedRect, _, lineGlyphRange, _ in
             guard self != nil,
                   NSIntersectionRange(glyphRange, lineGlyphRange).length > 0 else { return }
 
             let y = floor((originY + usedRect.minY) * scale) / scale
-            let maxY = ceil((originY + usedRect.maxY) * scale) / scale
-            guard maxY > y else { return }
-
-            for depth in 0..<max(level, 1) {
-                let x = snap(originX + horizontalInset + (CGFloat(depth) * indentPerLevel))
-                let barRect = CGRect(
-                    x: x,
-                    y: y,
-                    width: snap(barWidth),
-                    height: maxY - y
-                )
-                guard barRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { continue }
-                UIBezierPath(
-                    roundedRect: barRect,
-                    cornerRadius: barWidth / 2
-                ).fill()
-            }
+            let lineMaxY = ceil((originY + usedRect.maxY) * scale) / scale
+            guard lineMaxY > y else { return }
+            minY = min(minY, y)
+            maxY = max(maxY, lineMaxY)
         }
+
+        guard minY.isFinite, maxY.isFinite, maxY > minY else { return }
+
+        let x = snap(originX + horizontalInset + (CGFloat(max(depth, 1) - 1) * indentPerLevel))
+        let barRect = CGRect(
+            x: x,
+            y: minY,
+            width: snap(barWidth),
+            height: maxY - minY
+        )
+        guard barRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { return }
+
+        color.withAlphaComponent(0.65).setFill()
+        UIBezierPath(
+            roundedRect: barRect,
+            cornerRadius: barWidth / 2
+        ).fill()
     }
 
     private func drawTableBackgrounds(in rect: CGRect) {
