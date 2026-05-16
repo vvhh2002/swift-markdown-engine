@@ -50,6 +50,12 @@ public enum MarkdownTypingRules {
             return tableEdit
         }
 
+        if replacement.isEmpty,
+           configuration.editingMode == .wysiwyg,
+           let tableEdit = MarkdownTableEditingRules.deleteEmptyRowEdit(for: text, selectedRange: safeRange) {
+            return tableEdit
+        }
+
         if let blockBoundaryEdit = blockBoundaryEdit(
             in: nsText,
             affectedRange: safeRange,

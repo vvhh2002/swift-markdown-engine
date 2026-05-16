@@ -413,6 +413,39 @@ struct MarkdownEngineCoreTests {
         #expect(headerEdit.selectedRange == NSRange(location: NSMaxRange(delimiterRange) + 4, length: 0))
     }
 
+    @Test func tableEditingRulesDeleteEmptyBodyRows() throws {
+        let text = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        |  |  |
+        | B | 2 |
+        """
+        let token = try #require(MarkdownTokenizer.parseTokens(in: text).first { $0.kind == .table })
+        let structure = try #require(MarkdownTokenizer.tableStructure(from: token, in: text))
+        let emptyRow = try #require(structure.rows.first { $0.index == 2 })
+        let nextRow = try #require(structure.rows.first { $0.index == 3 })
+        let emptyCellRange = try #require(emptyRow.cells.first?.contentRange)
+        let nextCellRange = try #require(nextRow.cells.first?.contentRange)
+
+        let edit = try #require(MarkdownTableEditingRules.deleteEmptyRowEdit(
+            for: text,
+            selectedRange: emptyCellRange
+        ))
+
+        #expect(edit.range == NSRange(location: emptyRow.range.location - 1, length: emptyRow.range.length + 1))
+        #expect(edit.replacement == "")
+        #expect(edit.selectedRange == NSRange(
+            location: nextCellRange.location - edit.range.length,
+            length: nextCellRange.length
+        ))
+
+        #expect(MarkdownTableEditingRules.deleteEmptyRowEdit(
+            for: text,
+            selectedRange: (text as NSString).range(of: "A")
+        ) == nil)
+    }
+
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {
         let source = "| Name | Count |\n| --- | --- |\n|  |  |"
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
@@ -540,6 +573,41 @@ struct MarkdownEngineCoreTests {
             for: state.storage,
             affectedRange: oneStorageRange,
             replacement: "\n"
+        ) == nil)
+    }
+
+    @Test func typingRulesRouteWysiwygEmptyTableRowDeletionThroughStorage() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| --- | --- |\n| A | 1 |\n|  |  |\n| B | 2 |",
+            mode: .wysiwyg
+        )
+        let display = state.display as NSString
+        let emptyRowDisplayRange = display.range(of: "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t")
+        let emptyCellDisplayRange = NSRange(location: emptyRowDisplayRange.location + 1, length: 1)
+        let emptyCellStorageRange = state.storageRange(forDisplayRange: emptyCellDisplayRange)
+
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.editingMode = .wysiwyg
+
+        let edit = try #require(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: emptyCellStorageRange,
+            replacement: "",
+            configuration: configuration
+        ))
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+            mode: .wysiwyg
+        )
+        let bDisplayRange = (nextState.display as NSString).range(of: "B")
+
+        #expect(nextState.display == "Name\tCount\nA\t1\nB\t2")
+        #expect(nextState.displayRange(forStorageRange: edit.selectedRange) == bDisplayRange)
+
+        #expect(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: emptyCellStorageRange,
+            replacement: ""
         ) == nil)
     }
 
