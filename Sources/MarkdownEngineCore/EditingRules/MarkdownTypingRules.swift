@@ -44,6 +44,12 @@ public enum MarkdownTypingRules {
             return templateEdit
         }
 
+        if replacement == "\t",
+           configuration.editingMode == .wysiwyg,
+           let tableEdit = MarkdownTableEditingRules.nextCellEdit(for: text, selectedRange: safeRange) {
+            return tableEdit
+        }
+
         if let blockBoundaryEdit = blockBoundaryEdit(
             in: nsText,
             affectedRange: safeRange,
@@ -111,6 +117,11 @@ public enum MarkdownTypingRules {
         guard configuration.lists.helpersEnabled else { return nil }
         let nsText = text as NSString
         guard selectedRange.location <= nsText.length else { return nil }
+
+        if configuration.editingMode == .wysiwyg,
+           let tableEdit = MarkdownTableEditingRules.previousCellEdit(for: text, selectedRange: selectedRange) {
+            return tableEdit
+        }
 
         let caretLocation = min(selectedRange.location, nsText.length)
         let lineRange = nsText.lineRange(for: NSRange(location: caretLocation, length: 0))

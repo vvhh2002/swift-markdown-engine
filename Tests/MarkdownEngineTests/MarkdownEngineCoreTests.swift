@@ -331,6 +331,93 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func tableEditingRulesNavigateAcrossCells() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let nsText = text as NSString
+        let nameRange = nsText.range(of: "Name")
+        let countRange = nsText.range(of: "Count")
+        let aRange = nsText.range(of: "A")
+        let oneRange = nsText.range(of: "1")
+
+        #expect(try #require(MarkdownTableEditingRules.nextCellEdit(
+            for: text,
+            selectedRange: NSRange(location: NSMaxRange(nameRange), length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: NSMaxRange(nameRange), length: 0),
+            replacement: "",
+            selectedRange: countRange
+        ))
+
+        #expect(try #require(MarkdownTableEditingRules.nextCellEdit(
+            for: text,
+            selectedRange: countRange
+        )) == MarkdownTextEdit(
+            range: NSRange(location: countRange.location, length: 0),
+            replacement: "",
+            selectedRange: aRange
+        ))
+
+        #expect(try #require(MarkdownTableEditingRules.previousCellEdit(
+            for: text,
+            selectedRange: oneRange
+        )) == MarkdownTextEdit(
+            range: NSRange(location: oneRange.location, length: 0),
+            replacement: "",
+            selectedRange: aRange
+        ))
+
+        #expect(MarkdownTableEditingRules.previousCellEdit(for: text, selectedRange: nameRange) == nil)
+        #expect(MarkdownTableEditingRules.nextCellEdit(for: text, selectedRange: oneRange) == nil)
+    }
+
+    @Test func typingRulesRouteWysiwygTableTabNavigationThroughStorage() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| :--- | ----: |\n| A | 1 |",
+            mode: .wysiwyg
+        )
+        let display = state.display as NSString
+        let nameDisplayRange = display.range(of: "Name")
+        let countDisplayRange = display.range(of: "Count")
+        let nameStorageCaret = state.storageRange(forDisplayRange: NSRange(location: NSMaxRange(nameDisplayRange), length: 0))
+        let countStorageRange = state.storageRange(forDisplayRange: countDisplayRange)
+
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.editingMode = .wysiwyg
+
+        let nextEdit = try #require(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: nameStorageCaret,
+            replacement: "\t",
+            configuration: configuration
+        ))
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: nextEdit.range, with: nextEdit.replacement),
+            mode: .wysiwyg
+        )
+        #expect(nextState.displayRange(forStorageRange: nextEdit.selectedRange) == countDisplayRange)
+
+        let previousEdit = try #require(MarkdownTypingRules.backtabEdit(
+            for: state.storage,
+            selectedRange: countStorageRange,
+            configuration: configuration
+        ))
+        let previousState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: previousEdit.range, with: previousEdit.replacement),
+            mode: .wysiwyg
+        )
+        #expect(previousState.displayRange(forStorageRange: previousEdit.selectedRange) == nameDisplayRange)
+
+        #expect(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: nameStorageCaret,
+            replacement: "\t"
+        ) == nil)
+    }
+
     @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "[[Node|node-id]]",
