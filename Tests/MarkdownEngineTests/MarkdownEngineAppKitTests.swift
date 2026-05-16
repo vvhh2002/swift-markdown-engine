@@ -85,6 +85,30 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitNativeTextViewCorrectsStaleManagedWidthToViewport() {
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 40, height: 24))
+        textView.string = "A long enough line to need the editor viewport width for stable wrapping."
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+
+        scrollView.documentView = textView
+        let viewportWidth = scrollView.contentView.bounds.width
+        textView.setFrameSize(NSSize(width: 40, height: textView.frame.height))
+
+        #expect(viewportWidth > 0)
+        #expect(abs(textView.frame.width - viewportWidth) > 0.5)
+
+        textView.syncManagedWidth(to: scrollView)
+
+        #expect(abs(textView.frame.width - viewportWidth) <= 0.5)
+    }
+
+    @MainActor
     @Test func appKitExternalLinkClickUsesDefaultHandling() {
         var storageText = ""
         var isWikiLinkActive = true

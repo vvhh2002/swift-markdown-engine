@@ -100,6 +100,16 @@ extension NativeTextView {
         isApplyingManagedFrameSize = false
     }
 
+    func syncManagedWidth(to scrollView: NSScrollView) {
+        let viewportWidth = scrollView.contentView.bounds.width
+        guard viewportWidth.isFinite, viewportWidth > 0 else { return }
+        if abs(viewportWidth - frame.size.width) > 0.5 {
+            setFrameSize(NSSize(width: viewportWidth, height: frame.size.height))
+        } else {
+            recalcOverscroll(for: scrollView, targetWidth: viewportWidth, debugTag: "syncManagedWidth")
+        }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         if isApplyingManagedFrameSize {
             super.setFrameSize(newSize)
