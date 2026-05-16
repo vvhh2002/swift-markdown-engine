@@ -16,6 +16,9 @@ extension NSAttributedString.Key {
     public static let blockQuoteBarColor = NSAttributedString.Key("MarkdownBlockQuoteBarColor")
     public static let horizontalRule = NSAttributedString.Key("MarkdownHorizontalRule")
     public static let horizontalRuleColor = NSAttributedString.Key("MarkdownHorizontalRuleColor")
+    public static let markdownTable = NSAttributedString.Key("MarkdownTable")
+    public static let markdownTableHeader = NSAttributedString.Key("MarkdownTableHeader")
+    public static let markdownTableBorderColor = NSAttributedString.Key("MarkdownTableBorderColor")
 }
 
 public enum MarkdownTokenKind: Sendable, Equatable {

@@ -630,7 +630,7 @@ struct MarkdownEngineCoreTests {
         #expect(state.display == "Name\tCount\nA\t1")
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 4)
-                && $0.styles.contains(.font(.code))
+                && $0.styles.contains(.table(.table))
         })
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 4)
@@ -638,7 +638,7 @@ struct MarkdownEngineCoreTests {
         })
         #expect(plans.contains {
             $0.range == NSRange(location: 5, length: 5)
-                && $0.styles.contains(.font(.code))
+                && $0.styles.contains(.table(.table))
         })
         #expect(plans.contains {
             $0.range == NSRange(location: 5, length: 5)
@@ -652,6 +652,7 @@ struct MarkdownEngineCoreTests {
             $0.range == NSRange(location: 13, length: 1)
                 && $0.styles.contains(.table(.bodyCell(row: 1, column: 1, alignment: .right)))
         })
+        #expect(!plans.flatMap(\.styles).contains(.font(.code)))
     }
 
     @Test func tableEditingRulesNavigateAcrossCells() throws {

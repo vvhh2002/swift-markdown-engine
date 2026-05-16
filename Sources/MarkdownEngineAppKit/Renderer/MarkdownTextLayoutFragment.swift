@@ -34,7 +34,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground || hasBlockQuoteBar || hasHorizontalRule {
+        if hasCodeBlockBackground || hasBlockQuoteBar || hasHorizontalRule || hasMarkdownTable {
             let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
             // Extend left to container edge for block backgrounds and quote bars.
             bounds.origin.x = -layoutFragmentFrame.origin.x
@@ -53,6 +53,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         // 1. Code-block backgrounds (behind text)
         drawCodeBlockBackground(at: point, in: context)
+        drawTableBackgrounds(at: point, in: context)
 
         // 2. Blockquote bars and LaTeX images (behind text)
         drawBlockQuoteBars(at: point, in: context)
@@ -62,7 +63,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 3. Normal text
         super.draw(at: point, in: context)
 
-        // 4. Task checkboxes (on top of hidden [ ]/[x] markers)
+        // 4. Table borders and task checkboxes (on top of text)
+        drawTableBorders(at: point, in: context)
         drawTaskCheckboxes(at: point, in: context)
     }
 
@@ -239,6 +241,139 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return abs(colorRGB.redComponent - currentBgRGB.redComponent) < tolerance &&
                abs(colorRGB.greenComponent - currentBgRGB.greenComponent) < tolerance &&
                abs(colorRGB.blueComponent - currentBgRGB.blueComponent) < tolerance
+    }
+
+    // MARK: - Tables
+
+    private var hasMarkdownTable: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        var found = false
+        ts.enumerateAttribute(.markdownTable, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    private func drawTableBackgrounds(at point: CGPoint, in context: CGContext) {
+        drawTableRows(at: point, in: context, drawsBackgrounds: true)
+    }
+
+    private func drawTableBorders(at point: CGPoint, in context: CGContext) {
+        drawTableRows(at: point, in: context, drawsBackgrounds: false)
+    }
+
+    private func drawTableRows(
+        at point: CGPoint,
+        in context: CGContext,
+        drawsBackgrounds: Bool
+    ) {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
+        var drawnLineStarts = Set<Int>()
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
+        NSGraphicsContext.current = nsContext
+
+        ts.enumerateAttribute(.markdownTable, in: range, options: []) { value, attrRange, _ in
+            guard value != nil else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0 else { return }
+            let localIntersection = NSRange(
+                location: intersection.location - range.location,
+                length: intersection.length
+            )
+
+            for lineFragment in textLineFragments {
+                let lineRange = lineFragment.characterRange
+                guard NSIntersectionRange(localIntersection, lineRange).length > 0 else { continue }
+                let documentLineRange = NSRange(location: range.location + lineRange.location, length: lineRange.length)
+                guard !drawnLineStarts.contains(documentLineRange.location) else { continue }
+                drawnLineStarts.insert(documentLineRange.location)
+
+                let rect = tableRowRect(for: lineFragment, at: point)
+                guard rect.width > 1, rect.height > 1 else { continue }
+                let borderColor = tableBorderColor(at: documentLineRange.location, textStorage: ts)
+
+                if drawsBackgrounds {
+                    guard tableRangeContainsHeader(documentLineRange, textStorage: ts) else { continue }
+                    borderColor.withAlphaComponent(0.10).setFill()
+                    NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+                } else {
+                    borderColor.setStroke()
+                    let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+                    path.lineWidth = tableStrokeWidth()
+                    path.stroke()
+
+                    for x in tableSeparatorXPositions(in: documentLineRange, at: point) {
+                        let separator = NSBezierPath()
+                        separator.move(to: CGPoint(x: x, y: rect.minY))
+                        separator.line(to: CGPoint(x: x, y: rect.maxY))
+                        separator.lineWidth = tableStrokeWidth()
+                        separator.stroke()
+                    }
+                }
+            }
+        }
+    }
+
+    private func tableRowRect(for lineFragment: NSTextLineFragment, at point: CGPoint) -> CGRect {
+        let bounds = lineFragment.typographicBounds
+        let origin = CGPoint(
+            x: point.x + lineFragment.glyphOrigin.x + bounds.origin.x,
+            y: point.y + bounds.origin.y
+        )
+        let padded = CGRect(
+            x: origin.x - 6,
+            y: origin.y + 1,
+            width: max(bounds.width + 12, 72),
+            height: max(bounds.height - 2, 12)
+        )
+        return padded.integral
+    }
+
+    private func tableSeparatorXPositions(in documentLineRange: NSRange, at point: CGPoint) -> [CGFloat] {
+        guard let ts = textStorage else { return [] }
+        let nsString = ts.string as NSString
+        guard NSMaxRange(documentLineRange) <= nsString.length else { return [] }
+        var positions: [CGFloat] = []
+
+        for offset in 0..<documentLineRange.length {
+            let location = documentLineRange.location + offset
+            guard nsString.character(at: location) == 9,
+                  let position = drawPosition(forDocumentCharAt: location, point: point) else {
+                continue
+            }
+            positions.append(position.x - 3)
+        }
+
+        return positions
+    }
+
+    private func tableRangeContainsHeader(_ range: NSRange, textStorage: NSTextStorage) -> Bool {
+        var found = false
+        textStorage.enumerateAttribute(.markdownTableHeader, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    private func tableBorderColor(at location: Int, textStorage: NSTextStorage) -> NSColor {
+        (textStorage.attribute(.markdownTableBorderColor, at: location, effectiveRange: nil) as? NSColor)
+            ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.mutedText.withAlphaComponent(0.32)
+            ?? NSColor.separatorColor.withAlphaComponent(0.55)
+    }
+
+    private func tableStrokeWidth() -> CGFloat {
+        let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        return max(1.0 / scale, 0.5)
     }
 
     // MARK: - Block Quotes

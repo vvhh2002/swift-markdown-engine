@@ -68,6 +68,32 @@ struct MarkdownEngineUIKitTests {
         #expect(attrs[.foregroundColor] is UIColor)
     }
 
+    @Test func uiKitStyleApplierMapsTableSemanticsToVisualAttributes() {
+        let baseFont = UIFont.systemFont(ofSize: 16)
+        let codeFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let tableAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.table(.table)],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        let headerAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.table(.headerCell(column: 0, alignment: .left))],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+
+        #expect(tableAttrs[.markdownTable] as? Bool == true)
+        #expect(tableAttrs[.markdownTableBorderColor] is UIColor)
+        #expect(tableAttrs[.paragraphStyle] is NSParagraphStyle)
+        #expect(tableAttrs[.backgroundColor] is UIColor)
+        #expect(tableAttrs[.font] == nil)
+        #expect(headerAttrs[.markdownTableHeader] as? Bool == true)
+        #expect(headerAttrs[.backgroundColor] is UIColor)
+        #expect(headerAttrs[.font] is UIFont)
+    }
+
     @Test func uiKitHighlighterBridgeAcceptsAppearanceUpdates() {
         let highlighter = UIKitHighlighterSwiftBridge(
             lightTheme: "atom-one-light",

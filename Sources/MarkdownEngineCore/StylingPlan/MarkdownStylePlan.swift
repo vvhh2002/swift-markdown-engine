@@ -519,7 +519,7 @@ public enum MarkdownStylePlanner {
 
             plan.append(StyledRangePlan(
                 range: token.range,
-                styles: [.table(.table), .font(.code), .spellingSuppressed]
+                styles: [.table(.table), .spellingSuppressed]
             ))
             plan.append(StyledRangePlan(
                 range: structure.headerRange,

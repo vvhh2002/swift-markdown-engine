@@ -133,8 +133,29 @@ public enum MarkdownStyleApplierAppKit {
                     attachment.bounds = CGRect(origin: .zero, size: result.size)
                     attrs[.attachment] = attachment
                 }
-            case .table:
-                break
+            case .table(let role):
+                attrs[.markdownTable] = true
+                attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
+                attrs[.paragraphStyle] = tableParagraphStyle(baseFont: baseFont, configuration: configuration)
+                switch role {
+                case .headerRow, .headerCell:
+                    attrs[.markdownTableHeader] = true
+                    attrs[.font] = font(
+                        for: .bold,
+                        baseFont: baseFont,
+                        fontName: fontName,
+                        codeFont: codeFont,
+                        configuration: configuration
+                    )
+                    attrs[.backgroundColor] = configuration.theme.mutedText.withAlphaComponent(0.08)
+                case .delimiterRow:
+                    attrs[.foregroundColor] = configuration.theme.mutedText
+                    attrs[.font] = codeFont
+                case .table:
+                    attrs[.backgroundColor] = configuration.theme.mutedText.withAlphaComponent(0.04)
+                case .bodyRow, .bodyCell:
+                    break
+                }
             case .horizontalRule:
                 attrs[.horizontalRule] = true
                 attrs[.horizontalRuleColor] = configuration.theme.strikethroughColor
@@ -266,6 +287,24 @@ public enum MarkdownStyleApplierAppKit {
         style.maximumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
         style.paragraphSpacingBefore = ceil(baseLineHeight * 0.35)
         style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
+        return style
+    }
+
+    private static func tableParagraphStyle(
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let lineHeight = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
+            + configuration.paragraph.lineHeightExtraSpacing
+        let tabInterval = max(128, ceil(baseFont.pointSize * 10))
+        style.minimumLineHeight = lineHeight + 4
+        style.maximumLineHeight = lineHeight + 4
+        style.paragraphSpacing = 0
+        style.defaultTabInterval = tabInterval
+        style.tabStops = (1...12).map {
+            NSTextTab(textAlignment: .left, location: CGFloat($0) * tabInterval)
+        }
         return style
     }
 }

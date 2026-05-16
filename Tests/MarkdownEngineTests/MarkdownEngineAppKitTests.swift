@@ -85,6 +85,36 @@ struct MarkdownEngineAppKitTests {
         }
     }
 
+    @Test func appKitStyleApplierMapsTableSemanticsToVisualAttributes() {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 10), styles: [
+                    .table(.table)
+                ]),
+                StyledRangePlan(range: NSRange(location: 0, length: 4), styles: [
+                    .table(.headerCell(column: 0, alignment: .left))
+                ])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: .red,
+            configuration: .default
+        )
+
+        #expect(attrs.count == 2)
+        #expect(attrs[0].attributes[.markdownTable] as? Bool == true)
+        #expect(attrs[0].attributes[.markdownTableBorderColor] is NSColor)
+        #expect(attrs[0].attributes[.paragraphStyle] is NSParagraphStyle)
+        #expect(attrs[0].attributes[.backgroundColor] is NSColor)
+        #expect(attrs[0].attributes[.font] == nil)
+        #expect(attrs[1].attributes[.markdownTableHeader] as? Bool == true)
+        #expect(attrs[1].attributes[.backgroundColor] is NSColor)
+        #expect(attrs[1].attributes[.font] is NSFont)
+    }
+
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])

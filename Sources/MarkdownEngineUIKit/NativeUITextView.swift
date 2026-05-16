@@ -25,9 +25,11 @@ public final class NativeUITextView: UITextView {
     }
 
     public override func draw(_ rect: CGRect) {
+        drawTableBackgrounds(in: rect)
         super.draw(rect)
         drawHorizontalRules(in: rect)
         drawBlockQuoteBars(in: rect)
+        drawTableBorders(in: rect)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -264,6 +266,119 @@ public final class NativeUITextView: UITextView {
                 ).fill()
             }
         }
+    }
+
+    private func drawTableBackgrounds(in rect: CGRect) {
+        drawTableRows(in: rect, drawsBackgrounds: true)
+    }
+
+    private func drawTableBorders(in rect: CGRect) {
+        drawTableRows(in: rect, drawsBackgrounds: false)
+    }
+
+    private func drawTableRows(in dirtyRect: CGRect, drawsBackgrounds: Bool) {
+        guard textStorage.length > 0 else { return }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let visibleRect = dirtyRect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        guard visibleGlyphRange.length > 0 else { return }
+        let visibleCharacterRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
+        guard visibleCharacterRange.length > 0 else { return }
+
+        var drawnLineStarts = Set<Int>()
+        textStorage.enumerateAttribute(.markdownTable, in: visibleCharacterRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let tableRange = NSIntersectionRange(visibleCharacterRange, attrRange)
+            guard tableRange.length > 0 else { return }
+            let tableGlyphRange = layoutManager.glyphRange(forCharacterRange: tableRange, actualCharacterRange: nil)
+            guard tableGlyphRange.length > 0 else { return }
+
+            layoutManager.enumerateLineFragments(forGlyphRange: tableGlyphRange) { _, usedRect, _, lineGlyphRange, _ in
+                guard NSIntersectionRange(tableGlyphRange, lineGlyphRange).length > 0,
+                      !drawnLineStarts.contains(lineGlyphRange.location) else {
+                    return
+                }
+                drawnLineStarts.insert(lineGlyphRange.location)
+
+                let lineCharacterRange = self.layoutManager.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
+                let rowRect = self.tableRowRect(forUsedRect: usedRect)
+                guard rowRect.width > 1, rowRect.height > 1,
+                      rowRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else {
+                    return
+                }
+                let borderColor = self.tableBorderColor(at: lineCharacterRange.location)
+
+                if drawsBackgrounds {
+                    guard self.tableRangeContainsHeader(lineCharacterRange) else { return }
+                    borderColor.withAlphaComponent(0.10).setFill()
+                    UIBezierPath(roundedRect: rowRect, cornerRadius: 4).fill()
+                } else {
+                    borderColor.setStroke()
+                    let path = UIBezierPath(roundedRect: rowRect, cornerRadius: 4)
+                    path.lineWidth = self.tableStrokeWidth()
+                    path.stroke()
+
+                    for x in self.tableSeparatorXPositions(in: lineCharacterRange) {
+                        let separator = UIBezierPath()
+                        separator.move(to: CGPoint(x: x, y: rowRect.minY))
+                        separator.addLine(to: CGPoint(x: x, y: rowRect.maxY))
+                        separator.lineWidth = self.tableStrokeWidth()
+                        separator.stroke()
+                    }
+                }
+            }
+        }
+    }
+
+    private func tableRowRect(forUsedRect usedRect: CGRect) -> CGRect {
+        CGRect(
+            x: textContainerInset.left + usedRect.minX - 6,
+            y: textContainerInset.top + usedRect.minY + 1,
+            width: max(usedRect.width + 12, 72),
+            height: max(usedRect.height - 2, 12)
+        ).integral
+    }
+
+    private func tableSeparatorXPositions(in characterRange: NSRange) -> [CGFloat] {
+        let nsString = textStorage.string as NSString
+        guard NSMaxRange(characterRange) <= nsString.length else { return [] }
+        var positions: [CGFloat] = []
+
+        for offset in 0..<characterRange.length {
+            let location = characterRange.location + offset
+            guard nsString.character(at: location) == 9 else { continue }
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: location, length: 1),
+                actualCharacterRange: nil
+            )
+            guard glyphRange.length > 0 else { continue }
+            let glyphLocation = layoutManager.location(forGlyphAt: glyphRange.location)
+            positions.append(textContainerInset.left + glyphLocation.x - 3)
+        }
+
+        return positions
+    }
+
+    private func tableRangeContainsHeader(_ range: NSRange) -> Bool {
+        var found = false
+        textStorage.enumerateAttribute(.markdownTableHeader, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    private func tableBorderColor(at location: Int) -> UIColor {
+        (textStorage.attribute(.markdownTableBorderColor, at: location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.mutedText.withAlphaComponent(0.32)
+    }
+
+    private func tableStrokeWidth() -> CGFloat {
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        return max(1.0 / scale, 0.5)
     }
 
     private func drawHorizontalRules(in rect: CGRect) {
