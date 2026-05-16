@@ -8,6 +8,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public var configuration: MarkdownEditorConfiguration
     public var font: UIFont
     public var isEditable: Bool
+    public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onLinkClick: ((String) -> Void)?
 
     public init(
@@ -15,12 +16,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         configuration: MarkdownEditorConfiguration = .default,
         font: UIFont = .preferredFont(forTextStyle: .body),
         isEditable: Bool = true,
+        onPasteImage: ((UIPasteboard) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil
     ) {
         self._text = text
         self.configuration = configuration
         self.font = font
         self.isEditable = isEditable
+        self.onPasteImage = onPasteImage
         self.onLinkClick = onLinkClick
     }
 
@@ -40,6 +43,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.isEditable = isEditable
         textView.isSelectable = true
+        textView.onPasteImage = onPasteImage
         textView.alwaysBounceVertical = true
         textView.textContainerInset = UIEdgeInsets(
             top: configuration.core.textInsets.vertical,
@@ -62,6 +66,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         uiView.markdownConfiguration = configuration
         uiView.baseMarkdownFont = font
         uiView.isEditable = isEditable
+        uiView.onPasteImage = onPasteImage
         context.coordinator.onLinkClick = onLinkClick
         context.coordinator.configure(configuration: configuration, textView: uiView)
         uiView.textContainerInset = UIEdgeInsets(

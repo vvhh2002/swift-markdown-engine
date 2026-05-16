@@ -70,7 +70,8 @@ basic list paragraph styling, shared typing shortcuts for Markdown pairs,
 lists, horizontal rules, code fences, block-token auto-wrap, hardware-keyboard
 list outdent, formatting/find bus notifications, and syntax-token color
 mapping via `UIKitTheme`. It also exposes UIKit image/LaTeX provider
-protocols and maps Core attachment plans to `NSTextAttachment`.
+protocols, maps Core attachment plans to `NSTextAttachment`, and mirrors the
+macOS paste pipeline for image embeds, sanitized text, and text file URLs.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,

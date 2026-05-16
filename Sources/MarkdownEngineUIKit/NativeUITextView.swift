@@ -7,6 +7,7 @@ public final class NativeUITextView: UITextView {
     public var baseMarkdownFont: UIFont = .preferredFont(forTextStyle: .body)
     public var isRestylingMarkdown = false
     public var performMarkdownBacktab: (() -> Void)?
+    public var onPasteImage: ((UIPasteboard) -> String?)?
 
     public override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
@@ -20,6 +21,78 @@ public final class NativeUITextView: UITextView {
 
     @objc private func handleMarkdownBacktabCommand(_ command: UIKeyCommand) {
         performMarkdownBacktab?()
+    }
+
+    public override func paste(_ sender: Any?) {
+        guard isEditable else {
+            super.paste(sender)
+            return
+        }
+
+        let pasteboard = UIPasteboard.general
+        if let imageEmbed = onPasteImage?(pasteboard),
+           let edit = MarkdownPasteRules.blockEmbedEdit(
+            embed: imageEmbed,
+            in: text ?? "",
+            selectedRange: selectedRange
+           ) {
+            applyPasteEdit(edit)
+            return
+        }
+
+        if let pasted = pasteboard.string {
+            let sanitized = MarkdownPasteRules.sanitizedText(pasted)
+            if !sanitized.isEmpty {
+                applyPasteEdit(MarkdownTextEdit(
+                    range: selectedRange,
+                    replacement: sanitized,
+                    selectedRange: NSRange(location: selectedRange.location + (sanitized as NSString).length, length: 0)
+                ))
+                return
+            }
+        }
+
+        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
+            let sanitized = MarkdownPasteRules.sanitizedText(fileText)
+            if !sanitized.isEmpty {
+                applyPasteEdit(MarkdownTextEdit(
+                    range: selectedRange,
+                    replacement: sanitized,
+                    selectedRange: NSRange(location: selectedRange.location + (sanitized as NSString).length, length: 0)
+                ))
+                return
+            }
+        }
+
+        super.paste(sender)
+    }
+
+    private func applyPasteEdit(_ edit: MarkdownTextEdit) {
+        let shouldChange = delegate?.textView?(
+            self,
+            shouldChangeTextIn: edit.range,
+            replacementText: edit.replacement
+        ) ?? true
+        guard shouldChange else { return }
+
+        textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
+        selectedRange = edit.selectedRange
+        delegate?.textViewDidChange?(self)
+    }
+
+    private func textFromPastedFileURL(pasteboard: UIPasteboard) -> String? {
+        var candidates: [URL] = []
+        if let url = pasteboard.url {
+            candidates.append(url)
+        }
+        candidates.append(contentsOf: pasteboard.urls ?? [])
+
+        for url in candidates where url.isFileURL {
+            guard MarkdownPasteRules.pastableTextExtensions.contains(url.pathExtension.lowercased()) else { continue }
+            if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
+            if let text = try? String(contentsOf: url) { return text }
+        }
+        return nil
     }
 
     public func restyleMarkdown(

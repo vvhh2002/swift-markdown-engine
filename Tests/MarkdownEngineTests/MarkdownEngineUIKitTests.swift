@@ -73,6 +73,19 @@ struct MarkdownEngineUIKitTests {
         #expect(textView.textStorage.attribute(.font, at: 2, effectiveRange: nil) is UIFont)
     }
 
+    @MainActor
+    @Test func nativeTextViewUsesImagePasteHook() {
+        let textView = NativeUITextView()
+        textView.text = "before after"
+        textView.selectedRange = NSRange(location: 6, length: 0)
+        textView.onPasteImage = { _ in "![[Pasted]]" }
+
+        textView.paste(nil)
+
+        #expect(textView.text == "before\n![[Pasted]]\n after")
+        #expect(textView.selectedRange.location == 19)
+    }
+
     @Test func uiKitAppliesImageAndLatexAttachments() throws {
         let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
         MarkdownStyleApplierUIKit.apply(

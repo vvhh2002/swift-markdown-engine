@@ -206,6 +206,31 @@ struct MarkdownEngineCoreTests {
         ))
     }
 
+    @Test func pasteRulesSanitizeTextAndInsertBlockEmbeds() throws {
+        #expect(MarkdownPasteRules.sanitizedText("  a\n\n\n\nb  ") == "a\n\nb")
+        #expect(MarkdownPasteRules.pastableTextExtensions.contains("markdown"))
+
+        #expect(try #require(MarkdownPasteRules.blockEmbedEdit(
+            embed: "![[Image]]",
+            in: "before after",
+            selectedRange: NSRange(location: 6, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 6, length: 0),
+            replacement: "\n![[Image]]\n",
+            selectedRange: NSRange(location: 18, length: 0)
+        ))
+
+        #expect(try #require(MarkdownPasteRules.blockEmbedEdit(
+            embed: "![[Image]]",
+            in: "before\n",
+            selectedRange: NSRange(location: 7, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 7, length: 0),
+            replacement: "![[Image]]",
+            selectedRange: NSRange(location: 17, length: 0)
+        ))
+    }
+
     @Test func stylePlannerEmitsSemanticStylesWithoutPlatformTypes() {
         let resolver = FixedWikiLinkResolver()
         let highlighter = FixedSyntaxHighlighter()
