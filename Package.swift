@@ -58,7 +58,8 @@ let package = Package(
         .target(
             name: "MarkdownEngineLatex",
             dependencies: [
-                "MarkdownEngineAppKit",
+                .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
                 .product(name: "SwiftMath", package: "SwiftMath"),
             ]
         ),
@@ -67,6 +68,7 @@ let package = Package(
             dependencies: [
                 "MarkdownEngineCore",
                 "MarkdownEngineCodeBlocks",
+                "MarkdownEngineLatex",
                 .target(name: "MarkdownEngine", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),

@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import MarkdownEngineCore
 import MarkdownEngineCodeBlocks
+import MarkdownEngineLatex
 @testable import MarkdownEngineUIKit
 
 @Suite("MarkdownEngineUIKit")
@@ -36,6 +37,19 @@ struct MarkdownEngineUIKitTests {
         )
 
         #expect(attrs[.foregroundColor] is UIColor)
+    }
+
+    @Test func uiKitSwiftMathBridgeRendersLatexImage() throws {
+        let renderer = UIKitSwiftMathBridge()
+        let result = try #require(renderer.render(
+            latex: "x",
+            fontSize: 16,
+            theme: .default
+        ))
+
+        #expect(result.image.size.width > 0)
+        #expect(result.size.height > 0)
+        #expect(result.baselineOffset > 0)
     }
 
     @Test func uiKitWikiLinkUsesURLSchemeAndIgnoresSpellingSuppression() throws {

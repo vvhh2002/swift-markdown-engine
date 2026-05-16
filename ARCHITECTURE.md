@@ -28,8 +28,8 @@ Sources/
 │   ├── NativeUITextView.swift
 │   └── NativeUITextViewWrapper.swift
 ├── MarkdownEngine/                          # compatibility shim re-exporting AppKit + Core
-├── MarkdownEngineCodeBlocks/                # AppKit HighlighterSwift bridge
-└── MarkdownEngineLatex/                     # AppKit SwiftMath bridge
+├── MarkdownEngineCodeBlocks/                # AppKit/UIKit HighlighterSwift bridges
+└── MarkdownEngineLatex/                     # AppKit/UIKit SwiftMath bridges
 ```
 
 ## Core boundary
@@ -83,6 +83,10 @@ menu, backed by Core formatting rules.
 existing AppKit bridge keeps the macOS `SyntaxHighlighter` API, while UIKit
 gets a HighlighterSwift-backed `SyntaxHighlightingService` for iPadOS code
 token spans.
+
+`MarkdownEngineLatex` follows the same platform-conditional shape: the macOS
+bridge returns `NSImage` render results, while UIKit gets a SwiftMath-backed
+renderer that returns `UIImage` attachments for iPadOS.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
