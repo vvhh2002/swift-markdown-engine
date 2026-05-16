@@ -152,6 +152,7 @@ public enum MarkdownTokenizer {
         }
 
         let fencedCodeTokens = tokens.filter { $0.kind.isFencedCodeBlock }
+        appendBlockQuoteTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTaskListTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendFootnoteDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTableTokens(nsText: nsText, codeTokens: fencedCodeTokens, to: &tokens)
@@ -242,6 +243,16 @@ public enum MarkdownTokenizer {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         return normalized == "mermaid" || normalized == "mmd"
+    }
+
+    public static func blockQuoteLevel(from token: MarkdownToken, in text: String) -> Int? {
+        guard token.kind == .blockQuote,
+              let markerRange = token.markerRanges.first else { return nil }
+        let nsText = text as NSString
+        guard markerRange.location >= 0, NSMaxRange(markerRange) <= nsText.length else { return nil }
+        let markers = nsText.substring(with: markerRange)
+        let level = markers.reduce(0) { $1 == ">" ? $0 + 1 : $0 }
+        return max(level, 1)
     }
 
     // MARK: - GFM Helpers

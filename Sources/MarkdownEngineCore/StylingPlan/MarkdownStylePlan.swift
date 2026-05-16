@@ -22,6 +22,7 @@ public enum ParagraphRole: Sendable, Equatable {
     case body
     case heading(level: Int)
     case codeBlock
+    case blockQuote(level: Int)
     case list(indentLevel: Int, checked: Bool?)
 }
 
@@ -162,6 +163,7 @@ public enum MarkdownStylePlanner {
         var plan: [StyledRangePlan] = []
 
         appendHeadings(tokens: tokens, nsText: nsText, scope: scope, to: &plan)
+        appendBlockQuotes(text: text, tokens: tokens, nsText: nsText, scope: scope, to: &plan)
         appendEmphasis(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
         appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
         appendWikiLinks(
@@ -250,6 +252,25 @@ public enum MarkdownStylePlanner {
             plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.heading(level: level))]))
             for markerRange in token.markerRanges {
                 plan.append(StyledRangePlan(range: markerRange, styles: [.headingMarker, .font(.heading(level: level))]))
+            }
+        }
+    }
+
+    private static func appendBlockQuotes(
+        text: String,
+        tokens: [MarkdownToken],
+        nsText: NSString,
+        scope: MarkdownStyleScope,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for token in tokens where token.kind == .blockQuote && scope.includes(token.range) {
+            let level = MarkdownTokenizer.blockQuoteLevel(from: token, in: text) ?? 1
+            plan.append(StyledRangePlan(
+                range: nsText.paragraphRange(for: token.range),
+                styles: [.paragraph(.blockQuote(level: level))]
+            ))
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
             }
         }
     }

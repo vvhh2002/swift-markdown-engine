@@ -309,6 +309,14 @@ public enum MarkdownStyleApplierUIKit {
             style.tailIndent = -configuration.core.codeBlock.horizontalIndent
             style.minimumLineHeight = lineHeight
             style.maximumLineHeight = lineHeight
+        case .blockQuote(let level):
+            let indent = CGFloat(max(level, 1)) * configuration.core.blockQuote.indentPerLevel
+            style.minimumLineHeight = baseLineHeight + configuration.core.blockQuote.extraLineHeight
+            style.maximumLineHeight = baseLineHeight + configuration.core.blockQuote.extraLineHeight
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
+            style.headIndent = indent
+            style.firstLineHeadIndent = indent
+            style.tailIndent = -indent
         case .list(let indentLevel, _):
             style.minimumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
             style.maximumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight

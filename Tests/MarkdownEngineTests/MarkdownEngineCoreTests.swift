@@ -47,6 +47,25 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.mermaidBlock))
     }
 
+    @Test func tokenizerParsesBlockQuotesOutsideCodeBlocks() throws {
+        let text = """
+        > Quote
+        > > Nested
+        ```
+        > not quote
+        ```
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind == .blockQuote }
+
+        #expect(tokens.count == 2)
+        let first = try #require(tokens.first)
+        let second = try #require(tokens.dropFirst().first)
+        #expect((text as NSString).substring(with: first.contentRange) == "Quote")
+        #expect(MarkdownTokenizer.blockQuoteLevel(from: first, in: text) == 1)
+        #expect((text as NSString).substring(with: second.contentRange) == "Nested")
+        #expect(MarkdownTokenizer.blockQuoteLevel(from: second, in: text) == 2)
+    }
+
     @Test func tokenizerPromotesMermaidFencesToDiagramTokens() throws {
         let text = """
         ```mermaid
@@ -164,6 +183,16 @@ struct MarkdownEngineCoreTests {
             previousState: state
         )
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
+    }
+
+    @Test func wysiwygDisplayStateHidesBlockQuoteMarkers() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "> Quote\n> second",
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == "Quote\nsecond")
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 5)) == NSRange(location: 2, length: 5))
     }
 
     @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
@@ -317,6 +346,20 @@ struct MarkdownEngineCoreTests {
                     }
                     return false
                 }
+        })
+    }
+
+    @Test func stylePlannerEmitsBlockQuoteParagraphAndMarkerStyles() {
+        let text = "> Quote"
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 7)
+                && $0.styles.contains(.paragraph(.blockQuote(level: 1)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 2)
+                && $0.styles.contains(.mutedText)
         })
     }
 
@@ -1042,6 +1085,26 @@ struct MarkdownEngineCoreTests {
             range: NSRange(location: 10, length: 0),
             replacement: "\n  - [ ] ",
             selectedRange: NSRange(location: 19, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "> Quote",
+            affectedRange: NSRange(location: 7, length: 0),
+            replacement: "\n"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 7, length: 0),
+            replacement: "\n> ",
+            selectedRange: NSRange(location: 10, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "> ",
+            affectedRange: NSRange(location: 2, length: 0),
+            replacement: "\n"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 2),
+            replacement: "",
+            selectedRange: NSRange(location: 0, length: 0)
         ))
 
         #expect(try #require(MarkdownTypingRules.edit(

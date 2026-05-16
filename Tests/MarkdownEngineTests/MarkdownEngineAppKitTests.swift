@@ -20,6 +20,9 @@ struct MarkdownEngineAppKitTests {
             StyledRangePlan(range: NSRange(location: 7, length: 4), styles: [
                 .font(.code),
                 .codeBlockBackground
+            ]),
+            StyledRangePlan(range: NSRange(location: 12, length: 5), styles: [
+                .paragraph(.blockQuote(level: 2))
             ])
         ]
 
@@ -32,21 +35,25 @@ struct MarkdownEngineAppKitTests {
             configuration: .default
         )
 
-        #expect(attrs.count == 2)
+        #expect(attrs.count == 3)
         #expect(attrs[0].attributes[.font] is NSFont)
         #expect(attrs[0].attributes[.foregroundColor] is NSColor)
         #expect(attrs[1].attributes[.font] as? NSFont == codeFont)
         #expect(attrs[1].attributes[.backgroundColor] is NSColor)
+        let quoteParagraph = attrs[2].attributes[.paragraphStyle] as? NSParagraphStyle
+        #expect(quoteParagraph?.headIndent == MarkdownEditorConfiguration.default.blockQuote.indentPerLevel * 2)
     }
 
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])
         config.textInsets = TextInsets(horizontal: 12, vertical: 8)
+        config.blockQuote = BlockQuoteStyle(indentPerLevel: 24, extraLineHeight: 3)
 
         #expect(config.coreConfiguration.headings.fontMultiplier(for: 1) == 3)
         #expect(config.coreConfiguration.textInsets.horizontal == 12)
         #expect(config.coreConfiguration.textInsets.vertical == 8)
+        #expect(config.coreConfiguration.blockQuote.indentPerLevel == 24)
     }
 
     @MainActor

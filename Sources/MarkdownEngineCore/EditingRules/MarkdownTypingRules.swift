@@ -380,6 +380,13 @@ public enum MarkdownTypingRules {
         }
 
         guard configuration.lists.helpersEnabled && !isInCodeBlock else { return nil }
+        if let blockQuoteEdit = MarkdownBlockQuoteRules.continuationEdit(
+            in: nsText,
+            currentLineRange: currentLineRange,
+            affectedRange: affectedRange
+        ) {
+            return blockQuoteEdit
+        }
         return listContinuationEdit(
             in: nsText,
             currentLineRange: currentLineRange,

@@ -15,7 +15,12 @@ struct MarkdownEngineUIKitTests {
         let baseFont = UIFont.systemFont(ofSize: 16)
         let codeFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let attrs = MarkdownStyleApplierUIKit.attributes(
-            for: [.font(.code), .codeBlockBackground, .syntaxToken(kind: "keyword")],
+            for: [
+                .font(.code),
+                .codeBlockBackground,
+                .syntaxToken(kind: "keyword"),
+                .paragraph(.blockQuote(level: 2))
+            ],
             baseFont: baseFont,
             codeFont: codeFont,
             configuration: MarkdownEditorConfiguration(
@@ -26,6 +31,8 @@ struct MarkdownEngineUIKitTests {
         #expect(attrs[.font] as? UIFont == codeFont)
         #expect(attrs[.backgroundColor] is UIColor)
         #expect(attrs[.foregroundColor] is UIColor)
+        let quoteParagraph = attrs[.paragraphStyle] as? NSParagraphStyle
+        #expect(quoteParagraph?.headIndent == MarkdownCoreConfiguration.default.blockQuote.indentPerLevel * 2)
     }
 
     @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {

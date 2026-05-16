@@ -23,6 +23,7 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case heading
     case codeBlock
     case mermaidBlock
+    case blockQuote
     case inlineCode
     case table
     case taskListItem

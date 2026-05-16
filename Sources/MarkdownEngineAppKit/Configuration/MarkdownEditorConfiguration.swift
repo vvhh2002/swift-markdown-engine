@@ -32,6 +32,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public var editingMode: MarkdownEditingMode
     public var markers: MarkerStyle
     public var codeBlock: CodeBlockStyle
+    public var blockQuote: BlockQuoteStyle
     public var inlineCode: InlineCodeStyle
     public var lists: ListStyle
     public var headings: HeadingStyle
@@ -53,6 +54,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         editingMode: MarkdownEditingMode = .source,
         markers: MarkerStyle = .default,
         codeBlock: CodeBlockStyle = .default,
+        blockQuote: BlockQuoteStyle = .default,
         inlineCode: InlineCodeStyle = .default,
         lists: ListStyle = .default,
         headings: HeadingStyle = .default,
@@ -73,6 +75,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.editingMode = editingMode
         self.markers = markers
         self.codeBlock = codeBlock
+        self.blockQuote = blockQuote
         self.inlineCode = inlineCode
         self.lists = lists
         self.headings = headings
@@ -96,6 +99,7 @@ public struct MarkdownEditorConfiguration: Sendable {
             editingMode: editingMode,
             markers: markers,
             codeBlock: codeBlock,
+            blockQuote: blockQuote,
             inlineCode: inlineCode,
             lists: lists,
             headings: headings,

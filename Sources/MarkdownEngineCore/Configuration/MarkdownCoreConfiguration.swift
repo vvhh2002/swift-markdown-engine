@@ -15,6 +15,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var editingMode: MarkdownEditingMode
     public var markers: MarkerStyle
     public var codeBlock: CodeBlockStyle
+    public var blockQuote: BlockQuoteStyle
     public var inlineCode: InlineCodeStyle
     public var lists: ListStyle
     public var headings: HeadingStyle
@@ -35,6 +36,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         editingMode: MarkdownEditingMode = .source,
         markers: MarkerStyle = .default,
         codeBlock: CodeBlockStyle = .default,
+        blockQuote: BlockQuoteStyle = .default,
         inlineCode: InlineCodeStyle = .default,
         lists: ListStyle = .default,
         headings: HeadingStyle = .default,
@@ -54,6 +56,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.editingMode = editingMode
         self.markers = markers
         self.codeBlock = codeBlock
+        self.blockQuote = blockQuote
         self.inlineCode = inlineCode
         self.lists = lists
         self.headings = headings
@@ -153,6 +156,20 @@ public struct CodeBlockStyle: Sendable {
     }
 
     public static let `default` = CodeBlockStyle()
+}
+
+// MARK: - Blockquotes
+
+public struct BlockQuoteStyle: Sendable {
+    public var indentPerLevel: CGFloat
+    public var extraLineHeight: CGFloat
+
+    public init(indentPerLevel: CGFloat = 18.0, extraLineHeight: CGFloat = 2.0) {
+        self.indentPerLevel = indentPerLevel
+        self.extraLineHeight = extraLineHeight
+    }
+
+    public static let `default` = BlockQuoteStyle()
 }
 
 // MARK: - Inline code
