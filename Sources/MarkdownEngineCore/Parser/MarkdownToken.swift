@@ -12,6 +12,8 @@ import Foundation
 extension NSAttributedString.Key {
     public static let wikiLinkID = NSAttributedString.Key("NodeLinkID")
     public static let taskCheckbox = NSAttributedString.Key("TaskCheckbox")
+    public static let blockQuoteLevel = NSAttributedString.Key("MarkdownBlockQuoteLevel")
+    public static let blockQuoteBarColor = NSAttributedString.Key("MarkdownBlockQuoteBarColor")
 }
 
 public enum MarkdownTokenKind: Sendable, Equatable {

@@ -42,6 +42,8 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[1].attributes[.backgroundColor] is NSColor)
         let quoteParagraph = attrs[2].attributes[.paragraphStyle] as? NSParagraphStyle
         #expect(quoteParagraph?.headIndent == MarkdownEditorConfiguration.default.blockQuote.indentPerLevel * 2)
+        #expect(attrs[2].attributes[.blockQuoteLevel] as? Int == 2)
+        #expect(attrs[2].attributes[.blockQuoteBarColor] is NSColor)
     }
 
     @Test func appKitConfigurationExposesCoreConfiguration() {

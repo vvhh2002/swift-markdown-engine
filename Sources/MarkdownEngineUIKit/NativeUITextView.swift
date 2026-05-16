@@ -24,6 +24,11 @@ public final class NativeUITextView: UITextView {
         performMarkdownBacktab?()
     }
 
+    public override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        drawBlockQuoteBars(in: rect)
+    }
+
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard let previousTraitCollection,
@@ -181,6 +186,83 @@ public final class NativeUITextView: UITextView {
             .foregroundColor: markdownConfiguration.theme.bodyText,
             .paragraphStyle: baseParagraph
         ]
+        setNeedsDisplay()
+    }
+
+    private func drawBlockQuoteBars(in rect: CGRect) {
+        guard textStorage.length > 0 else { return }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        guard glyphRange.length > 0 else { return }
+        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        guard characterRange.length > 0 else { return }
+
+        textStorage.enumerateAttribute(.blockQuoteLevel, in: characterRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, let level = blockQuoteLevel(from: value), level > 0 else { return }
+            let visibleCharacterRange = NSIntersectionRange(characterRange, attrRange)
+            guard visibleCharacterRange.length > 0 else { return }
+            drawBlockQuoteBars(
+                level: level,
+                characterRange: visibleCharacterRange,
+                dirtyRect: rect
+            )
+        }
+    }
+
+    private func blockQuoteLevel(from value: Any?) -> Int? {
+        if let intValue = value as? Int {
+            return intValue
+        }
+        if let numberValue = value as? NSNumber {
+            return numberValue.intValue
+        }
+        return nil
+    }
+
+    private func drawBlockQuoteBars(level: Int, characterRange: NSRange, dirtyRect: CGRect) {
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return }
+
+        let color = (textStorage.attribute(.blockQuoteBarColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.mutedText
+        let indentPerLevel = markdownConfiguration.core.blockQuote.indentPerLevel
+        let barWidth = max(2, min(4, floor(indentPerLevel * 0.16)))
+        let horizontalInset = max(4, floor((indentPerLevel - barWidth) * 0.25))
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+
+        func snap(_ value: CGFloat) -> CGFloat {
+            (value * scale).rounded(.toNearestOrAwayFromZero) / scale
+        }
+
+        let originX = textContainerInset.left + textContainer.lineFragmentPadding
+        let originY = textContainerInset.top
+        color.withAlphaComponent(0.65).setFill()
+
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { [weak self] _, usedRect, _, lineGlyphRange, _ in
+            guard self != nil,
+                  NSIntersectionRange(glyphRange, lineGlyphRange).length > 0 else { return }
+
+            let y = floor((originY + usedRect.minY) * scale) / scale
+            let maxY = ceil((originY + usedRect.maxY) * scale) / scale
+            guard maxY > y else { return }
+
+            for depth in 0..<max(level, 1) {
+                let x = snap(originX + horizontalInset + (CGFloat(depth) * indentPerLevel))
+                let barRect = CGRect(
+                    x: x,
+                    y: y,
+                    width: snap(barWidth),
+                    height: maxY - y
+                )
+                guard barRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { continue }
+                UIBezierPath(
+                    roundedRect: barRect,
+                    cornerRadius: barWidth / 2
+                ).fill()
+            }
+        }
     }
 }
 #endif

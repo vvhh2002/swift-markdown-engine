@@ -34,9 +34,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground {
+        if hasCodeBlockBackground || hasBlockQuoteBar {
             let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
-            // Extend left to container edge
+            // Extend left to container edge for block backgrounds and quote bars.
             bounds.origin.x = -layoutFragmentFrame.origin.x
             bounds.size.width = containerWidth
         }
@@ -54,7 +54,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 1. Code-block backgrounds (behind text)
         drawCodeBlockBackground(at: point, in: context)
 
-        // 2. LaTeX images (behind text — hidden markers are invisible anyway)
+        // 2. Blockquote bars and LaTeX images (behind text)
+        drawBlockQuoteBars(at: point, in: context)
         drawLatexImages(at: point, in: context)
 
         // 3. Normal text
@@ -77,6 +78,16 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     private var textStorage: NSTextStorage? {
         (textLayoutManager?.textContentManager as? NSTextContentStorage)?.textStorage
+    }
+
+    private var effectiveFragmentHeight: CGFloat {
+        var height = layoutFragmentFrame.height
+        if textLineFragments.count > 1,
+           let lastLineFragment = textLineFragments.last,
+           lastLineFragment.characterRange.length == 0 {
+            height -= lastLineFragment.typographicBounds.height
+        }
+        return max(0, height)
     }
 
     /// Returns the drawing position for a character at `docIndex` (document-level NSRange location).
@@ -227,6 +238,123 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return abs(colorRGB.redComponent - currentBgRGB.redComponent) < tolerance &&
                abs(colorRGB.greenComponent - currentBgRGB.greenComponent) < tolerance &&
                abs(colorRGB.blueComponent - currentBgRGB.blueComponent) < tolerance
+    }
+
+    // MARK: - Block Quotes
+
+    private var hasBlockQuoteBar: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        return ts.attribute(.blockQuoteLevel, at: range.location, effectiveRange: nil) != nil
+    }
+
+    private func drawBlockQuoteBars(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
+        let blockQuoteRuns = blockQuoteRuns(in: range, textStorage: ts)
+        guard !blockQuoteRuns.isEmpty else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
+        NSGraphicsContext.current = nsContext
+
+        for run in blockQuoteRuns {
+            guard let verticalBounds = verticalBounds(forDocumentRange: run.range, point: point) else { continue }
+            let color = (ts.attribute(.blockQuoteBarColor, at: run.range.location, effectiveRange: nil) as? NSColor)
+                ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.mutedText
+                ?? .tertiaryLabelColor
+            drawBlockQuoteBars(
+                level: run.level,
+                yRange: verticalBounds,
+                color: color,
+                point: point,
+                context: context
+            )
+        }
+    }
+
+    private func blockQuoteRuns(in range: NSRange, textStorage: NSTextStorage) -> [(range: NSRange, level: Int)] {
+        var runs: [(range: NSRange, level: Int)] = []
+        textStorage.enumerateAttribute(.blockQuoteLevel, in: range, options: []) { value, attrRange, _ in
+            guard let level = blockQuoteLevel(from: value), level > 0 else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0 else { return }
+            runs.append((intersection, level))
+        }
+        return runs
+    }
+
+    private func blockQuoteLevel(from value: Any?) -> Int? {
+        if let intValue = value as? Int {
+            return intValue
+        }
+        if let numberValue = value as? NSNumber {
+            return numberValue.intValue
+        }
+        return nil
+    }
+
+    private func verticalBounds(forDocumentRange documentRange: NSRange, point: CGPoint) -> ClosedRange<CGFloat>? {
+        guard let fragmentRange = fragmentNSRange else { return nil }
+        let intersection = NSIntersectionRange(fragmentRange, documentRange)
+        guard intersection.length > 0 else { return nil }
+
+        let localRange = NSRange(
+            location: intersection.location - fragmentRange.location,
+            length: intersection.length
+        )
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+
+        for lineFragment in textLineFragments {
+            let lineRange = lineFragment.characterRange
+            guard NSIntersectionRange(localRange, lineRange).length > 0 else { continue }
+            let bounds = lineFragment.typographicBounds
+            minY = min(minY, point.y + bounds.minY)
+            maxY = max(maxY, point.y + bounds.maxY)
+        }
+
+        if minY.isFinite, maxY.isFinite, maxY > minY {
+            return minY...maxY
+        }
+
+        return point.y...(point.y + effectiveFragmentHeight)
+    }
+
+    private func drawBlockQuoteBars(
+        level: Int,
+        yRange: ClosedRange<CGFloat>,
+        color: NSColor,
+        point: CGPoint,
+        context: CGContext
+    ) {
+        let textView = textLayoutManager?.textContainer?.textView as? NativeTextView
+        let indentPerLevel = textView?.configuration.blockQuote.indentPerLevel
+            ?? MarkdownEditorConfiguration.default.blockQuote.indentPerLevel
+        let scale = textView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let barWidth = max(2, min(4, floor(indentPerLevel * 0.16)))
+        let horizontalInset = max(4, floor((indentPerLevel - barWidth) * 0.25))
+        let baseX = point.x - layoutFragmentFrame.origin.x
+
+        func snap(_ value: CGFloat) -> CGFloat {
+            (value * scale).rounded(.toNearestOrAwayFromZero) / scale
+        }
+
+        let snappedY = floor(yRange.lowerBound * scale) / scale
+        let snappedMaxY = ceil(yRange.upperBound * scale) / scale
+        guard snappedMaxY > snappedY else { return }
+
+        color.withAlphaComponent(0.65).setFill()
+        for depth in 0..<max(level, 1) {
+            let x = snap(baseX + horizontalInset + (CGFloat(depth) * indentPerLevel))
+            let rect = CGRect(
+                x: x,
+                y: snappedY,
+                width: snap(barWidth),
+                height: snappedMaxY - snappedY
+            )
+            guard !rect.isEmpty, !rect.isNull else { continue }
+            NSBezierPath(roundedRect: rect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
+        }
     }
 
     // MARK: - LaTeX / Block Image Helpers

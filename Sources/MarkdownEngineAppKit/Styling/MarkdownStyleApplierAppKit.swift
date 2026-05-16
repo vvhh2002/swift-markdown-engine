@@ -115,6 +115,10 @@ public enum MarkdownStyleApplierAppKit {
                     layoutBridge: layoutBridge,
                     configuration: configuration
                 )
+                if case .blockQuote(let level) = role {
+                    attrs[.blockQuoteLevel] = max(level, 1)
+                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                }
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
