@@ -143,7 +143,7 @@ public enum MarkdownTypingRules {
         let line = nsText.substring(with: lineRange)
         let fullLineRange = NSRange(location: 0, length: (line as NSString).length)
 
-        let pattern = #"^([\t ]*)((\d+)\.|[-+*•])\s"#
+        let pattern = #"^([\t ]*)((\d+)\.|[-+*•◦▪])\s"#
         let regex = try? NSRegularExpression(pattern: pattern)
         if let match = regex?.firstMatch(in: line, range: fullLineRange) {
             let whitespaceRange = match.range(at: 1)

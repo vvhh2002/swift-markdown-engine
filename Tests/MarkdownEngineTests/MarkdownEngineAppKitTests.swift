@@ -85,6 +85,56 @@ struct MarkdownEngineAppKitTests {
         }
     }
 
+    @Test func appKitStyleApplierUsesSemanticListIndentLevel() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: 16),
+                    styles: [.paragraph(.list(indentLevel: 2, checked: nil))]
+                )
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: .default
+        )
+        let paragraph = try #require(attrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+
+        #expect(paragraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 2)
+        #expect(paragraph.headIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 3)
+    }
+
+    @Test func appKitListParagraphAttributesRecognizeWYSIWYGNestedMarkers() throws {
+        let text = """
+        • Parent
+          ◦ Child
+            ▪ Grandchild
+        """
+        let nsText = text as NSString
+        let attrs = MarkdownLists.paragraphAttributes(
+            for: text,
+            baseFont: NSFont.systemFont(ofSize: 14),
+            nsText: nsText,
+            fullRange: NSRange(location: 0, length: nsText.length),
+            listsEnabled: true,
+            defaultLineHeight: 18,
+            defaultParagraphSpacing: 2,
+            configuration: .default
+        )
+
+        #expect(attrs.count == 3)
+        let childRange = nsText.range(of: "  ◦ Child")
+        let grandchildRange = nsText.range(of: "    ▪ Grandchild")
+        let childParagraph = try #require(attrs.first { $0.range == childRange }?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let grandchildParagraph = try #require(attrs.first { $0.range == grandchildRange }?.attributes[.paragraphStyle] as? NSParagraphStyle)
+
+        #expect(childParagraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel)
+        #expect(grandchildParagraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 2)
+        #expect(grandchildParagraph.headIndent > childParagraph.headIndent)
+    }
+
     @Test func appKitStyleApplierMapsTableSemanticsToVisualAttributes() {
         let baseFont = NSFont.systemFont(ofSize: 14)
         let codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)

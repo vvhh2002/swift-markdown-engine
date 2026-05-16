@@ -56,6 +56,19 @@ struct MarkdownEngineUIKitTests {
         #expect(strikeAttrs[.strikethroughColor] is UIColor)
     }
 
+    @Test func uiKitStyleApplierUsesSemanticListIndentLevel() throws {
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.list(indentLevel: 2, checked: nil))],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: .default
+        )
+        let paragraph = try #require(attrs[.paragraphStyle] as? NSParagraphStyle)
+
+        #expect(paragraph.firstLineHeadIndent == MarkdownCoreConfiguration.default.lists.indentPerLevel * 2)
+        #expect(paragraph.headIndent == MarkdownCoreConfiguration.default.lists.indentPerLevel * 3)
+    }
+
     @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {
         let tokenKind = UIKitHighlighterSwiftBridge.tokenKind(for: .systemRed)
         let attrs = MarkdownStyleApplierUIKit.attributes(

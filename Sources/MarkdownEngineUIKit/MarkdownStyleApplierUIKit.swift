@@ -361,7 +361,7 @@ public enum MarkdownStyleApplierUIKit {
             style.minimumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
             style.maximumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
-            style.firstLineHeadIndent = 0
+            style.firstLineHeadIndent = CGFloat(indentLevel) * configuration.core.lists.indentPerLevel
             style.headIndent = CGFloat(indentLevel + 1) * configuration.core.lists.indentPerLevel
             style.defaultTabInterval = configuration.core.lists.indentPerLevel
         }

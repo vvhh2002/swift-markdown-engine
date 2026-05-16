@@ -9,7 +9,7 @@ import Foundation
 
 public enum MarkdownListRules {
     public static let listRegex = try! NSRegularExpression(
-        pattern: #"^\s*((?:(\d+)\.|[-+*•])(?:\s+\[[ xX]\])?\s+)"#
+        pattern: #"^\s*((?:(\d+)\.|[-+*•◦▪])(?:\s+\[[ xX]\])?\s+)"#
     )
     public static let dashNoSpaceRegex = try! NSRegularExpression(pattern: #"^\s*[-+*](?!\s)"#)
     public static let numberRegex = try! NSRegularExpression(pattern: #"^\s*(\d+)\.$"#)

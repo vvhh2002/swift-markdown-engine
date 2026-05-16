@@ -356,10 +356,12 @@ public enum MarkdownStyleApplierAppKit {
             style.headIndent = indent
             style.firstLineHeadIndent = indent
             style.tailIndent = -indent
-        case .list:
+        case .list(let indentLevel, _):
             style.minimumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
             style.maximumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
+            style.firstLineHeadIndent = CGFloat(indentLevel) * configuration.lists.indentPerLevel
+            style.headIndent = CGFloat(indentLevel + 1) * configuration.lists.indentPerLevel
             style.defaultTabInterval = configuration.lists.indentPerLevel
         }
 
