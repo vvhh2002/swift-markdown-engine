@@ -12,7 +12,7 @@ struct MarkdownEngineDemoApp: App {
     var body: some Scene {
         WindowGroup("MarkdownEngine Demo") {
             ContentView()
-                .frame(minWidth: 640, minHeight: 480)
+                .frame(minWidth: 920, minHeight: 720)
         }
     }
 }

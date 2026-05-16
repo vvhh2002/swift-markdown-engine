@@ -102,6 +102,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         let scrollView = ClampedScrollView()
+        scrollView.identifier = NSUserInterfaceItemIdentifier("markdown-native-scroll-view")
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = configuration.scrollers.hasVerticalScroller
         scrollView.hasHorizontalScroller = configuration.scrollers.hasHorizontalScroller
@@ -119,6 +120,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // stack on older supported macOS releases, leaving `textLayoutManager`
         // nil at runtime.
         let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.identifier = NSUserInterfaceItemIdentifier("markdown-native-text-view")
 
         // Configure the TextKit 2 text container.
         guard let textContainer = textView.textContainer,
