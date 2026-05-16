@@ -240,7 +240,7 @@ public enum MarkdownDisplayService {
         let mode: MarkdownEditingMode
         let sourceText: String
         let nsStorage: NSString
-        let tokens: [MarkdownToken]
+        let markupRoot: MarkdownMarkupNode
         let listMarkerReplacements: [String: String]
         var operations: [DisplayOperation] = []
 
@@ -276,8 +276,7 @@ public enum MarkdownDisplayService {
 
         mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
             guard mode == .wysiwyg else { return }
-            let token = token(from: node, kind: .mermaidBlock)
-            guard let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: sourceText) else { return }
+            guard let request = node.mermaidDiagramRequest(in: sourceText) else { return }
             operations.append(DisplayOperation(
                 storageRange: node.range,
                 replacement: objectReplacementCharacter,
@@ -315,10 +314,7 @@ public enum MarkdownDisplayService {
                 return
             }
 
-            let token = token(from: node, kind: .table)
-            if let structure = MarkdownTokenizer.tableStructure(from: token, in: sourceText) {
-                operations.append(contentsOf: tableDisplayOperations(for: structure, in: nsStorage))
-            }
+            operations.append(contentsOf: tableDisplayOperations(for: node, in: nsStorage))
             defaultVisit(node)
         }
 
@@ -361,8 +357,7 @@ public enum MarkdownDisplayService {
         }
 
         private mutating func appendMarkdownImage(for node: MarkdownMarkupNode) {
-            let token = token(from: node, kind: .image)
-            guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: sourceText, tokens: tokens) else {
+            guard let request = node.markdownImageRequest(in: sourceText, markup: markupRoot) else {
                 return
             }
             operations.append(DisplayOperation(
@@ -391,14 +386,6 @@ public enum MarkdownDisplayService {
             }
         }
 
-        private func token(from node: MarkdownMarkupNode, kind: MarkdownTokenKind) -> MarkdownToken {
-            MarkdownToken(
-                kind: kind,
-                range: node.range,
-                contentRange: node.contentRange ?? node.range,
-                markerRanges: node.markerRanges
-            )
-        }
     }
 
     public static func makeDisplayState(
@@ -409,7 +396,6 @@ public enum MarkdownDisplayService {
         let state = buildDisplayState(
             storageText: storageText,
             mode: mode,
-            tokens: document.tokens,
             markup: document.markup
         )
         let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
@@ -500,7 +486,6 @@ public enum MarkdownDisplayService {
     private static func buildDisplayState(
         storageText: String,
         mode: MarkdownEditingMode,
-        tokens: [MarkdownToken],
         markup: MarkdownMarkupNode
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
@@ -509,7 +494,7 @@ public enum MarkdownDisplayService {
             mode: mode,
             sourceText: storageText,
             nsStorage: nsStorage,
-            tokens: tokens,
+            markupRoot: markup,
             listMarkerReplacements: listMarkerReplacements
         )
         collector.visit(markup)
@@ -693,6 +678,29 @@ public enum MarkdownDisplayService {
     }
 
     private static func tableDisplayOperations(
+        for table: MarkdownMarkupNode,
+        in nsStorage: NSString
+    ) -> [DisplayOperation] {
+        var operations: [DisplayOperation] = []
+        if let delimiterRange = table.markerRanges.first {
+            let delimiterLineRange = nsStorage.lineRange(for: delimiterRange)
+            operations.append(DisplayOperation(storageRange: delimiterLineRange, replacement: "", kind: nil))
+        }
+
+        let rows = table.descendants()
+            .filter {
+                if case .tableRow = $0.kind { return true }
+                return false
+            }
+            .sorted { $0.range.location < $1.range.location }
+        for row in rows {
+            operations.append(contentsOf: tableRowDisplayOperations(for: row))
+        }
+
+        return operations
+    }
+
+    private static func tableDisplayOperations(
         for structure: MarkdownTableStructure,
         in nsStorage: NSString
     ) -> [DisplayOperation] {
@@ -728,6 +736,44 @@ public enum MarkdownDisplayService {
                 ))
             }
             cursor = NSMaxRange(cell.contentRange)
+        }
+
+        let tailRange = NSRange(location: cursor, length: max(0, NSMaxRange(row.range) - cursor))
+        if tailRange.length > 0 {
+            operations.append(DisplayOperation(storageRange: tailRange, replacement: "", kind: nil))
+        }
+
+        return operations
+    }
+
+    private static func tableRowDisplayOperations(for row: MarkdownMarkupNode) -> [DisplayOperation] {
+        var operations: [DisplayOperation] = []
+        var cursor = row.range.location
+        let cells = row.children
+            .filter {
+                if case .tableCell = $0.kind { return true }
+                return false
+            }
+            .sorted { $0.range.location < $1.range.location }
+
+        for (index, cell) in cells.enumerated() {
+            guard let contentRange = cell.contentRange else { continue }
+            let gapRange = NSRange(location: cursor, length: max(0, contentRange.location - cursor))
+            if gapRange.length > 0 {
+                operations.append(DisplayOperation(
+                    storageRange: gapRange,
+                    replacement: index == 0 ? "" : "\t",
+                    kind: nil
+                ))
+            }
+            if contentRange.length == 0 {
+                operations.append(DisplayOperation(
+                    storageRange: contentRange,
+                    replacement: emptyTableCellPlaceholder,
+                    kind: .text
+                ))
+            }
+            cursor = NSMaxRange(contentRange)
         }
 
         let tailRange = NSRange(location: cursor, length: max(0, NSMaxRange(row.range) - cursor))

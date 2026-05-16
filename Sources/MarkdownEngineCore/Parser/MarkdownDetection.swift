@@ -78,6 +78,39 @@ public enum MarkdownDetection {
         return indices
     }
 
+    public static func computeActiveNodeIDs(
+        selectionRange: NSRange,
+        markup: MarkdownMarkupNode,
+        in text: NSString
+    ) -> Set<MarkdownMarkupNodeID> {
+        var ids: Set<MarkdownMarkupNodeID> = []
+        let caretLocation = selectionRange.location
+        for node in markup.descendants(includingSelf: true) {
+            let start = node.range.location
+            let end = NSMaxRange(node.range)
+            if selectionRange.length > 0,
+               node.kind.isLatex,
+               NSIntersectionRange(selectionRange, node.range).length > 0 {
+                ids.insert(node.markupID)
+                continue
+            }
+            if caretLocation >= start && caretLocation < end {
+                ids.insert(node.markupID)
+                continue
+            }
+            if caretLocation == end {
+                let lastIndex = end - 1
+                if lastIndex >= start && lastIndex < text.length {
+                    let lastChar = text.substring(with: NSRange(location: lastIndex, length: 1))
+                    if lastChar != "\n" {
+                        ids.insert(node.markupID)
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
     // MARK: - Code Block Detection
 
     /// Slow: parses tokens each call
@@ -119,6 +152,19 @@ public enum MarkdownDetection {
         isInsideCodeBlock(range: NSRange(location: location, length: 0), codeTokens: codeTokens)
     }
 
+    public static func isInsideCodeBlock(range: NSRange, codeNodes: [MarkdownMarkupNode]) -> Bool {
+        guard !codeNodes.isEmpty else { return false }
+        for node in codeNodes {
+            guard node.kind.suppressesInlineParsing else { continue }
+            if rangeIntersectsOrContainsCaret(range, node.range) { return true }
+        }
+        return false
+    }
+
+    public static func isInsideCodeBlock(location: Int, codeNodes: [MarkdownMarkupNode]) -> Bool {
+        isInsideCodeBlock(range: NSRange(location: location, length: 0), codeNodes: codeNodes)
+    }
+
     // MARK: - LaTeX Detection
 
     public static func isInsideLatex(location: Int, in text: String) -> Bool {
@@ -136,6 +182,16 @@ public enum MarkdownDetection {
         for token in latexTokens {
             let start = token.range.location
             let end = start + token.range.length
+            if location >= start && location <= end { return true }
+        }
+        return false
+    }
+
+    public static func isInsideLatex(location: Int, latexNodes: [MarkdownMarkupNode]) -> Bool {
+        guard !latexNodes.isEmpty else { return false }
+        for node in latexNodes where node.kind.isLatex {
+            let start = node.range.location
+            let end = start + node.range.length
             if location >= start && location <= end { return true }
         }
         return false

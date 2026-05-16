@@ -78,8 +78,8 @@ private struct MarkdownStyleScope {
     init(
         fullRange: NSRange,
         scopedRanges: [NSRange]?,
-        activeTokenIndices: Set<Int>,
-        tokens: [MarkdownToken]
+        activeNodeIDs: Set<MarkdownMarkupNodeID>,
+        markup: MarkdownMarkupNode
     ) {
         guard let scopedRanges, !scopedRanges.isEmpty else {
             self.ranges = nil
@@ -91,8 +91,8 @@ private struct MarkdownStyleScope {
             return clipped.length > 0 ? clipped : nil
         }
 
-        for index in activeTokenIndices where index >= 0 && index < tokens.count {
-            clippedRanges.append(tokens[index].range)
+        for node in markup.descendants(includingSelf: true) where activeNodeIDs.contains(node.markupID) {
+            clippedRanges.append(node.range)
         }
 
         self.ranges = Self.normalized(clippedRanges)
@@ -136,13 +136,13 @@ private struct MarkdownStyleScope {
 private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     let sourceText: String
     let nsText: NSString
-    let tokens: [MarkdownToken]
+    let markupRoot: MarkdownMarkupNode
     let scope: MarkdownStyleScope
     let configuration: MarkdownCoreConfiguration
     let performanceDecision: MarkdownStylingPerformanceDecision
     let syntaxHighlighter: (any SyntaxHighlightingService)?
     let suppressedInlineRanges: [NSRange]
-    let activeTokenIndices: Set<Int>
+    let activeNodeIDs: Set<MarkdownMarkupNodeID>
     let wikiLinkResolver: (any WikiLinkResolver)?
     let wikiLinkIDProvider: (NSRange) -> String?
     var plan: [StyledRangePlan] = []
@@ -431,13 +431,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private mutating func appendMarkdownImage(for node: MarkdownMarkupNode) {
-        let token = MarkdownToken(
-            kind: .image,
-            range: node.range,
-            contentRange: node.contentRange ?? node.range,
-            markerRanges: node.markerRanges
-        )
-        guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: sourceText, tokens: tokens) else {
+        guard let request = node.markdownImageRequest(in: sourceText, markup: markupRoot) else {
             return
         }
 
@@ -481,8 +475,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
-        guard let tokenIndex = node.tokenIndex else { return false }
-        return activeTokenIndices.contains(tokenIndex)
+        activeNodeIDs.contains(node.markupID)
     }
 
     private mutating func appendMutedMarkersWithoutHiddenFont(for node: MarkdownMarkupNode) {
@@ -492,12 +485,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private func markdownLinkURL(for node: MarkdownMarkupNode) -> URL? {
-        let raw = nsText.substring(with: node.range)
-        guard let urlStart = raw.firstIndex(of: "("),
-              let urlEnd = raw.lastIndex(of: ")") else { return nil }
-        let rawURL = String(raw[raw.index(after: urlStart)..<urlEnd])
-        let urlCandidate = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
-        return URL(string: urlCandidate)
+        node.markdownLinkURL(in: sourceText)
     }
 
     private static func footnoteURL(for id: String) -> URL? {
@@ -506,25 +494,11 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private func mermaidDiagramRequest(for node: MarkdownMarkupNode) -> MermaidDiagramRequest? {
-        guard let contentRange = node.contentRange else { return nil }
-        let source = nsText.substring(with: contentRange)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else { return nil }
-        return MermaidDiagramRequest(source: source, language: codeLanguage(for: node) ?? "mermaid")
+        node.mermaidDiagramRequest(in: sourceText)
     }
 
     private func codeLanguage(for node: MarkdownMarkupNode) -> String? {
-        if case .codeBlock(let language) = node.kind {
-            return language
-        }
-        guard let openingMarker = node.markerRanges.first,
-              openingMarker.location >= 0,
-              NSMaxRange(openingMarker) <= nsText.length,
-              openingMarker.length > 4 else { return nil }
-        let languageRange = NSRange(location: openingMarker.location + 3, length: openingMarker.length - 4)
-        let language = nsText.substring(with: languageRange)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return language.isEmpty ? nil : language
+        node.codeLanguage(in: sourceText)
     }
 }
 
@@ -547,7 +521,7 @@ public enum MarkdownStylePlanner {
             ?? MarkdownParsedDocument.parse(text)
         return makePlan(
             document: document,
-            activeTokenIndices: activeTokenIndices,
+            activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -558,7 +532,7 @@ public enum MarkdownStylePlanner {
 
     public static func makePlan(
         document: MarkdownParsedDocument,
-        activeTokenIndices: Set<Int> = [],
+        activeNodeIDs: Set<MarkdownMarkupNodeID> = [],
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
@@ -566,10 +540,10 @@ public enum MarkdownStylePlanner {
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
         let text = document.text
-        let tokens = document.tokens
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
-        let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
+        let codeNodes = document.markup.descendants(includingSelf: true)
+            .filter { $0.kind.suppressesInlineStyling }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(
             for: document,
             policy: configuration.performance
@@ -577,8 +551,8 @@ public enum MarkdownStylePlanner {
         let scope = MarkdownStyleScope(
             fullRange: fullRange,
             scopedRanges: scopedRanges,
-            activeTokenIndices: activeTokenIndices,
-            tokens: tokens
+            activeNodeIDs: activeNodeIDs,
+            markup: document.markup
         )
         var plan: [StyledRangePlan] = []
 
@@ -586,9 +560,8 @@ public enum MarkdownStylePlanner {
             markup: document.markup,
             sourceText: text,
             nsText: nsText,
-            tokens: tokens,
-            codeTokens: codeTokens,
-            activeTokenIndices: activeTokenIndices,
+            codeNodes: codeNodes,
+            activeNodeIDs: activeNodeIDs,
             configuration: configuration,
             performanceDecision: performanceDecision,
             syntaxHighlighter: syntaxHighlighter,
@@ -597,8 +570,28 @@ public enum MarkdownStylePlanner {
             wikiLinkIDProvider: wikiLinkIDProvider,
             to: &plan
         )
-        appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
+        appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeNodes: codeNodes, to: &plan)
         return plan
+    }
+
+    public static func makePlan(
+        document: MarkdownParsedDocument,
+        activeTokenIndices: Set<Int>,
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        makePlan(
+            document: document,
+            activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
+            scopedRanges: scopedRanges,
+            configuration: configuration,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
+            syntaxHighlighter: syntaxHighlighter
+        )
     }
 
     /// Build a style plan for display text whose ranges no longer match the
@@ -619,7 +612,7 @@ public enum MarkdownStylePlanner {
         return makePlan(
             displayState: displayState,
             document: document,
-            activeTokenIndices: activeTokenIndices,
+            activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -631,7 +624,7 @@ public enum MarkdownStylePlanner {
     public static func makePlan(
         displayState: MarkdownDisplayState,
         document: MarkdownParsedDocument,
-        activeTokenIndices: Set<Int> = [],
+        activeNodeIDs: Set<MarkdownMarkupNodeID> = [],
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
@@ -640,7 +633,7 @@ public enum MarkdownStylePlanner {
     ) -> [StyledRangePlan] {
         let sourcePlan = makePlan(
             document: document,
-            activeTokenIndices: activeTokenIndices,
+            activeNodeIDs: activeNodeIDs,
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -661,13 +654,34 @@ public enum MarkdownStylePlanner {
         }
     }
 
+    public static func makePlan(
+        displayState: MarkdownDisplayState,
+        document: MarkdownParsedDocument,
+        activeTokenIndices: Set<Int>,
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        makePlan(
+            displayState: displayState,
+            document: document,
+            activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
+            scopedRanges: scopedRanges,
+            configuration: configuration,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
+            syntaxHighlighter: syntaxHighlighter
+        )
+    }
+
     private static func appendMarkupStyles(
         markup: MarkdownMarkupNode,
         sourceText: String,
         nsText: NSString,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
+        codeNodes: [MarkdownMarkupNode],
+        activeNodeIDs: Set<MarkdownMarkupNodeID>,
         configuration: MarkdownCoreConfiguration,
         performanceDecision: MarkdownStylingPerformanceDecision,
         syntaxHighlighter: (any SyntaxHighlightingService)?,
@@ -679,13 +693,13 @@ public enum MarkdownStylePlanner {
         var collector = MarkdownMarkupStyleCollector(
             sourceText: sourceText,
             nsText: nsText,
-            tokens: tokens,
+            markupRoot: markup,
             scope: scope,
             configuration: configuration,
             performanceDecision: performanceDecision,
             syntaxHighlighter: syntaxHighlighter,
-            suppressedInlineRanges: codeTokens.map(\.range),
-            activeTokenIndices: activeTokenIndices,
+            suppressedInlineRanges: codeNodes.map(\.range),
+            activeNodeIDs: activeNodeIDs,
             wikiLinkResolver: wikiLinkResolver,
             wikiLinkIDProvider: wikiLinkIDProvider
         )
@@ -697,7 +711,7 @@ public enum MarkdownStylePlanner {
         text: String,
         fullRange: NSRange,
         scopedRanges: [NSRange]?,
-        codeTokens: [MarkdownToken],
+        codeNodes: [MarkdownMarkupNode],
         to plan: inout [StyledRangePlan]
     ) {
         guard let detector = linkDataDetector else { return }
@@ -714,10 +728,21 @@ public enum MarkdownStylePlanner {
         for range in rangesToScan {
             detector.enumerateMatches(in: text, options: [], range: range) { match, _, _ in
                 guard let match, let url = match.url else { return }
-                if MarkdownDetection.isInsideCodeBlock(range: match.range, codeTokens: codeTokens) { return }
+                if MarkdownDetection.isInsideCodeBlock(range: match.range, codeNodes: codeNodes) { return }
                 plan.append(StyledRangePlan(range: match.range, styles: [.link(url)]))
             }
         }
     }
 
+}
+
+private extension MarkdownMarkupKind {
+    var suppressesInlineStyling: Bool {
+        switch self {
+        case .codeBlock, .mermaidBlock, .inlineCode, .thematicBreak:
+            return true
+        default:
+            return false
+        }
+    }
 }

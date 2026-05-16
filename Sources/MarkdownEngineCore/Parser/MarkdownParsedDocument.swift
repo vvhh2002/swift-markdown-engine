@@ -2,8 +2,7 @@
 //  MarkdownParsedDocument.swift
 //  MarkdownEngineCore
 //
-//  Shared parser result for code that needs both source tokens and the
-//  platform-neutral markup tree.
+//  Shared parser result backed by the platform-neutral markup tree.
 //
 
 import Foundation
@@ -20,15 +19,26 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
     }
 
     public static func parse(_ text: String) -> MarkdownParsedDocument {
-        let tokens = MarkdownTokenizer.parseTokens(in: text)
-        return parse(text, tokens: tokens)
+        let markup = MarkdownMarkupParser.parse(text)
+        return MarkdownParsedDocument(
+            text: text,
+            tokens: MarkdownTokenCompatibility.tokens(from: markup),
+            markup: markup
+        )
     }
 
     public static func parse(_ text: String, tokens precomputedTokens: [MarkdownToken]) -> MarkdownParsedDocument {
-        MarkdownParsedDocument(
-            text: text,
-            tokens: precomputedTokens,
-            markup: MarkdownMarkupParser.parse(text, tokens: precomputedTokens)
-        )
+        parse(text)
+    }
+
+    public func activeNodeIDs(forTokenIndices tokenIndices: Set<Int>) -> Set<MarkdownMarkupNodeID> {
+        guard !tokenIndices.isEmpty else { return [] }
+        return Set(markup.descendants(includingSelf: true).compactMap { node in
+            guard let tokenIndex = node.tokenIndex,
+                  tokenIndices.contains(tokenIndex) else {
+                return nil
+            }
+            return node.markupID
+        })
     }
 }
