@@ -287,11 +287,20 @@ public enum MarkdownTokenizer {
             delimiterRange: delimiterRange,
             in: nsText
         )
+        let rowRanges = [headerRange] + bodyRanges
+        let rows = rowRanges.enumerated().map { index, range in
+            MarkdownTableRow(
+                index: index,
+                range: range,
+                cells: tableCells(in: range, rowIndex: index, in: nsText)
+            )
+        }
         return MarkdownTableStructure(
             range: token.range,
             headerRange: headerRange,
             delimiterRange: delimiterRange,
             bodyRanges: bodyRanges,
+            rows: rows,
             columns: alignments.enumerated().map { index, alignment in
                 MarkdownTableColumn(index: index, alignment: alignment)
             }
@@ -539,6 +548,71 @@ private extension MarkdownTokenizer {
             cursor = next
         }
         return ranges
+    }
+
+    static func tableCells(in lineRange: NSRange, rowIndex: Int, in nsText: NSString) -> [MarkdownTableCell] {
+        guard lineRange.location >= 0,
+              NSMaxRange(lineRange) <= nsText.length,
+              lineRange.length > 0 else { return [] }
+
+        var firstContentLocation = lineRange.location
+        var lastContentLocation = NSMaxRange(lineRange) - 1
+        while firstContentLocation <= lastContentLocation,
+              isHorizontalWhitespace(nsText.character(at: firstContentLocation)) {
+            firstContentLocation += 1
+        }
+        while lastContentLocation >= firstContentLocation,
+              isHorizontalWhitespace(nsText.character(at: lastContentLocation)) {
+            lastContentLocation -= 1
+        }
+        guard firstContentLocation <= lastContentLocation else { return [] }
+
+        let hasLeadingPipe = nsText.character(at: firstContentLocation) == 124
+        let hasTrailingPipe = nsText.character(at: lastContentLocation) == 124
+        let cellStart = hasLeadingPipe ? firstContentLocation + 1 : lineRange.location
+        let cellEnd = hasTrailingPipe ? lastContentLocation : NSMaxRange(lineRange)
+        guard cellStart <= cellEnd else { return [] }
+
+        var separatorLocations: [Int] = []
+        if cellStart < cellEnd {
+            for location in cellStart..<cellEnd where nsText.character(at: location) == 124 {
+                separatorLocations.append(location)
+            }
+        }
+
+        var cells: [MarkdownTableCell] = []
+        var start = cellStart
+        for separator in separatorLocations {
+            cells.append(tableCell(rowIndex: rowIndex, columnIndex: cells.count, start: start, end: separator, in: nsText))
+            start = separator + 1
+        }
+        cells.append(tableCell(rowIndex: rowIndex, columnIndex: cells.count, start: start, end: cellEnd, in: nsText))
+        return cells
+    }
+
+    static func tableCell(
+        rowIndex: Int,
+        columnIndex: Int,
+        start: Int,
+        end: Int,
+        in nsText: NSString
+    ) -> MarkdownTableCell {
+        var contentStart = start
+        var contentEnd = max(start, end)
+        while contentStart < contentEnd,
+              isHorizontalWhitespace(nsText.character(at: contentStart)) {
+            contentStart += 1
+        }
+        while contentEnd > contentStart,
+              isHorizontalWhitespace(nsText.character(at: contentEnd - 1)) {
+            contentEnd -= 1
+        }
+        return MarkdownTableCell(
+            rowIndex: rowIndex,
+            columnIndex: columnIndex,
+            range: NSRange(location: start, length: max(0, end - start)),
+            contentRange: NSRange(location: contentStart, length: max(0, contentEnd - contentStart))
+        )
     }
 
     static func isPotentialTableHeader(_ line: String) -> Bool {

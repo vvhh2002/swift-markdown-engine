@@ -29,6 +29,7 @@ public struct MarkdownTableStructure: Sendable, Equatable {
     public let headerRange: NSRange
     public let delimiterRange: NSRange
     public let bodyRanges: [NSRange]
+    public let rows: [MarkdownTableRow]
     public let columns: [MarkdownTableColumn]
 
     public init(
@@ -36,13 +37,41 @@ public struct MarkdownTableStructure: Sendable, Equatable {
         headerRange: NSRange,
         delimiterRange: NSRange,
         bodyRanges: [NSRange],
+        rows: [MarkdownTableRow] = [],
         columns: [MarkdownTableColumn]
     ) {
         self.range = range
         self.headerRange = headerRange
         self.delimiterRange = delimiterRange
         self.bodyRanges = bodyRanges
+        self.rows = rows
         self.columns = columns
+    }
+}
+
+public struct MarkdownTableRow: Sendable, Equatable {
+    public let index: Int
+    public let range: NSRange
+    public let cells: [MarkdownTableCell]
+
+    public init(index: Int, range: NSRange, cells: [MarkdownTableCell]) {
+        self.index = index
+        self.range = range
+        self.cells = cells
+    }
+}
+
+public struct MarkdownTableCell: Sendable, Equatable {
+    public let rowIndex: Int
+    public let columnIndex: Int
+    public let range: NSRange
+    public let contentRange: NSRange
+
+    public init(rowIndex: Int, columnIndex: Int, range: NSRange, contentRange: NSRange) {
+        self.rowIndex = rowIndex
+        self.columnIndex = columnIndex
+        self.range = range
+        self.contentRange = contentRange
     }
 }
 

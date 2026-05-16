@@ -86,6 +86,9 @@ struct MarkdownEngineCoreTests {
         let structure = try #require(MarkdownTokenizer.tableStructure(from: table, in: text))
         #expect(structure.columns.map(\.alignment) == [.left, .right])
         #expect(structure.bodyRanges.count == 1)
+        #expect(structure.rows.count == 2)
+        #expect(structure.rows[0].cells.count == 2)
+        #expect((text as NSString).substring(with: structure.rows[0].cells[1].contentRange) == "Count")
 
         let task = try #require(tokens.first { $0.kind == .taskListItem })
         let item = try #require(MarkdownTokenizer.taskListItem(from: task, in: text))
@@ -228,6 +231,26 @@ struct MarkdownEngineCoreTests {
         #expect(edited.display == "See other.\n\n[^note]: Footnote body")
     }
 
+    @Test func wysiwygDisplayStateProjectsTablesAsEditableCells() {
+        let source = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let initial = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+
+        #expect(initial.display == "Name\tCount\nA\t1")
+        #expect(initial.storageRange(forDisplayRange: NSRange(location: 5, length: 5)) == NSRange(location: 9, length: 5))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: "Name\tTotal\nA\t1",
+            previousState: initial
+        )
+
+        #expect(edited.storage.contains("| Name | Total |"))
+        #expect(edited.display == "Name\tTotal\nA\t1")
+    }
+
     @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "# Title\n\n**bold** and [site](https://example.com)",
@@ -272,6 +295,24 @@ struct MarkdownEngineCoreTests {
                 }
         })
         #expect(!plans.contains { $0.range.location == 4 && $0.range.length > 4 })
+    }
+
+    @Test func stylePlannerProjectsTablePlanIntoWysiwygDisplayCoordinates() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| :--- | ----: |\n| A | 1 |",
+            mode: .wysiwyg
+        )
+        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+
+        #expect(state.display == "Name\tCount\nA\t1")
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 4)
+                && $0.styles.contains(.font(.code))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 5, length: 5)
+                && $0.styles.contains(.font(.code))
+        })
     }
 
     @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {

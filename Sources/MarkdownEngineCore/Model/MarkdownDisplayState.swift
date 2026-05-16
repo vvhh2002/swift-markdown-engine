@@ -366,9 +366,13 @@ public enum MarkdownDisplayService {
                     operations.append(contentsOf: token.markerRanges.map {
                         DisplayOperation(storageRange: $0, replacement: "", kind: nil)
                     })
+                case .table:
+                    if let structure = MarkdownTokenizer.tableStructure(from: token, in: storageText) {
+                        operations.append(contentsOf: tableDisplayOperations(for: structure, in: nsStorage))
+                    }
                 case .footnoteReference:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))
-                case .table, .taskListItem, .footnoteDefinition:
+                case .taskListItem, .footnoteDefinition:
                     break
                 }
             }
@@ -450,6 +454,45 @@ public enum MarkdownDisplayService {
         }
 
         return MarkdownDisplayState(mode: mode, storage: storageText, display: display, segments: segments)
+    }
+
+    private static func tableDisplayOperations(
+        for structure: MarkdownTableStructure,
+        in nsStorage: NSString
+    ) -> [DisplayOperation] {
+        var operations: [DisplayOperation] = []
+        let delimiterLineRange = nsStorage.lineRange(for: structure.delimiterRange)
+        operations.append(DisplayOperation(storageRange: delimiterLineRange, replacement: "", kind: nil))
+
+        for row in structure.rows {
+            operations.append(contentsOf: tableRowDisplayOperations(for: row))
+        }
+
+        return operations
+    }
+
+    private static func tableRowDisplayOperations(for row: MarkdownTableRow) -> [DisplayOperation] {
+        var operations: [DisplayOperation] = []
+        var cursor = row.range.location
+
+        for (index, cell) in row.cells.enumerated() {
+            let gapRange = NSRange(location: cursor, length: max(0, cell.contentRange.location - cursor))
+            if gapRange.length > 0 {
+                operations.append(DisplayOperation(
+                    storageRange: gapRange,
+                    replacement: index == 0 ? "" : "\t",
+                    kind: nil
+                ))
+            }
+            cursor = NSMaxRange(cell.contentRange)
+        }
+
+        let tailRange = NSRange(location: cursor, length: max(0, NSMaxRange(row.range) - cursor))
+        if tailRange.length > 0 {
+            operations.append(DisplayOperation(storageRange: tailRange, replacement: "", kind: nil))
+        }
+
+        return operations
     }
 
     private static func hiddenRangesAroundContent(for token: MarkdownToken) -> [DisplayOperation] {
