@@ -88,6 +88,7 @@ struct MarkdownEngineAppKitTests {
         let listActions = listMenu.items.map(\.title)
 
         #expect(formatActions.contains("Inline Code"))
+        #expect(formatActions.contains("Code Block"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
@@ -248,6 +249,39 @@ struct MarkdownEngineAppKitTests {
 
         #expect(storageText == "`code`")
         #expect(textView.string == "code")
+    }
+
+    @MainActor
+    @Test func appKitCodeBlockNotificationAppliesCommandInWysiwyg() throws {
+        var storageText = "let value = 1"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "let value = 1"))
+        coordinator.textView = textView
+
+        coordinator.handleCodeBlockNotification(Notification(
+            name: Notification.Name("code-block.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownCodeBlockEditCommand.languageUserInfoKey: "swift"
+            ]
+        ))
+
+        #expect(storageText == "```swift\nlet value = 1\n```")
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
     }
 
     @MainActor
@@ -491,6 +525,52 @@ struct MarkdownEngineAppKitTests {
 
         let userInfo = try #require(capture.userInfo)
         #expect(userInfo["isInlineCode"] as? Bool == true)
+    }
+
+    @MainActor
+    @Test func appKitSelectionPostsCodeBlockStateInWysiwyg() throws {
+        let stateName = Notification.Name("code-block.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "```swift\nlet value = 1\n```"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionCodeBlockDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "value"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let codeBlockState = try #require(
+            userInfo[MarkdownCodeBlockSelectionState.notificationUserInfoKey] as? MarkdownCodeBlockSelectionState
+        )
+        #expect(codeBlockState == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "swift"))
+        #expect(userInfo[MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] as? String == "swift")
     }
 
     @MainActor

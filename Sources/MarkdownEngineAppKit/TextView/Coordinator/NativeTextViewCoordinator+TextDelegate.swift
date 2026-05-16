@@ -534,6 +534,22 @@ extension NativeTextViewCoordinator {
                 userInfo: ["isInlineCode": isSelectionInlineCode(in: nsText, range: selRange)]
             )
         }
+        if let name = bus.selectionCodeBlockDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let state = MarkdownFormattingRules.codeBlockSelectionState(
+                text: sourceText,
+                selectedRange: sourceSelection
+            )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownCodeBlockSelectionState.notificationUserInfoKey: state,
+                MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey: state.isCodeBlock
+            ]
+            if let language = state.language {
+                userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] = language
+            }
+            center.post(name: name, object: nil, userInfo: userInfo)
+        }
         if let name = bus.selectionHeadingDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

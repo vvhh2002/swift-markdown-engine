@@ -1191,6 +1191,35 @@ struct MarkdownEngineCoreTests {
             text: "a\nb",
             selectedRange: NSRange(location: 0, length: 3)
         ) == nil)
+        #expect(try #require(MarkdownFormattingRules.toggleCodeBlock(
+            command: MarkdownCodeBlockEditCommand(language: "swift"),
+            text: "let x = 1",
+            selectedRange: NSRange(location: 0, length: 9)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 9),
+            replacement: "```swift\nlet x = 1\n```",
+            selectedRange: NSRange(location: 9, length: 9)
+        ))
+        #expect(try #require(MarkdownFormattingRules.toggleCodeBlock(
+            text: "```swift\nlet x = 1\n```",
+            selectedRange: NSRange(location: 9, length: 9)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 22),
+            replacement: "let x = 1\n",
+            selectedRange: NSRange(location: 0, length: 10)
+        ))
+        #expect(try #require(MarkdownFormattingRules.toggleCodeBlock(
+            text: "abc",
+            selectedRange: NSRange(location: 1, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 1, length: 0),
+            replacement: "```\n\n```",
+            selectedRange: NSRange(location: 5, length: 0)
+        ))
+        #expect(MarkdownCodeBlockEditCommand(userInfoValue: " swift ") == MarkdownCodeBlockEditCommand(language: "swift"))
+        #expect(MarkdownCodeBlockEditCommand(userInfo: [
+            MarkdownCodeBlockEditCommand.languageUserInfoKey: "mermaid"
+        ]) == MarkdownCodeBlockEditCommand(language: "mermaid"))
 
         #expect(try #require(MarkdownFormattingRules.applyHeading(
             level: 2,
@@ -1258,6 +1287,14 @@ struct MarkdownEngineCoreTests {
             text: "`hello`",
             selectedRange: NSRange(location: 1, length: 5)
         ))
+        #expect(MarkdownFormattingRules.codeBlockSelectionState(
+            text: "```swift\nlet x = 1\n```",
+            selectedRange: NSRange(location: 9, length: 9)
+        ) == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "swift"))
+        #expect(MarkdownFormattingRules.codeBlockSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .none)
         #expect(MarkdownFormattingRules.isSelectionHeading(
             level: 2,
             text: "## Heading",

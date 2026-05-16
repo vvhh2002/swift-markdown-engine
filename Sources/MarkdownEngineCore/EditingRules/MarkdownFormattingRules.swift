@@ -78,6 +78,65 @@ public struct MarkdownHeadingEditCommand: Sendable, Equatable, Hashable {
     }
 }
 
+public struct MarkdownCodeBlockEditCommand: Sendable, Equatable, Hashable {
+    public static let notificationUserInfoKey = "codeBlock"
+    public static let languageUserInfoKey = "language"
+
+    public let language: String?
+
+    public init(language: String? = nil) {
+        self.language = Self.normalizedLanguage(language)
+    }
+
+    public init(userInfo: [AnyHashable: Any]?) {
+        if let value = userInfo?[Self.notificationUserInfoKey],
+           let command = MarkdownCodeBlockEditCommand(userInfoValue: value) {
+            self = command
+            return
+        }
+        self.init(language: userInfo?[Self.languageUserInfoKey] as? String)
+    }
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownCodeBlockEditCommand {
+            self = command
+            return
+        }
+        guard let language = value as? String else { return nil }
+        self.init(language: language)
+    }
+
+    private static func normalizedLanguage(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+public struct MarkdownCodeBlockSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "codeBlockSelectionState"
+    public static let isCodeBlockUserInfoKey = "isCodeBlock"
+    public static let languageUserInfoKey = "codeBlockLanguage"
+
+    public let isCodeBlock: Bool
+    public let language: String?
+
+    public init(isCodeBlock: Bool, language: String? = nil) {
+        self.isCodeBlock = isCodeBlock
+        guard isCodeBlock,
+              let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            self.language = nil
+            return
+        }
+        self.language = trimmed
+    }
+
+    public static let none = MarkdownCodeBlockSelectionState(isCodeBlock: false)
+}
+
 public enum MarkdownListSelectionKind: String, Sendable, Equatable {
     case unordered
     case ordered
@@ -187,6 +246,51 @@ public enum MarkdownFormattingRules {
         return wrapSelection(in: nsText, selectedRange: selectedRange, marker: "`")
     }
 
+    public static func toggleCodeBlock(
+        command: MarkdownCodeBlockEditCommand = MarkdownCodeBlockEditCommand(),
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.codeBlock]) {
+            let content = nsText.substring(with: token.contentRange)
+            return MarkdownTextEdit(
+                range: token.range,
+                replacement: content,
+                selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+            )
+        }
+
+        let language = command.language ?? ""
+        let openingFence = "```" + language + "\n"
+        if selectedRange.length == 0 {
+            let replacement = openingFence + "\n```"
+            return MarkdownTextEdit(
+                range: selectedRange,
+                replacement: replacement,
+                selectedRange: NSRange(location: selectedRange.location + (openingFence as NSString).length, length: 0)
+            )
+        }
+
+        let blockRange = selectedLineRange(in: nsText, selectedRange: selectedRange)
+        let selectedText = nsText.substring(with: blockRange)
+        let content = selectedText.hasSuffix("\n") ? selectedText : selectedText + "\n"
+        let replacement = openingFence + content + "```"
+        return MarkdownTextEdit(
+            range: blockRange,
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: blockRange.location + (openingFence as NSString).length,
+                length: (selectedText as NSString).length
+            )
+        )
+    }
+
     public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         applyHeading(command: .heading(level), text: text, selectedRange: selectedRange)
     }
@@ -286,6 +390,23 @@ public enum MarkdownFormattingRules {
 
     public static func isSelectionInlineCode(text: String, selectedRange: NSRange) -> Bool {
         enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) != nil
+    }
+
+    public static func isSelectionCodeBlock(text: String, selectedRange: NSRange) -> Bool {
+        codeBlockSelectionState(text: text, selectedRange: selectedRange).isCodeBlock
+    }
+
+    public static func codeBlockSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownCodeBlockSelectionState {
+        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.codeBlock]) else {
+            return .none
+        }
+        return MarkdownCodeBlockSelectionState(
+            isCodeBlock: true,
+            language: MarkdownTokenizer.extractLanguage(from: token, in: text)
+        )
     }
 
     public static func isSelectionHeading(level: Int, text: String, selectedRange: NSRange) -> Bool {
@@ -411,6 +532,16 @@ public enum MarkdownFormattingRules {
                 length: coreLength
             )
         )
+    }
+
+    private static func selectedLineRange(in text: NSString, selectedRange: NSRange) -> NSRange {
+        let startLocation = min(selectedRange.location, text.length)
+        let endLocation = min(NSMaxRange(selectedRange), text.length)
+        let lowerLineRange = text.lineRange(for: NSRange(location: startLocation, length: 0))
+        let upperLocation = max(startLocation, endLocation - 1)
+        let upperLineRange = text.lineRange(for: NSRange(location: upperLocation, length: 0))
+        let location = lowerLineRange.location
+        return NSRange(location: location, length: NSMaxRange(upperLineRange) - location)
     }
 
     private static func enclosingToken(

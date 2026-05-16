@@ -31,6 +31,9 @@ extension NativeTextViewWrapper.Coordinator {
             let inlineCodeItem = NSMenuItem(title: "Inline Code", action: #selector(didMarkdownInlineCode(_:)), keyEquivalent: "")
             inlineCodeItem.target = self
             formatSubmenu.addItem(inlineCodeItem)
+            let codeBlockItem = NSMenuItem(title: "Code Block", action: #selector(didMarkdownCodeBlock(_:)), keyEquivalent: "")
+            codeBlockItem.target = self
+            formatSubmenu.addItem(codeBlockItem)
             formatItem.submenu = formatSubmenu
             customMenu.insertItem(formatItem, at: fontIndex)
 
@@ -138,6 +141,14 @@ extension NativeTextViewWrapper.Coordinator {
     func isSelectionInlineCode(in nsText: NSString, range: NSRange) -> Bool {
         let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
         return MarkdownFormattingRules.isSelectionInlineCode(
+            text: source.text,
+            selectedRange: source.selection
+        )
+    }
+
+    func codeBlockSelectionState(in nsText: NSString, range: NSRange) -> MarkdownCodeBlockSelectionState {
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.codeBlockSelectionState(
             text: source.text,
             selectedRange: source.selection
         )
@@ -293,6 +304,23 @@ extension NativeTextViewWrapper.Coordinator {
         applySourceTextEdit(edit, to: tv, actionName: "Toggle Inline Code")
     }
 
+    func applyCodeBlock(command: MarkdownCodeBlockEditCommand, actionName: String) {
+        guard let tv = textView else { return }
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownFormattingRules.toggleCodeBlock(command: command, text: text, selectedRange: selection)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
+            return
+        }
+
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else { return }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
+    }
+
+    @objc func didMarkdownCodeBlock(_ sender: Any?) {
+        applyCodeBlock(command: MarkdownCodeBlockEditCommand(), actionName: "Toggle Code Block")
+    }
+
     @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
         applyTableEdit(.insertRowAbove, actionName: "Insert Table Row")
     }
@@ -432,6 +460,9 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return true
         case #selector(didMarkdownInlineCode(_:)):
             menuItem.state = isSelectionInlineCode(in: nsText, range: range) ? .on : .off
+            return true
+        case #selector(didMarkdownCodeBlock(_:)):
+            menuItem.state = codeBlockSelectionState(in: nsText, range: range).isCodeBlock ? .on : .off
             return true
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)

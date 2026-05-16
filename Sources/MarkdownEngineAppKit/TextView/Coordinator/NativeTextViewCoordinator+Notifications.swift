@@ -26,6 +26,13 @@ extension NativeTextViewCoordinator {
         didMarkdownInlineCode(nil)
     }
 
+    @objc func handleCodeBlockNotification(_ notification: Notification) {
+        applyCodeBlock(
+            command: MarkdownCodeBlockEditCommand(userInfo: notification.userInfo),
+            actionName: "Toggle Code Block"
+        )
+    }
+
     @objc func handleHeadingNotification(_ notification: Notification) {
         guard let command = MarkdownHeadingEditCommand(
             userInfoValue: notification.userInfo?[MarkdownHeadingEditCommand.notificationUserInfoKey]

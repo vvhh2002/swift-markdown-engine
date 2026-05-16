@@ -238,6 +238,25 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyCodeBlockRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    let command = MarkdownCodeBlockEditCommand(userInfo: notification.userInfo)
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownFormattingRules.toggleCodeBlock(
+                            command: command,
+                            text: text,
+                            selectedRange: selection
+                        )
+                    }, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyHeadingRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -1130,7 +1149,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 self.applyFormattingRule(MarkdownFormattingRules.toggleInlineCode, to: textView)
             }
 
-            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode])
+            let codeBlock = UIAction(
+                title: "Code Block",
+                image: UIImage(systemName: "curlybraces"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: MarkdownFormattingRules.codeBlockSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                ).isCodeBlock ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.toggleCodeBlock(text: text, selectedRange: selection)
+                }, to: textView)
+            }
+
+            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode, codeBlock])
             let body = UIAction(
                 title: "Body",
                 identifier: UIAction.Identifier("markdown.heading.body"),
@@ -1305,6 +1341,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                             selectedRange: formatting.selection
                         )
                     ]
+                )
+            }
+            if let name = bus.selectionCodeBlockDidChange {
+                let state = MarkdownFormattingRules.codeBlockSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
+                var userInfo: [AnyHashable: Any] = [
+                    MarkdownCodeBlockSelectionState.notificationUserInfoKey: state,
+                    MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey: state.isCodeBlock
+                ]
+                if let language = state.language {
+                    userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] = language
+                }
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: userInfo
                 )
             }
             if let name = bus.selectionHeadingDidChange {
