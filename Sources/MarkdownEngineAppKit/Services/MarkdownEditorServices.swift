@@ -159,6 +159,10 @@ public struct MarkdownEditorBus: Sendable {
     /// Posted by the host UI to request the engine toggle fenced code-block styling.
     /// Optional `userInfo["language"] as? String` sets the fence language when wrapping.
     public var applyCodeBlockRequest: Notification.Name?
+    /// Posted by the host UI to request the engine apply or remove Markdown link styling.
+    /// Expected `userInfo["url"] as? String` for applying a link, or
+    /// `userInfo["link"] == "remove"` / ``MarkdownLinkEditCommand.remove`` for unlinking.
+    public var applyLinkRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply a heading command.
     /// Expected `userInfo["heading"]` as either ``MarkdownHeadingEditCommand``,
     /// `Int`, `"body"`, or `"h1"`...`"h6"`. Legacy `userInfo["level"] as? Int`
@@ -187,6 +191,14 @@ public struct MarkdownEditorBus: Sendable {
     /// - `MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey` as `Bool`
     /// - `MarkdownCodeBlockSelectionState.languageUserInfoKey` as `String`
     public var selectionCodeBlockDidChange: Notification.Name?
+    /// Posted by the engine after every selection change with Markdown link state.
+    /// User info includes:
+    /// - `MarkdownLinkSelectionState.notificationUserInfoKey` as
+    ///   ``MarkdownLinkSelectionState``
+    /// - `MarkdownLinkSelectionState.isLinkUserInfoKey` as `Bool`
+    /// - `MarkdownLinkSelectionState.urlUserInfoKey` as `String`
+    /// - `MarkdownLinkSelectionState.textUserInfoKey` as `String`
+    public var selectionLinkDidChange: Notification.Name?
     /// Posted by the engine after every selection change with heading state
     /// for the current selection.
     /// User info includes:
@@ -232,6 +244,7 @@ public struct MarkdownEditorBus: Sendable {
         applyItalicRequest: Notification.Name? = nil,
         applyInlineCodeRequest: Notification.Name? = nil,
         applyCodeBlockRequest: Notification.Name? = nil,
+        applyLinkRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
@@ -240,6 +253,7 @@ public struct MarkdownEditorBus: Sendable {
         selectionItalicDidChange: Notification.Name? = nil,
         selectionInlineCodeDidChange: Notification.Name? = nil,
         selectionCodeBlockDidChange: Notification.Name? = nil,
+        selectionLinkDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
         selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
@@ -251,6 +265,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyItalicRequest = applyItalicRequest
         self.applyInlineCodeRequest = applyInlineCodeRequest
         self.applyCodeBlockRequest = applyCodeBlockRequest
+        self.applyLinkRequest = applyLinkRequest
         self.applyHeadingRequest = applyHeadingRequest
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
@@ -259,6 +274,7 @@ public struct MarkdownEditorBus: Sendable {
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
         self.selectionCodeBlockDidChange = selectionCodeBlockDidChange
+        self.selectionLinkDidChange = selectionLinkDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange

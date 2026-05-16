@@ -550,6 +550,25 @@ extension NativeTextViewCoordinator {
             }
             center.post(name: name, object: nil, userInfo: userInfo)
         }
+        if let name = bus.selectionLinkDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let state = MarkdownFormattingRules.linkSelectionState(
+                text: sourceText,
+                selectedRange: sourceSelection
+            )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownLinkSelectionState.notificationUserInfoKey: state,
+                MarkdownLinkSelectionState.isLinkUserInfoKey: state.isLink
+            ]
+            if let url = state.url {
+                userInfo[MarkdownLinkSelectionState.urlUserInfoKey] = url
+            }
+            if let text = state.text {
+                userInfo[MarkdownLinkSelectionState.textUserInfoKey] = text
+            }
+            center.post(name: name, object: nil, userInfo: userInfo)
+        }
         if let name = bus.selectionHeadingDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

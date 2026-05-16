@@ -1220,6 +1220,43 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownCodeBlockEditCommand(userInfo: [
             MarkdownCodeBlockEditCommand.languageUserInfoKey: "mermaid"
         ]) == MarkdownCodeBlockEditCommand(language: "mermaid"))
+        #expect(try #require(MarkdownFormattingRules.applyLink(
+            command: MarkdownLinkEditCommand(url: "https://example.com"),
+            text: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 5),
+            replacement: "[hello](https://example.com)",
+            selectedRange: NSRange(location: 1, length: 5)
+        ))
+        #expect(try #require(MarkdownFormattingRules.applyLink(
+            command: MarkdownLinkEditCommand(url: "c"),
+            text: "[a](b)",
+            selectedRange: NSRange(location: 1, length: 1)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 6),
+            replacement: "[a](c)",
+            selectedRange: NSRange(location: 1, length: 1)
+        ))
+        #expect(try #require(MarkdownFormattingRules.applyLink(
+            command: .remove,
+            text: "[a](b)",
+            selectedRange: NSRange(location: 1, length: 1)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 6),
+            replacement: "a",
+            selectedRange: NSRange(location: 0, length: 1)
+        ))
+        #expect(MarkdownFormattingRules.applyLink(
+            command: MarkdownLinkEditCommand(url: "https://example.com"),
+            text: "a\nb",
+            selectedRange: NSRange(location: 0, length: 3)
+        ) == nil)
+        #expect(MarkdownLinkEditCommand(userInfoValue: "https://example.com") == MarkdownLinkEditCommand(url: "https://example.com"))
+        #expect(MarkdownLinkEditCommand(userInfoValue: MarkdownLinkEditCommand.removeRawValue) == .remove)
+        #expect(MarkdownLinkEditCommand(userInfo: [
+            MarkdownLinkEditCommand.urlUserInfoKey: " https://example.com "
+        ]) == MarkdownLinkEditCommand(url: "https://example.com"))
 
         #expect(try #require(MarkdownFormattingRules.applyHeading(
             level: 2,
@@ -1292,6 +1329,14 @@ struct MarkdownEngineCoreTests {
             selectedRange: NSRange(location: 9, length: 9)
         ) == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "swift"))
         #expect(MarkdownFormattingRules.codeBlockSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .none)
+        #expect(MarkdownFormattingRules.linkSelectionState(
+            text: "[hello](https://example.com)",
+            selectedRange: NSRange(location: 1, length: 5)
+        ) == MarkdownLinkSelectionState(isLink: true, url: "https://example.com", text: "hello"))
+        #expect(MarkdownFormattingRules.linkSelectionState(
             text: "plain",
             selectedRange: NSRange(location: 0, length: 0)
         ) == .none)

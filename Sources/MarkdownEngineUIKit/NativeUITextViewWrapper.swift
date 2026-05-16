@@ -257,6 +257,27 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyLinkRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView,
+                          let command = MarkdownLinkEditCommand(userInfo: notification.userInfo) else {
+                        return
+                    }
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownFormattingRules.applyLink(
+                            command: command,
+                            text: text,
+                            selectedRange: selection
+                        )
+                    }, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyHeadingRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -1166,7 +1187,42 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }, to: textView)
             }
 
-            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode, codeBlock])
+            let linkState = MarkdownFormattingRules.linkSelectionState(
+                text: formatting.text,
+                selectedRange: formatting.selection
+            )
+            let link = UIAction(
+                title: "Link",
+                image: UIImage(systemName: "link"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: linkState.isLink ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyLink(
+                        command: MarkdownLinkEditCommand(url: "https://"),
+                        text: text,
+                        selectedRange: selection
+                    )
+                }, to: textView)
+            }
+            let removeLink = UIAction(
+                title: "Remove Link",
+                image: UIImage(systemName: "link.badge.minus"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: linkState.isLink ? [] : [.disabled],
+                state: .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyLink(command: .remove, text: text, selectedRange: selection)
+                }, to: textView)
+            }
+
+            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode, codeBlock, link, removeLink])
             let body = UIAction(
                 title: "Body",
                 identifier: UIAction.Identifier("markdown.heading.body"),
@@ -1354,6 +1410,27 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 ]
                 if let language = state.language {
                     userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] = language
+                }
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: userInfo
+                )
+            }
+            if let name = bus.selectionLinkDidChange {
+                let state = MarkdownFormattingRules.linkSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
+                var userInfo: [AnyHashable: Any] = [
+                    MarkdownLinkSelectionState.notificationUserInfoKey: state,
+                    MarkdownLinkSelectionState.isLinkUserInfoKey: state.isLink
+                ]
+                if let url = state.url {
+                    userInfo[MarkdownLinkSelectionState.urlUserInfoKey] = url
+                }
+                if let text = state.text {
+                    userInfo[MarkdownLinkSelectionState.textUserInfoKey] = text
                 }
                 center.post(
                     name: name,

@@ -43,6 +43,7 @@ public struct MarkdownEditorBus: Sendable {
     public var applyItalicRequest: Notification.Name?
     public var applyInlineCodeRequest: Notification.Name?
     public var applyCodeBlockRequest: Notification.Name?
+    public var applyLinkRequest: Notification.Name?
     public var applyHeadingRequest: Notification.Name?
     public var applyListRequest: Notification.Name?
     public var applyTaskCheckboxToggleRequest: Notification.Name?
@@ -51,6 +52,7 @@ public struct MarkdownEditorBus: Sendable {
     public var selectionItalicDidChange: Notification.Name?
     public var selectionInlineCodeDidChange: Notification.Name?
     public var selectionCodeBlockDidChange: Notification.Name?
+    public var selectionLinkDidChange: Notification.Name?
     public var selectionHeadingDidChange: Notification.Name?
     public var selectionListDidChange: Notification.Name?
     public var selectionTaskCheckboxAvailabilityDidChange: Notification.Name?
@@ -63,6 +65,7 @@ public struct MarkdownEditorBus: Sendable {
         applyItalicRequest: Notification.Name? = nil,
         applyInlineCodeRequest: Notification.Name? = nil,
         applyCodeBlockRequest: Notification.Name? = nil,
+        applyLinkRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
@@ -71,6 +74,7 @@ public struct MarkdownEditorBus: Sendable {
         selectionItalicDidChange: Notification.Name? = nil,
         selectionInlineCodeDidChange: Notification.Name? = nil,
         selectionCodeBlockDidChange: Notification.Name? = nil,
+        selectionLinkDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
         selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
@@ -82,6 +86,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyItalicRequest = applyItalicRequest
         self.applyInlineCodeRequest = applyInlineCodeRequest
         self.applyCodeBlockRequest = applyCodeBlockRequest
+        self.applyLinkRequest = applyLinkRequest
         self.applyHeadingRequest = applyHeadingRequest
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
@@ -90,6 +95,7 @@ public struct MarkdownEditorBus: Sendable {
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
         self.selectionCodeBlockDidChange = selectionCodeBlockDidChange
+        self.selectionLinkDidChange = selectionLinkDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange

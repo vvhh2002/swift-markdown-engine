@@ -34,6 +34,12 @@ extension NativeTextViewWrapper.Coordinator {
             let codeBlockItem = NSMenuItem(title: "Code Block", action: #selector(didMarkdownCodeBlock(_:)), keyEquivalent: "")
             codeBlockItem.target = self
             formatSubmenu.addItem(codeBlockItem)
+            let linkItem = NSMenuItem(title: "Link", action: #selector(didMarkdownLink(_:)), keyEquivalent: "")
+            linkItem.target = self
+            formatSubmenu.addItem(linkItem)
+            let removeLinkItem = NSMenuItem(title: "Remove Link", action: #selector(didMarkdownRemoveLink(_:)), keyEquivalent: "")
+            removeLinkItem.target = self
+            formatSubmenu.addItem(removeLinkItem)
             formatItem.submenu = formatSubmenu
             customMenu.insertItem(formatItem, at: fontIndex)
 
@@ -149,6 +155,14 @@ extension NativeTextViewWrapper.Coordinator {
     func codeBlockSelectionState(in nsText: NSString, range: NSRange) -> MarkdownCodeBlockSelectionState {
         let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
         return MarkdownFormattingRules.codeBlockSelectionState(
+            text: source.text,
+            selectedRange: source.selection
+        )
+    }
+
+    func linkSelectionState(in nsText: NSString, range: NSRange) -> MarkdownLinkSelectionState {
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.linkSelectionState(
             text: source.text,
             selectedRange: source.selection
         )
@@ -321,6 +335,27 @@ extension NativeTextViewWrapper.Coordinator {
         applyCodeBlock(command: MarkdownCodeBlockEditCommand(), actionName: "Toggle Code Block")
     }
 
+    func applyLink(command: MarkdownLinkEditCommand, actionName: String) {
+        guard let tv = textView else { return }
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownFormattingRules.applyLink(command: command, text: text, selectedRange: selection)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
+            return
+        }
+
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else { return }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
+    }
+
+    @objc func didMarkdownLink(_ sender: Any?) {
+        applyLink(command: MarkdownLinkEditCommand(url: "https://"), actionName: "Apply Link")
+    }
+
+    @objc func didMarkdownRemoveLink(_ sender: Any?) {
+        applyLink(command: .remove, actionName: "Remove Link")
+    }
+
     @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
         applyTableEdit(.insertRowAbove, actionName: "Insert Table Row")
     }
@@ -464,6 +499,11 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         case #selector(didMarkdownCodeBlock(_:)):
             menuItem.state = codeBlockSelectionState(in: nsText, range: range).isCodeBlock ? .on : .off
             return true
+        case #selector(didMarkdownLink(_:)):
+            menuItem.state = linkSelectionState(in: nsText, range: range).isLink ? .on : .off
+            return true
+        case #selector(didMarkdownRemoveLink(_:)):
+            return linkSelectionState(in: nsText, range: range).isLink
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)
         case #selector(didMarkdownBody(_:)):

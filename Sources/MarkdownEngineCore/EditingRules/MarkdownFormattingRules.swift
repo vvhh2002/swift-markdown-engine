@@ -137,6 +137,78 @@ public struct MarkdownCodeBlockSelectionState: Sendable, Equatable {
     public static let none = MarkdownCodeBlockSelectionState(isCodeBlock: false)
 }
 
+public struct MarkdownLinkEditCommand: Sendable, Equatable, Hashable {
+    public static let notificationUserInfoKey = "link"
+    public static let urlUserInfoKey = "url"
+    public static let removeRawValue = "remove"
+
+    public let url: String?
+    public let removesLink: Bool
+
+    public init(url: String, removesLink: Bool = false) {
+        self.url = Self.normalizedURL(url)
+        self.removesLink = removesLink
+    }
+
+    private init(url: String?, removesLink: Bool) {
+        self.url = url.flatMap(Self.normalizedURL)
+        self.removesLink = removesLink
+    }
+
+    public static let remove = MarkdownLinkEditCommand(url: nil, removesLink: true)
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownLinkEditCommand {
+            self = command
+            return
+        }
+        guard let rawValue = value as? String else { return nil }
+        if rawValue.lowercased() == Self.removeRawValue {
+            self = .remove
+            return
+        }
+        guard let url = Self.normalizedURL(rawValue) else { return nil }
+        self.init(url: url)
+    }
+
+    public init?(userInfo: [AnyHashable: Any]?) {
+        if let value = userInfo?[Self.notificationUserInfoKey],
+           let command = MarkdownLinkEditCommand(userInfoValue: value) {
+            self = command
+            return
+        }
+        guard let url = userInfo?[Self.urlUserInfoKey] as? String,
+              let normalizedURL = Self.normalizedURL(url) else {
+            return nil
+        }
+        self.init(url: normalizedURL)
+    }
+
+    private static func normalizedURL(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+public struct MarkdownLinkSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "linkSelectionState"
+    public static let isLinkUserInfoKey = "isLink"
+    public static let urlUserInfoKey = "linkURL"
+    public static let textUserInfoKey = "linkText"
+
+    public let isLink: Bool
+    public let url: String?
+    public let text: String?
+
+    public init(isLink: Bool, url: String? = nil, text: String? = nil) {
+        self.isLink = isLink
+        self.url = isLink ? url : nil
+        self.text = isLink ? text : nil
+    }
+
+    public static let none = MarkdownLinkSelectionState(isLink: false)
+}
+
 public enum MarkdownListSelectionKind: String, Sendable, Equatable {
     case unordered
     case ordered
@@ -291,6 +363,72 @@ public enum MarkdownFormattingRules {
         )
     }
 
+    public static func applyLink(
+        command: MarkdownLinkEditCommand,
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.link]) {
+            let content = nsText.substring(with: token.contentRange)
+            if command.removesLink {
+                return MarkdownTextEdit(
+                    range: token.range,
+                    replacement: content,
+                    selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+                )
+            }
+            guard let url = command.url else { return nil }
+            let replacement = "[\(content)](\(url))"
+            return MarkdownTextEdit(
+                range: token.range,
+                replacement: replacement,
+                selectedRange: NSRange(location: token.range.location + 1, length: (content as NSString).length)
+            )
+        }
+
+        guard !command.removesLink,
+              let url = command.url else {
+            return nil
+        }
+        if selectedRange.length > 0,
+           nsText.substring(with: selectedRange).rangeOfCharacter(from: .newlines) != nil {
+            return nil
+        }
+
+        if selectedRange.length == 0 {
+            let replacement = "[\(url)](\(url))"
+            return MarkdownTextEdit(
+                range: selectedRange,
+                replacement: replacement,
+                selectedRange: NSRange(location: selectedRange.location + 1, length: (url as NSString).length)
+            )
+        }
+
+        let original = nsText.substring(with: selectedRange) as NSString
+        let leadingWhitespaceLength = leadingWhitespaceLength(in: original)
+        let trailingWhitespaceLength = trailingWhitespaceLength(in: original, after: leadingWhitespaceLength)
+        let coreLength = max(0, original.length - leadingWhitespaceLength - trailingWhitespaceLength)
+        guard coreLength > 0 else { return nil }
+
+        let leading = original.substring(with: NSRange(location: 0, length: leadingWhitespaceLength))
+        let core = original.substring(with: NSRange(location: leadingWhitespaceLength, length: coreLength))
+        let trailing = original.substring(
+            with: NSRange(location: leadingWhitespaceLength + coreLength, length: trailingWhitespaceLength)
+        )
+        let replacement = leading + "[\(core)](\(url))" + trailing
+        return MarkdownTextEdit(
+            range: selectedRange,
+            replacement: replacement,
+            selectedRange: NSRange(location: selectedRange.location + leadingWhitespaceLength + 1, length: coreLength)
+        )
+    }
+
     public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         applyHeading(command: .heading(level), text: text, selectedRange: selectedRange)
     }
@@ -406,6 +544,26 @@ public enum MarkdownFormattingRules {
         return MarkdownCodeBlockSelectionState(
             isCodeBlock: true,
             language: MarkdownTokenizer.extractLanguage(from: token, in: text)
+        )
+    }
+
+    public static func isSelectionLink(text: String, selectedRange: NSRange) -> Bool {
+        linkSelectionState(text: text, selectedRange: selectedRange).isLink
+    }
+
+    public static func linkSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownLinkSelectionState {
+        let nsText = text as NSString
+        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.link]),
+              let url = linkDestination(from: token, in: nsText) else {
+            return .none
+        }
+        return MarkdownLinkSelectionState(
+            isLink: true,
+            url: url,
+            text: nsText.substring(with: token.contentRange)
         )
     }
 
@@ -554,6 +712,25 @@ public enum MarkdownFormattingRules {
                 && selectedRange.location >= token.range.location
                 && selectedRange.location + selectedRange.length <= token.range.location + token.range.length
         }
+    }
+
+    private static func linkDestination(from token: MarkdownToken, in text: NSString) -> String? {
+        guard token.kind == .link,
+              token.markerRanges.count >= 4 else {
+            return nil
+        }
+        let openParen = token.markerRanges[2]
+        let closeParen = token.markerRanges[3]
+        let urlRange = NSRange(
+            location: openParen.location + openParen.length,
+            length: closeParen.location - (openParen.location + openParen.length)
+        )
+        guard urlRange.location >= 0,
+              urlRange.length >= 0,
+              NSMaxRange(urlRange) <= text.length else {
+            return nil
+        }
+        return text.substring(with: urlRange)
     }
 
     private static func leadingWhitespaceLength(in text: NSString) -> Int {

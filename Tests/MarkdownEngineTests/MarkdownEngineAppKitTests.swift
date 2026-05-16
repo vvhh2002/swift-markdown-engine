@@ -89,6 +89,8 @@ struct MarkdownEngineAppKitTests {
 
         #expect(formatActions.contains("Inline Code"))
         #expect(formatActions.contains("Code Block"))
+        #expect(formatActions.contains("Link"))
+        #expect(formatActions.contains("Remove Link"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
@@ -282,6 +284,50 @@ struct MarkdownEngineAppKitTests {
 
         #expect(storageText == "```swift\nlet value = 1\n```")
         #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+    }
+
+    @MainActor
+    @Test func appKitLinkNotificationAppliesCommandInWysiwyg() throws {
+        var storageText = "OpenAI"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "OpenAI"))
+        coordinator.textView = textView
+
+        coordinator.handleLinkNotification(Notification(
+            name: Notification.Name("link.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownLinkEditCommand.urlUserInfoKey: "https://openai.com"
+            ]
+        ))
+
+        #expect(storageText == "[OpenAI](https://openai.com)")
+        #expect(textView.string == "OpenAI")
+
+        coordinator.handleLinkNotification(Notification(
+            name: Notification.Name("link.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownLinkEditCommand.notificationUserInfoKey: MarkdownLinkEditCommand.removeRawValue
+            ]
+        ))
+
+        #expect(storageText == "OpenAI")
+        #expect(textView.string == "OpenAI")
     }
 
     @MainActor
@@ -571,6 +617,53 @@ struct MarkdownEngineAppKitTests {
         #expect(codeBlockState == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "swift"))
         #expect(userInfo[MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey] as? Bool == true)
         #expect(userInfo[MarkdownCodeBlockSelectionState.languageUserInfoKey] as? String == "swift")
+    }
+
+    @MainActor
+    @Test func appKitSelectionPostsLinkStateInWysiwyg() throws {
+        let stateName = Notification.Name("link.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "[OpenAI](https://openai.com)"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionLinkDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "OpenAI"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let linkState = try #require(
+            userInfo[MarkdownLinkSelectionState.notificationUserInfoKey] as? MarkdownLinkSelectionState
+        )
+        #expect(linkState == MarkdownLinkSelectionState(isLink: true, url: "https://openai.com", text: "OpenAI"))
+        #expect(userInfo[MarkdownLinkSelectionState.isLinkUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownLinkSelectionState.urlUserInfoKey] as? String == "https://openai.com")
+        #expect(userInfo[MarkdownLinkSelectionState.textUserInfoKey] as? String == "OpenAI")
     }
 
     @MainActor
