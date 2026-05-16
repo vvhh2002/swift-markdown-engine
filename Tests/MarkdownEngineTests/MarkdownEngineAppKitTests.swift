@@ -106,22 +106,48 @@ struct MarkdownEngineAppKitTests {
         #expect(paragraph.headIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 3)
     }
 
+    @Test func appKitStyleApplierCompensatesWYSIWYGListIndentWhitespace() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: 16),
+                    styles: [.paragraph(.list(indentLevel: 2, checked: nil))]
+                )
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: configuration
+        )
+        let paragraph = try #require(attrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let visibleIndentWidth = ("    " as NSString).size(withAttributes: [.font: baseFont]).width
+        let expected = configuration.lists.indentPerLevel * 2 - visibleIndentWidth
+
+        #expect(abs(paragraph.firstLineHeadIndent - expected) < 0.5)
+        #expect(paragraph.headIndent == configuration.lists.indentPerLevel * 3)
+    }
+
     @Test func appKitListParagraphAttributesRecognizeWYSIWYGNestedMarkers() throws {
         let text = """
         • Parent
           ◦ Child
             ▪ Grandchild
         """
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
         let nsText = text as NSString
         let attrs = MarkdownLists.paragraphAttributes(
             for: text,
-            baseFont: NSFont.systemFont(ofSize: 14),
+            baseFont: baseFont,
             nsText: nsText,
             fullRange: NSRange(location: 0, length: nsText.length),
             listsEnabled: true,
             defaultLineHeight: 18,
             defaultParagraphSpacing: 2,
-            configuration: .default
+            configuration: configuration
         )
 
         #expect(attrs.count == 3)
@@ -129,9 +155,11 @@ struct MarkdownEngineAppKitTests {
         let grandchildRange = nsText.range(of: "    ▪ Grandchild")
         let childParagraph = try #require(attrs.first { $0.range == childRange }?.attributes[.paragraphStyle] as? NSParagraphStyle)
         let grandchildParagraph = try #require(attrs.first { $0.range == grandchildRange }?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let childVisibleIndentWidth = ("  " as NSString).size(withAttributes: [.font: baseFont]).width
+        let grandchildVisibleIndentWidth = ("    " as NSString).size(withAttributes: [.font: baseFont]).width
 
-        #expect(childParagraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel)
-        #expect(grandchildParagraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 2)
+        #expect(abs(childParagraph.firstLineHeadIndent - (configuration.lists.indentPerLevel - childVisibleIndentWidth)) < 0.5)
+        #expect(abs(grandchildParagraph.firstLineHeadIndent - (configuration.lists.indentPerLevel * 2 - grandchildVisibleIndentWidth)) < 0.5)
         #expect(grandchildParagraph.headIndent > childParagraph.headIndent)
     }
 

@@ -360,12 +360,22 @@ public enum MarkdownStyleApplierUIKit {
             style.minimumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
             style.maximumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
-            style.firstLineHeadIndent = CGFloat(indentLevel) * configuration.core.lists.indentPerLevel
+            let targetFirstLineIndent = CGFloat(indentLevel) * configuration.core.lists.indentPerLevel
+            let visibleWYSIWYGIndentWidth = configuration.core.editingMode == .wysiwyg
+                ? listLeadingWhitespaceWidth(indentLevel: indentLevel, baseFont: baseFont)
+                : 0
+            style.firstLineHeadIndent = max(0, targetFirstLineIndent - visibleWYSIWYGIndentWidth)
             style.headIndent = CGFloat(indentLevel + 1) * configuration.core.lists.indentPerLevel
             style.defaultTabInterval = configuration.core.lists.indentPerLevel
         }
 
         return style
+    }
+
+    private static func listLeadingWhitespaceWidth(indentLevel: Int, baseFont: UIFont) -> CGFloat {
+        guard indentLevel > 0 else { return 0 }
+        let visibleIndent = String(repeating: "  ", count: indentLevel) as NSString
+        return visibleIndent.size(withAttributes: [.font: baseFont]).width
     }
 
     private static func horizontalRuleParagraphStyle(

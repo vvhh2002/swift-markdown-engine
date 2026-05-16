@@ -69,6 +69,25 @@ struct MarkdownEngineUIKitTests {
         #expect(paragraph.headIndent == MarkdownCoreConfiguration.default.lists.indentPerLevel * 3)
     }
 
+    @Test func uiKitStyleApplierCompensatesWYSIWYGListIndentWhitespace() throws {
+        let baseFont = UIFont.systemFont(ofSize: 16)
+        let configuration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg)
+        )
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.list(indentLevel: 2, checked: nil))],
+            baseFont: baseFont,
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: configuration
+        )
+        let paragraph = try #require(attrs[.paragraphStyle] as? NSParagraphStyle)
+        let visibleIndentWidth = ("    " as NSString).size(withAttributes: [.font: baseFont]).width
+        let expected = configuration.core.lists.indentPerLevel * 2 - visibleIndentWidth
+
+        #expect(abs(paragraph.firstLineHeadIndent - expected) < 0.5)
+        #expect(paragraph.headIndent == configuration.core.lists.indentPerLevel * 3)
+    }
+
     @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {
         let tokenKind = UIKitHighlighterSwiftBridge.tokenKind(for: .systemRed)
         let attrs = MarkdownStyleApplierUIKit.attributes(

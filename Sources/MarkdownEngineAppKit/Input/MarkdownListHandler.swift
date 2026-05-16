@@ -72,7 +72,11 @@ struct MarkdownLists {
                 let markerRange = match.range(at: 2)
                 let ws = nsText.substring(with: wsRange)
                 let indentLevel = MarkdownLists.indentLevel(from: ws)
-                let firstLineIndent = CGFloat(indentLevel) * indentPerLevel
+                let targetFirstLineIndent = CGFloat(indentLevel) * indentPerLevel
+                let visibleWYSIWYGIndentWidth = configuration.editingMode == .wysiwyg
+                    ? (ws as NSString).size(withAttributes: [.font: baseFont]).width
+                    : 0
+                let firstLineIndent = max(0, targetFirstLineIndent - visibleWYSIWYGIndentWidth)
 
                 let markerString = nsText.substring(with: markerRange) as NSString
                 let markerWidth = markerString.size(withAttributes: [.font: baseFont]).width
@@ -87,7 +91,7 @@ struct MarkdownLists {
                 ps.firstLineHeadIndent = firstLineIndent
                 ps.headIndent = max(
                     CGFloat(indentLevel + 1) * indentPerLevel,
-                    firstLineIndent + markerWidth + spaceWidth + extraSpacing
+                    targetFirstLineIndent + markerWidth + spaceWidth + extraSpacing
                 )
 
                 attributesList.append((match.range(at: 0), [.paragraphStyle: ps]))
