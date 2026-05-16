@@ -107,12 +107,13 @@ public final class NativeUITextView: UITextView {
 
     public func restyleMarkdown(
         activeTokenIndices: Set<Int> = [],
-        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil }
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
+        displayState: MarkdownDisplayState? = nil
     ) {
         isRestylingMarkdown = true
         defer { isRestylingMarkdown = false }
 
-        let text = self.text ?? ""
+        let text = displayState?.display ?? self.text ?? ""
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let codeFontSize = round(baseMarkdownFont.pointSize * markdownConfiguration.core.codeBlock.fontSizeScale)
@@ -128,16 +129,30 @@ public final class NativeUITextView: UITextView {
             .paragraphStyle: baseParagraph
         ])
 
-        let tokens = MarkdownTokenizer.parseTokens(in: text)
-        let plans = MarkdownStylePlanner.makePlan(
-            text: text,
-            activeTokenIndices: activeTokenIndices,
-            tokens: tokens,
-            configuration: markdownConfiguration.core,
-            wikiLinkResolver: markdownConfiguration.services.wikiLinks,
-            wikiLinkIDProvider: wikiLinkIDProvider,
-            syntaxHighlighter: markdownConfiguration.services.syntaxHighlighter
-        )
+        let sourceText = displayState?.storage ?? text
+        let tokens = MarkdownTokenizer.parseTokens(in: sourceText)
+        let plans: [StyledRangePlan]
+        if let displayState, displayState.mode == .wysiwyg {
+            plans = MarkdownStylePlanner.makePlan(
+                displayState: displayState,
+                activeTokenIndices: activeTokenIndices,
+                tokens: tokens,
+                configuration: markdownConfiguration.core,
+                wikiLinkResolver: markdownConfiguration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider,
+                syntaxHighlighter: markdownConfiguration.services.syntaxHighlighter
+            )
+        } else {
+            plans = MarkdownStylePlanner.makePlan(
+                text: text,
+                activeTokenIndices: activeTokenIndices,
+                tokens: tokens,
+                configuration: markdownConfiguration.core,
+                wikiLinkResolver: markdownConfiguration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider,
+                syntaxHighlighter: markdownConfiguration.services.syntaxHighlighter
+            )
+        }
         MarkdownStyleApplierUIKit.apply(
             plans: plans,
             to: attributed,

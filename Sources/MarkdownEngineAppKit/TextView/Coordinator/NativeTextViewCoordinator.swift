@@ -57,6 +57,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var lastAppliedInlineReplacementID: UUID?
     var activeTokenIndices: Set<Int> = []
     var previousActiveTokenIndices: Set<Int> = []
+    var displayState: MarkdownDisplayState?
     var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
     var previousBacktickCount: Int = 0
 
@@ -233,4 +234,3 @@ extension NSTextView {
         return boundingRect
     }
 }
-

@@ -54,12 +54,12 @@ extension NativeTextViewCoordinator {
         wtUndoneDuringSession = false
         wtPostUndoSnapshot = nil
 
-        let storageState = WikiLinkService.makeStorageState(
-            from: sourceText,
-            existingMetadata: wikiLinkMetadata,
+        let storageState = makeStorageState(
+            fromDisplayText: sourceText,
             textStorage: textView.textStorage
         )
-        wikiLinkMetadata = storageState.metadata
+        displayState = storageState
+        wikiLinkMetadata = storageState.wikiLinkMetadata
         let storage = storageState.storage
 
         // Binding is already equal to `storage` after undo so SwiftUI won't re-render — rebuild the textView directly.

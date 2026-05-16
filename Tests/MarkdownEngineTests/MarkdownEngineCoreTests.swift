@@ -114,6 +114,25 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func wysiwygStorageStateMapsTaskCheckboxGlyphTogglesBackToMarkdownMarkers() {
+        let initial = MarkdownDisplayService.makeDisplayState(
+            from: "- [ ] todo",
+            mode: .wysiwyg
+        )
+        let editedDisplay = initial.display.replacingOccurrences(
+            of: MarkdownDisplayService.uncheckedTaskCharacter,
+            with: MarkdownDisplayService.checkedTaskCharacter
+        )
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: editedDisplay,
+            previousState: initial
+        )
+
+        #expect(edited.storage == "- [x] todo")
+        #expect(edited.display == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
+    }
+
     @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "# Title\n\n**bold** and [site](https://example.com)",
@@ -137,6 +156,25 @@ struct MarkdownEngineCoreTests {
                     }
                     return false
                 }
+        })
+    }
+
+    @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "[[Node|node-id]]",
+            mode: .wysiwyg
+        )
+
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            wikiLinkIDProvider: { range in
+                range == NSRange(location: 0, length: 4) ? "node-id" : nil
+            }
+        )
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 4)
+                && $0.styles.contains(.wikiLink(id: "node-id", exists: false, active: false))
         })
     }
 

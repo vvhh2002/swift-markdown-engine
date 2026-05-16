@@ -86,11 +86,13 @@ enum MarkdownStyler {
         wikiLinkIDProvider: (NSRange) -> String? = { _ in nil },
         precomputedTokens: [MarkdownToken]? = nil,
         scopedRanges: [NSRange]? = nil,
+        displayState: MarkdownDisplayState? = nil,
         configuration: MarkdownEditorConfiguration = .default
     ) -> [StyledRange] {
-        let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: text)
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
+        let sourceText = displayState?.storage ?? text
+        let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
         let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         let baseDefaultLineHeight = ceil(
@@ -147,15 +149,31 @@ enum MarkdownStyler {
         )
 
         var result: [StyledRange] = []
-        let semanticPlan = MarkdownStylePlanner.makePlan(
-            text: text,
-            activeTokenIndices: activeTokenIndices,
-            tokens: tokens,
-            scopedRanges: scopedRanges,
-            configuration: configuration.coreConfiguration,
-            wikiLinkResolver: configuration.services.wikiLinks,
-            wikiLinkIDProvider: wikiLinkIDProvider
-        )
+        let semanticPlan: [StyledRangePlan]
+        if let displayState, displayState.mode == .wysiwyg {
+            let storageScopedRanges = scopedRanges?.map {
+                displayState.storageRange(forDisplayRange: $0)
+            }
+            semanticPlan = MarkdownStylePlanner.makePlan(
+                displayState: displayState,
+                activeTokenIndices: activeTokenIndices,
+                tokens: tokens,
+                scopedRanges: storageScopedRanges,
+                configuration: configuration.coreConfiguration,
+                wikiLinkResolver: configuration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider
+            )
+        } else {
+            semanticPlan = MarkdownStylePlanner.makePlan(
+                text: text,
+                activeTokenIndices: activeTokenIndices,
+                tokens: tokens,
+                scopedRanges: scopedRanges,
+                configuration: configuration.coreConfiguration,
+                wikiLinkResolver: configuration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider
+            )
+        }
         result += MarkdownStyleApplierAppKit.attributes(
             for: semanticPlan,
             baseFont: baseFont,
@@ -176,6 +194,9 @@ enum MarkdownStyler {
             defaultParagraphSpacing: baseParagraphSpacing,
             configuration: configuration
         )
+        if displayState?.mode == .wysiwyg {
+            return result
+        }
         result += styleHeadings(ctx)
         result += styleEmphasis(ctx)
         result += styleAutoLinks(ctx)

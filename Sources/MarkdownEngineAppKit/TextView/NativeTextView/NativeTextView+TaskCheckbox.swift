@@ -36,9 +36,16 @@ extension NativeTextView {
 
         let nsText = storage.string as NSString
         let checkboxText = nsText.substring(with: effectiveRange)
-        guard checkboxText.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil else { return nil }
+        let usesDisplayGlyph = checkboxText == MarkdownDisplayService.checkedTaskCharacter
+            || checkboxText == MarkdownDisplayService.uncheckedTaskCharacter
+        guard usesDisplayGlyph
+            || checkboxText.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil else {
+            return nil
+        }
 
-        let replacement = isChecked ? "[ ]" : "[x]"
+        let replacement = usesDisplayGlyph
+            ? (isChecked ? MarkdownDisplayService.uncheckedTaskCharacter : MarkdownDisplayService.checkedTaskCharacter)
+            : (isChecked ? "[ ]" : "[x]")
         if shouldChangeText(in: effectiveRange, replacementString: replacement) {
             storage.replaceCharacters(in: effectiveRange, with: replacement)
             storage.addAttribute(.taskCheckbox, value: !isChecked, range: effectiveRange)

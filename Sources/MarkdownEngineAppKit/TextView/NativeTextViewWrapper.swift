@@ -143,7 +143,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.isRichText = true
-        let initialState = WikiLinkService.makeDisplayState(from: text)
+        let initialState = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: configuration.editingMode
+        )
         textView.string = initialState.display
         textView.delegate = context.coordinator
         textView.isVerticallyResizable = true
@@ -180,7 +183,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         scrollView.reflectScrolledClipView(scrollView.contentView)
 
         context.coordinator.textView = textView
-        context.coordinator.wikiLinkMetadata = initialState.metadata
+        context.coordinator.displayState = initialState
+        context.coordinator.wikiLinkMetadata = initialState.wikiLinkMetadata
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
@@ -264,6 +268,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.configuration.services = configuration.services
             (nsView.documentView as? NativeTextView)?.configuration.services = configuration.services
         }
+        let editingModeChanged = context.coordinator.configuration.editingMode != configuration.editingMode
+        context.coordinator.configuration = configuration
+        (nsView.documentView as? NativeTextView)?.configuration = configuration
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.insertionPointColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
@@ -282,10 +289,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         if context.coordinator.didInitialFormatting
             && context.coordinator.lastSyncedText == text
-            && !fontChanged {
+            && !fontChanged
+            && !editingModeChanged {
             return
         }
-        if fontChanged {
+        if fontChanged || editingModeChanged {
             context.coordinator.didInitialFormatting = false
         }
         if isNodeSwitch {

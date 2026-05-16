@@ -135,7 +135,13 @@ public enum MarkdownStylePlanner {
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
-            wikiLinkIDProvider: wikiLinkIDProvider,
+            wikiLinkIDProvider: { sourceRange in
+                if let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: sourceRange),
+                   let id = wikiLinkIDProvider(displayRange) {
+                    return id
+                }
+                return wikiLinkIDProvider(sourceRange)
+            },
             syntaxHighlighter: syntaxHighlighter
         )
 

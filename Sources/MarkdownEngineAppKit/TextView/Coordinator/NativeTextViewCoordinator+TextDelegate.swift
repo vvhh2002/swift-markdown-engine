@@ -60,22 +60,39 @@ extension NativeTextViewCoordinator {
         let safeSelRange = NSRange(location: safeLocation, length: 0)
         previousCaretLocation = safeSelRange.location
         if !wtActive {
-            let storageState = WikiLinkService.makeStorageState(
-                from: tv.string,
-                existingMetadata: self.wikiLinkMetadata,
+            let storageState = makeStorageState(
+                fromDisplayText: tv.string,
                 textStorage: tv.textStorage
             )
-            self.wikiLinkMetadata = storageState.metadata
+            self.displayState = storageState
+            self.wikiLinkMetadata = storageState.wikiLinkMetadata
             if storageState.storage != self.lastSyncedText {
                 DispatchQueue.main.async {
                     self.lastSyncedText = storageState.storage
                     self.text = storageState.storage
                 }
             }
+            if configuration.editingMode == .wysiwyg,
+               tv.string != storageState.display {
+                let selection = tv.selectedRange()
+                let displayLength = (storageState.display as NSString).length
+                isProgrammaticEdit = true
+                tv.string = storageState.display
+                tv.setSelectedRange(NSRange(
+                    location: min(selection.location, displayLength),
+                    length: 0
+                ))
+                isProgrammaticEdit = false
+            }
         }
 
         let fullText = tv.string as NSString
-        let paragraphRange = fullText.paragraphRange(for: safeSelRange)
+        let currentSelectionRange = NSRange(
+            location: min(tv.selectedRange().location, fullText.length),
+            length: 0
+        )
+        previousCaretLocation = currentSelectionRange.location
+        let paragraphRange = fullText.paragraphRange(for: currentSelectionRange)
         let documentLength = fullText.length
         let nextLocation = min(documentLength, NSMaxRange(paragraphRange))
         let previousParagraph = paragraphRange.location > 0
@@ -84,7 +101,7 @@ extension NativeTextViewCoordinator {
         let nextParagraph = nextLocation < documentLength
             ? fullText.paragraphRange(for: NSRange(location: nextLocation, length: 0))
             : NSRange(location: NSNotFound, length: 0)
-        let editedRange = pendingEditedRange ?? tv.textStorage?.editedRange ?? safeSelRange
+        let editedRange = pendingEditedRange ?? tv.textStorage?.editedRange ?? currentSelectionRange
         pendingEditedRange = nil
         let wtEditedFallback: NSRange? = {
             guard wtActive, let sel = wtInitialSelectionRange else { return nil }
@@ -95,7 +112,7 @@ extension NativeTextViewCoordinator {
         }()
         let safeEditedRange: NSRange = {
             if let wtRange = wtEditedFallback { return wtRange }
-            return editedRange.location == NSNotFound ? safeSelRange : editedRange
+            return editedRange.location == NSNotFound ? currentSelectionRange : editedRange
         }()
         let editedParagraphs = paragraphRanges(in: fullText, intersecting: safeEditedRange)
         let paragraphCandidates: [NSRange] = [
@@ -104,11 +121,14 @@ extension NativeTextViewCoordinator {
             nextParagraph
         ] + editedParagraphs
 
-        let backtickCount = tv.string.components(separatedBy: "```").count - 1
+        let sourceText = styleSourceText(for: tv.string)
+        let sourceNSString = sourceText as NSString
+        let sourceSelectionRange = storageSelectionRange(forDisplaySelection: currentSelectionRange)
+        let backtickCount = sourceText.components(separatedBy: "```").count - 1
         let codeBlockStructureChanged = backtickCount != previousBacktickCount
         previousBacktickCount = backtickCount
 
-        let parsed = parsedDocument(for: tv.string)
+        let parsed = parsedDocument(for: sourceText)
         let tokens = parsed.tokens
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
@@ -117,14 +137,18 @@ extension NativeTextViewCoordinator {
         pendingPreEditActiveTokenIndices = nil
 
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
-            selectionRange: safeSelRange,
+            selectionRange: sourceSelectionRange,
             tokens: tokens,
-            in: fullText
+            in: sourceNSString
         )
-        filterImageEmbedActiveTokens(parsed: parsed, text: fullText, selectionLocation: safeSelRange.location)
+        if configuration.editingMode == .wysiwyg {
+            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+        } else {
+            filterImageEmbedActiveTokens(parsed: parsed, text: fullText, selectionLocation: currentSelectionRange.location)
+        }
         updateAutocorrectSettings(
             tv,
-            caretLocation: safeSelRange.location,
+            caretLocation: sourceSelectionRange.location,
             codeTokens: codeTokens,
             latexTokens: latexTokens,
             allTokens: tokens
@@ -135,14 +159,23 @@ extension NativeTextViewCoordinator {
             effectiveParagraphCandidates = [NSRange(location: 0, length: fullText.length)]
         }
         // Always restyle paragraphs containing latex/imageEmbed tokens to avoid stale raw text.
-        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).map { fullText.paragraphRange(for: $0.range) }
+        let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
+        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).compactMap {
+            activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
+                .map { fullText.paragraphRange(for: $0) }
+                ?? (configuration.editingMode == .wysiwyg ? nil : fullText.paragraphRange(for: $0.range))
+        }
         effectiveParagraphCandidates.append(contentsOf: latexParagraphs)
-        effectiveParagraphCandidates.append(contentsOf: tokenRestyleParagraphs(
-            in: fullText,
-            tokens: tokens,
-            currentActiveTokenIndices: activeTokenIndices,
-            previousActiveTokenIndices: preEditActiveTokenIndices
-        ))
+        if configuration.editingMode == .wysiwyg {
+            effectiveParagraphCandidates.append(NSRange(location: 0, length: fullText.length))
+        } else {
+            effectiveParagraphCandidates.append(contentsOf: tokenRestyleParagraphs(
+                in: fullText,
+                tokens: tokens,
+                currentActiveTokenIndices: activeTokenIndices,
+                previousActiveTokenIndices: preEditActiveTokenIndices
+            ))
+        }
 
         restyleTextView(tv, paragraphCandidates: effectiveParagraphCandidates, tokens: tokens)
         updateCodeBlockSelection(textView: tv, tokens: tokens)
@@ -173,9 +206,11 @@ extension NativeTextViewCoordinator {
             return
         }
         updateSelectionStates(tv)
-        let selLoc = selRange.location
 
-        let parsed = parsedDocument(for: tv.string)
+        let sourceText = styleSourceText(for: tv.string)
+        let sourceNSString = sourceText as NSString
+        let sourceSelectionRange = storageSelectionRange(forDisplaySelection: selRange)
+        let parsed = parsedDocument(for: sourceText)
         let tokens = parsed.tokens
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
@@ -183,11 +218,19 @@ extension NativeTextViewCoordinator {
         let nsText = tv.string as NSString
 
         let prevActive = activeTokenIndices
-        activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(selectionRange: selRange, tokens: tokens, in: nsText)
-        filterImageEmbedActiveTokens(parsed: parsed, text: nsText, selectionLocation: selRange.location)
+        activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceSelectionRange,
+            tokens: tokens,
+            in: sourceNSString
+        )
+        if configuration.editingMode == .wysiwyg {
+            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+        } else {
+            filterImageEmbedActiveTokens(parsed: parsed, text: nsText, selectionLocation: selRange.location)
+        }
         updateAutocorrectSettings(
             tv,
-            caretLocation: selLoc,
+            caretLocation: sourceSelectionRange.location,
             codeTokens: codeTokens,
             latexTokens: latexTokens,
             allTokens: tokens
@@ -205,14 +248,23 @@ extension NativeTextViewCoordinator {
             paragraphCandidates.append(prevPara)
         }
         // Also restyle paragraphs containing latex/imageEmbed tokens to refresh rendering.
-        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).map { nsText.paragraphRange(for: $0.range) }
+        let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
+        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).compactMap {
+            activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
+                .map { nsText.paragraphRange(for: $0) }
+                ?? (configuration.editingMode == .wysiwyg ? nil : nsText.paragraphRange(for: $0.range))
+        }
         paragraphCandidates.append(contentsOf: latexParagraphs)
-        paragraphCandidates.append(contentsOf: tokenRestyleParagraphs(
-            in: nsText,
-            tokens: tokens,
-            currentActiveTokenIndices: activeTokenIndices,
-            previousActiveTokenIndices: previousActiveTokenIndices
-        ))
+        if configuration.editingMode == .wysiwyg {
+            paragraphCandidates.append(NSRange(location: 0, length: nsText.length))
+        } else {
+            paragraphCandidates.append(contentsOf: tokenRestyleParagraphs(
+                in: nsText,
+                tokens: tokens,
+                currentActiveTokenIndices: activeTokenIndices,
+                previousActiveTokenIndices: previousActiveTokenIndices
+            ))
+        }
 
         let shouldSkipSelectionRestyle = pendingEditedRange != nil
         let tokensChanged = activeTokenIndices != prevActive
@@ -220,6 +272,20 @@ extension NativeTextViewCoordinator {
             // textDidChange performs the pending restyle for this edit cycle.
         } else if tokensChanged {
             restyleTextView(tv, paragraphCandidates: paragraphCandidates, tokens: tokens)
+        }
+
+        if configuration.editingMode == .wysiwyg {
+            DispatchQueue.main.async {
+                self.isWikiLinkActive = false
+                self.isImageEmbedActive = false
+                self.onInlineSelectionChange?(nil)
+            }
+            self.previousActiveTokenIndices = self.activeTokenIndices
+            self.previousCaretLocation = caretLoc
+            if !shouldSkipSelectionRestyle {
+                updateCodeBlockSelection(textView: tv, tokens: tokens)
+            }
+            return
         }
 
         // Auto-select content when clicking (mouse) into a rendered (previously inactive) latex or image embed
@@ -320,12 +386,20 @@ extension NativeTextViewCoordinator {
             pendingPreEditActiveTokenIndices = nil
             return true
         }
-        let parsed = parsedDocument(for: textView.string)
+        let sourceText = styleSourceText(for: textView.string)
+        let parsed = parsedDocument(for: sourceText)
         pendingPreEditActiveTokenIndices = MarkdownDetection.computeActiveTokenIndices(
-            selectionRange: textView.selectedRange(),
+            selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
             tokens: parsed.tokens,
-            in: textView.string as NSString
+            in: sourceText as NSString
         )
+        if configuration.editingMode == .wysiwyg {
+            return MarkdownInputHandler.handleListInsertion(
+                textView: textView,
+                affectedCharRange: affectedCharRange,
+                replacementString: replacementString
+            )
+        }
 
         // Block LaTeX auto-wrap: insert newlines to keep $$ on its own line
         if MarkdownInputHandler.handleBlockLatexAutoWrap(

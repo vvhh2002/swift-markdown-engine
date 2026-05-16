@@ -212,11 +212,39 @@ public enum MarkdownDisplayService {
 
         let displayEditRange = NSRange(location: prefix, length: oldLength - prefix - suffix)
         let replacementRange = NSRange(location: prefix, length: newLength - prefix - suffix)
-        let replacement = newDisplay.substring(with: replacementRange)
+        let displayReplacement = newDisplay.substring(with: replacementRange)
+        let replacement = storageReplacement(
+            forDisplayReplacement: displayReplacement,
+            replacingDisplayRange: displayEditRange,
+            previousState: previousState
+        )
         let storageEditRange = previousState.storageRange(forDisplayRange: displayEditRange)
         let storage = previousState.storage as NSString
         let newStorage = storage.replacingCharacters(in: storageEditRange, with: replacement)
         return makeDisplayState(from: newStorage, mode: previousState.mode)
+    }
+
+    private static func storageReplacement(
+        forDisplayReplacement displayReplacement: String,
+        replacingDisplayRange displayRange: NSRange,
+        previousState: MarkdownDisplayState
+    ) -> String {
+        guard displayRange.length == 1,
+              let segment = previousState.segments.first(where: {
+                  $0.displayRange.location == displayRange.location
+                      && $0.displayRange.length == displayRange.length
+              }) else {
+            return displayReplacement
+        }
+
+        switch segment.kind {
+        case .atom(.taskCheckbox):
+            if displayReplacement == checkedTaskCharacter { return "[x]" }
+            if displayReplacement == uncheckedTaskCharacter { return "[ ]" }
+            return displayReplacement
+        case .text, .atom:
+            return displayReplacement
+        }
     }
 
     private static func buildDisplayState(

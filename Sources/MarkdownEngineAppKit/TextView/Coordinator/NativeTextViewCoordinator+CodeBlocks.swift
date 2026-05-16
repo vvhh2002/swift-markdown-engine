@@ -29,7 +29,6 @@ extension NativeTextViewCoordinator {
             return
         }
 
-        let nsText = textView.string as NSString
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
 
         // One-shot full-document layout per document; fixes stale Y from TextKit 2's lazy layout without per-update cost.
@@ -40,16 +39,23 @@ extension NativeTextViewCoordinator {
 
         let selections: [CodeBlockSelection] = cachedCodeBlockTokens.compactMap { originalIndex, token in
             guard !activeTokenIndices.contains(originalIndex) else { return nil }
-            guard var boundingRect = textView.viewRect(forCharacterRange: token.range, using: layoutBridge) else { return nil }
+            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+            let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
+                ?? token.range
+            guard var boundingRect = textView.viewRect(forCharacterRange: displayRange, using: layoutBridge) else { return nil }
 
             boundingRect.origin.x = textView.textContainerOrigin.x - scrollOffset.x
             boundingRect.size.width = textContainer.containerSize.width
 
+            let storageText = activeDisplayState?.storage ?? textView.string
+            let nsStorageText = storageText as NSString
+            guard NSMaxRange(token.contentRange) <= nsStorageText.length else { return nil }
+
             return CodeBlockSelection(
                 id: originalIndex,
                 rect: boundingRect,
-                language: MarkdownTokenizer.extractLanguage(from: token, in: textView.string),
-                code: nsText.substring(with: token.contentRange)
+                language: MarkdownTokenizer.extractLanguage(from: token, in: storageText),
+                code: nsStorageText.substring(with: token.contentRange)
             )
         }
 

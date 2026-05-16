@@ -20,9 +20,10 @@ extension NativeTextViewCoordinator {
         from text: String,
         invalidateLayout: Bool = false
     ) {
-        let displayState = WikiLinkService.makeDisplayState(from: text)
+        let displayState = makeDisplayState(fromStorageText: text)
+        self.displayState = displayState
         let displayText = displayState.display
-        wikiLinkMetadata = displayState.metadata
+        wikiLinkMetadata = displayState.wikiLinkMetadata
 
         if textView.string != displayText {
             textView.string = displayText
@@ -46,13 +47,16 @@ extension NativeTextViewCoordinator {
         textView.textStorage?.removeAttribute(.link, range: fullRange)
         textView.textStorage?.setAttributes(baseAttrs, range: fullRange)
 
-        let tokens = parsedDocument(for: displayText).tokens
+        let sourceText = styleSourceText(for: displayText)
+        let sourceSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
+        let tokens = parsedDocument(for: sourceText).tokens
         let caretLocation = textView.selectedRange().location
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
-            selectionRange: textView.selectedRange(),
+            selectionRange: sourceSelection,
             tokens: tokens,
-            in: nsDisplay
+            in: sourceText as NSString
         )
+        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
 
         let ranges = MarkdownStyler.styleAttributes(
             text: displayText,
@@ -62,6 +66,7 @@ extension NativeTextViewCoordinator {
             caretLocation: caretLocation,
             activeTokenIndices: activeTokenIndices,
             precomputedTokens: tokens,
+            displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
         for (range, attrs) in ranges {
@@ -109,8 +114,73 @@ extension NativeTextViewCoordinator {
                 self?.wikiLinkID(for: range)
             },
             precomputedTokens: tokens,
+            displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
+    }
+
+    func makeDisplayState(fromStorageText storageText: String) -> MarkdownDisplayState {
+        MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: configuration.editingMode
+        )
+    }
+
+    func makeStorageState(
+        fromDisplayText displayText: String,
+        textStorage: NSTextStorage?
+    ) -> MarkdownDisplayState {
+        if configuration.editingMode == .wysiwyg {
+            if let displayState, displayState.mode == .wysiwyg {
+                return MarkdownDisplayService.makeStorageState(
+                    from: displayText,
+                    previousState: displayState
+                )
+            }
+            return MarkdownDisplayService.makeDisplayState(
+                from: displayText,
+                mode: .wysiwyg
+            )
+        }
+
+        let storageState = WikiLinkService.makeStorageState(
+            from: displayText,
+            existingMetadata: wikiLinkMetadata,
+            textStorage: textStorage
+        )
+        return MarkdownDisplayService.makeDisplayState(
+            from: storageState.storage,
+            mode: .source
+        )
+    }
+
+    func styleSourceText(for displayText: String) -> String {
+        guard configuration.editingMode == .wysiwyg,
+              let displayState else {
+            return displayText
+        }
+        return displayState.storage
+    }
+
+    func activeDisplayStateForStyling() -> MarkdownDisplayState? {
+        guard configuration.editingMode == .wysiwyg else { return nil }
+        return displayState
+    }
+
+    func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
+        guard configuration.editingMode == .wysiwyg,
+              let displayState else {
+            return selection
+        }
+        return displayState.storageRange(forDisplayRange: selection)
+    }
+
+    func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, tokens: [MarkdownToken]) {
+        guard configuration.editingMode == .wysiwyg else { return }
+        for (index, token) in tokens.enumerated()
+        where token.kind == .imageEmbed || token.kind == .blockLatex || token.kind == .inlineLatex {
+            activeTokens.remove(index)
+        }
     }
 
     func parsedDocument(for text: String) -> ParsedDocument {
@@ -212,14 +282,16 @@ extension NativeTextViewCoordinator {
     }
 
     func restyleParagraphs(_ paragraphs: [NSRange], in textView: NSTextView) {
-        let parsed = parsedDocument(for: textView.string)
+        let sourceText = styleSourceText(for: textView.string)
+        let parsed = parsedDocument(for: sourceText)
         let tokens = parsed.tokens
-        let nsText = textView.string as NSString
+        let nsText = sourceText as NSString
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
-            selectionRange: textView.selectedRange(),
+            selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
             tokens: tokens,
             in: nsText
         )
+        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
         restyleTextView(textView, paragraphCandidates: paragraphs, tokens: tokens)
     }
 
@@ -230,6 +302,11 @@ extension NativeTextViewCoordinator {
         let range = request.selection.displayRange
         guard range.location != NSNotFound,
               range.location + range.length <= currentText.length else {
+            return
+        }
+
+        if configuration.editingMode == .wysiwyg,
+           applyWYSIWYGInlineReplacement(request, displayRange: range, to: textView) {
             return
         }
 
@@ -280,5 +357,64 @@ extension NativeTextViewCoordinator {
         }
         textView.window?.makeFirstResponder(textView)
         textView.setSelectedRange(clampedCaret)
+    }
+
+    private func applyWYSIWYGInlineReplacement(
+        _ request: InlineReplacementRequest,
+        displayRange: NSRange,
+        to textView: NSTextView
+    ) -> Bool {
+        guard let currentState = displayState, currentState.mode == .wysiwyg else {
+            return false
+        }
+
+        let replacementDisplay = MarkdownDisplayService.makeDisplayState(
+            from: request.storageFragment,
+            mode: .wysiwyg
+        ).display
+        guard textView.shouldChangeText(in: displayRange, replacementString: replacementDisplay) else {
+            return true
+        }
+
+        let storageRange = currentState.storageRange(forDisplayRange: displayRange)
+        let nextStorage = (currentState.storage as NSString).replacingCharacters(
+            in: storageRange,
+            with: request.storageFragment
+        )
+        let nextState = makeDisplayState(fromStorageText: nextStorage)
+        let insertedStorageRange = NSRange(
+            location: storageRange.location,
+            length: (request.storageFragment as NSString).length
+        )
+        let insertedDisplayRange = nextState.mergedDisplayRange(intersectingStorageRange: insertedStorageRange)
+            ?? NSRange(location: displayRange.location, length: (replacementDisplay as NSString).length)
+        let caretLocation = min(NSMaxRange(insertedDisplayRange), (nextState.display as NSString).length)
+
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        text = nextState.storage
+
+        textView.textStorage?.replaceCharacters(
+            in: NSRange(location: 0, length: currentTextLength(textView)),
+            with: nextState.display
+        )
+        textView.didChangeText()
+        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: (nextState.display as NSString).length)],
+            tokens: parsedDocument(for: nextState.storage).tokens
+        )
+        textView.undoManager?.setActionName(request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link")
+        textView.breakUndoCoalescing()
+        return true
+    }
+
+    private func currentTextLength(_ textView: NSTextView) -> Int {
+        (textView.string as NSString).length
     }
 }

@@ -80,8 +80,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         textView.markdownConfiguration = configuration
         textView.baseMarkdownFont = font
         context.coordinator.configure(configuration: configuration, textView: textView)
-        let displayState = WikiLinkService.makeDisplayState(from: text)
-        context.coordinator.wikiLinkMetadata = displayState.metadata
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: configuration.core.editingMode
+        )
+        context.coordinator.displayState = displayState
+        context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
         context.coordinator.lastSyncedText = text
         context.coordinator.documentId = documentId
         context.coordinator.onCaretRectChange = onCaretRectChange
@@ -129,10 +133,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return
         }
 
+        let editingModeChanged = context.coordinator.displayState?.mode != configuration.core.editingMode
         if !context.coordinator.isApplyingText,
-           isDocumentSwitch || context.coordinator.lastSyncedText != text {
-            let displayState = WikiLinkService.makeDisplayState(from: text)
-            context.coordinator.wikiLinkMetadata = displayState.metadata
+           isDocumentSwitch || context.coordinator.lastSyncedText != text || editingModeChanged {
+            let displayState = MarkdownDisplayService.makeDisplayState(
+                from: text,
+                mode: configuration.core.editingMode
+            )
+            context.coordinator.displayState = displayState
+            context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
             context.coordinator.lastSyncedText = text
             uiView.text = displayState.display
         }
@@ -153,6 +162,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public final class Coordinator: NSObject, UITextViewDelegate {
         @Binding private var text: String
         @Binding private var isWikiLinkActive: Bool
+        var displayState: MarkdownDisplayState?
         var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
         var lastSyncedText: String = ""
         var isApplyingText = false
@@ -291,6 +301,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         func resetDocumentState() {
             lastAppliedInlineReplacementID = nil
+            displayState = nil
             wikiLinkMetadata.removeAll()
             findHighlightRanges = []
             currentFindHighlightIndex = nil
@@ -394,9 +405,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
             let nsText = textView.textStorage.string as NSString
             let marker = nsText.substring(with: effectiveRange)
-            guard marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil else { return }
+            let usesDisplayGlyph = marker == MarkdownDisplayService.checkedTaskCharacter
+                || marker == MarkdownDisplayService.uncheckedTaskCharacter
+            guard usesDisplayGlyph
+                || marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil else {
+                return
+            }
 
-            let replacement = isChecked ? "[ ]" : "[x]"
+            let replacement = usesDisplayGlyph
+                ? (isChecked ? MarkdownDisplayService.uncheckedTaskCharacter : MarkdownDisplayService.checkedTaskCharacter)
+                : (isChecked ? "[ ]" : "[x]")
             textView.textStorage.replaceCharacters(in: effectiveRange, with: replacement)
             textView.selectedRange = NSRange(
                 location: effectiveRange.location + replacement.utf16.count,
@@ -409,17 +427,28 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         func restyle(_ nativeTextView: NativeUITextView) {
-            let nsText = (nativeTextView.text ?? "") as NSString
-            let tokens = MarkdownTokenizer.parseTokens(in: nativeTextView.text ?? "")
-            let activeTokens = MarkdownDetection.computeActiveTokenIndices(
-                selectionRange: nativeTextView.selectedRange,
+            let displayText = nativeTextView.text ?? ""
+            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let nsSourceText = sourceText as NSString
+            let tokens = MarkdownTokenizer.parseTokens(in: sourceText)
+            let selectionRange = storageSelectionRange(forDisplaySelection: nativeTextView.selectedRange)
+            let activeTokens = Set(MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: selectionRange,
                 tokens: tokens,
-                in: nsText
+                in: nsSourceText
             )
+                .filter { index in
+                    guard displayState?.mode == .wysiwyg,
+                          index >= 0,
+                          index < tokens.count else { return true }
+                    let kind = tokens[index].kind
+                    return kind != .imageEmbed && kind != .blockLatex && kind != .inlineLatex
+                })
             updateAutocorrectionSettings(nativeTextView, tokens: tokens)
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
-                wikiLinkIDProvider: wikiLinkID(for:)
+                wikiLinkIDProvider: wikiLinkID(for:),
+                displayState: activeDisplayStateForStyling()
             )
             applyFindHighlights(to: nativeTextView)
         }
@@ -440,6 +469,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let range = request.selection.displayRange
             guard range.location != NSNotFound,
                   range.location + range.length <= currentText.length else {
+                return
+            }
+
+            if textView.markdownConfiguration.core.editingMode == .wysiwyg,
+               applyWYSIWYGInlineReplacement(request, displayRange: range, to: textView) {
                 return
             }
 
@@ -481,6 +515,52 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             updateCodeBlockSelections(in: textView)
         }
 
+        private func applyWYSIWYGInlineReplacement(
+            _ request: InlineReplacementRequest,
+            displayRange: NSRange,
+            to textView: NativeUITextView
+        ) -> Bool {
+            guard let currentState = displayState, currentState.mode == .wysiwyg else {
+                return false
+            }
+
+            let storageRange = currentState.storageRange(forDisplayRange: displayRange)
+            let nextStorage = (currentState.storage as NSString).replacingCharacters(
+                in: storageRange,
+                with: request.storageFragment
+            )
+            let nextState = MarkdownDisplayService.makeDisplayState(
+                from: nextStorage,
+                mode: .wysiwyg
+            )
+            let insertedStorageRange = NSRange(
+                location: storageRange.location,
+                length: (request.storageFragment as NSString).length
+            )
+            let replacementDisplay = MarkdownDisplayService.makeDisplayState(
+                from: request.storageFragment,
+                mode: .wysiwyg
+            ).display
+            let insertedDisplayRange = nextState.mergedDisplayRange(intersectingStorageRange: insertedStorageRange)
+                ?? NSRange(location: displayRange.location, length: (replacementDisplay as NSString).length)
+            let caretLocation = min(NSMaxRange(insertedDisplayRange), (nextState.display as NSString).length)
+
+            displayState = nextState
+            wikiLinkMetadata = nextState.wikiLinkMetadata
+            lastSyncedText = nextState.storage
+            isApplyingText = true
+            text = nextState.storage
+            textView.text = nextState.display
+            textView.selectedRange = NSRange(location: caretLocation, length: 0)
+            isApplyingText = false
+
+            restyle(textView)
+            postSelectionStates(from: textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
+            return true
+        }
+
         func updateInlineSelectionState(in textView: NativeUITextView) {
             let state = inlineSelectionState(in: textView)
             isWikiLinkActive = state?.kind == .wikiLink
@@ -492,46 +572,91 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         func updateCodeBlockSelections(in textView: NativeUITextView, tokens: [MarkdownToken]? = nil) {
-            let text = textView.text ?? ""
-            let nsText = text as NSString
-            let parsedTokens = tokens ?? MarkdownTokenizer.parseTokens(in: text)
+            let displayText = textView.text ?? ""
+            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let nsSourceText = sourceText as NSString
+            let parsedTokens = tokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
-                selectionRange: textView.selectedRange,
+                selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange),
                 tokens: parsedTokens,
-                in: nsText
+                in: nsSourceText
             )
 
             let selections = parsedTokens.enumerated().compactMap { index, token -> CodeBlockSelection? in
+                let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+                let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
+                    ?? token.range
                 guard token.kind == .codeBlock,
                       !activeTokens.contains(index),
-                      let rect = rect(forCharacterRange: token.range, in: textView) else {
+                      let rect = rect(forCharacterRange: displayRange, in: textView),
+                      NSMaxRange(token.contentRange) <= nsSourceText.length else {
                     return nil
                 }
                 return CodeBlockSelection(
                     id: index,
                     rect: rect,
-                    language: MarkdownTokenizer.extractLanguage(from: token, in: text),
-                    code: nsText.substring(with: token.contentRange)
+                    language: MarkdownTokenizer.extractLanguage(from: token, in: sourceText),
+                    code: nsSourceText.substring(with: token.contentRange)
                 )
             }
             onCodeBlockSelectionChange?(selections)
         }
 
         private func syncStorageState(from textView: NativeUITextView) {
-            let storageState = WikiLinkService.makeStorageState(
-                from: textView.text ?? "",
-                existingMetadata: wikiLinkMetadata,
-                storedIdentifierProvider: { [weak textView] contentRange in
-                    guard let textStorage = textView?.textStorage,
-                          contentRange.length > 0 else { return nil }
-                    return textStorage.attribute(.wikiLinkID, at: contentRange.location, effectiveRange: nil) as? String
+            let storageState: MarkdownDisplayState
+            if textView.markdownConfiguration.core.editingMode == .wysiwyg {
+                if let displayState, displayState.mode == .wysiwyg {
+                    storageState = MarkdownDisplayService.makeStorageState(
+                        from: textView.text ?? "",
+                        previousState: displayState
+                    )
+                } else {
+                    storageState = MarkdownDisplayService.makeDisplayState(
+                        from: textView.text ?? "",
+                        mode: .wysiwyg
+                    )
                 }
-            )
-            wikiLinkMetadata = storageState.metadata
+            } else {
+                let wikiState = WikiLinkService.makeStorageState(
+                    from: textView.text ?? "",
+                    existingMetadata: wikiLinkMetadata,
+                    storedIdentifierProvider: { [weak textView] contentRange in
+                        guard let textStorage = textView?.textStorage,
+                              contentRange.length > 0 else { return nil }
+                        return textStorage.attribute(.wikiLinkID, at: contentRange.location, effectiveRange: nil) as? String
+                    }
+                )
+                storageState = MarkdownDisplayService.makeDisplayState(
+                    from: wikiState.storage,
+                    mode: .source
+                )
+            }
+            displayState = storageState
+            wikiLinkMetadata = storageState.wikiLinkMetadata
             lastSyncedText = storageState.storage
             isApplyingText = true
             text = storageState.storage
+            if textView.markdownConfiguration.core.editingMode == .wysiwyg,
+               textView.text != storageState.display {
+                let selection = textView.selectedRange
+                let displayLength = (storageState.display as NSString).length
+                textView.text = storageState.display
+                textView.selectedRange = NSRange(
+                    location: min(selection.location, displayLength),
+                    length: 0
+                )
+            }
             isApplyingText = false
+        }
+
+        private func activeDisplayStateForStyling() -> MarkdownDisplayState? {
+            guard displayState?.mode == .wysiwyg else { return nil }
+            return displayState
+        }
+
+        private func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
+            guard let displayState, displayState.mode == .wysiwyg else { return selection }
+            return displayState.storageRange(forDisplayRange: selection)
         }
 
         private func apply(_ edit: MarkdownTextEdit, to textView: NativeUITextView) {
