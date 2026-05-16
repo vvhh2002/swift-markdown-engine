@@ -86,6 +86,7 @@ struct MarkdownEngineAppKitTests {
         #expect(tableActions.contains("Delete Row"))
         #expect(tableActions.contains("Insert Column After"))
         #expect(tableActions.contains("Delete Column"))
+        #expect(tableActions.contains("Alignment"))
     }
 
     @MainActor
@@ -149,11 +150,11 @@ struct MarkdownEngineAppKitTests {
             name: Notification.Name("table.edit"),
             object: nil,
             userInfo: [
-                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.insertColumnAfter.rawValue
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.alignColumnCenter.rawValue
             ]
         ))
 
-        #expect(storageText.contains("| Name | Count |  |"))
+        #expect(storageText.contains("| :--- | :---: |"))
         #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
     }
 

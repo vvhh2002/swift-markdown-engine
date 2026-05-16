@@ -72,6 +72,23 @@ extension NativeTextViewWrapper.Coordinator {
             let deleteColumnItem = NSMenuItem(title: "Delete Column", action: #selector(didMarkdownDeleteTableColumn(_:)), keyEquivalent: "")
             deleteColumnItem.target = self
             tableSubmenu.addItem(deleteColumnItem)
+            tableSubmenu.addItem(NSMenuItem.separator())
+            let alignmentItem = NSMenuItem(title: "Alignment", action: nil, keyEquivalent: "")
+            let alignmentSubmenu = NSMenu(title: "Alignment")
+            let defaultAlignmentItem = NSMenuItem(title: "Default", action: #selector(didMarkdownAlignTableColumnDefault(_:)), keyEquivalent: "")
+            defaultAlignmentItem.target = self
+            alignmentSubmenu.addItem(defaultAlignmentItem)
+            let leftAlignmentItem = NSMenuItem(title: "Left", action: #selector(didMarkdownAlignTableColumnLeft(_:)), keyEquivalent: "")
+            leftAlignmentItem.target = self
+            alignmentSubmenu.addItem(leftAlignmentItem)
+            let centerAlignmentItem = NSMenuItem(title: "Center", action: #selector(didMarkdownAlignTableColumnCenter(_:)), keyEquivalent: "")
+            centerAlignmentItem.target = self
+            alignmentSubmenu.addItem(centerAlignmentItem)
+            let rightAlignmentItem = NSMenuItem(title: "Right", action: #selector(didMarkdownAlignTableColumnRight(_:)), keyEquivalent: "")
+            rightAlignmentItem.target = self
+            alignmentSubmenu.addItem(rightAlignmentItem)
+            alignmentItem.submenu = alignmentSubmenu
+            tableSubmenu.addItem(alignmentItem)
             tableItem.submenu = tableSubmenu
             customMenu.insertItem(tableItem, at: fontIndex + 3)
             customMenu.insertItem(NSMenuItem.separator(), at: fontIndex + 4)
@@ -274,6 +291,22 @@ extension NativeTextViewWrapper.Coordinator {
         applyTableEdit(.deleteColumn, actionName: "Delete Table Column")
     }
 
+    @objc func didMarkdownAlignTableColumnDefault(_ sender: Any?) {
+        applyTableEdit(.alignColumnNone, actionName: "Set Table Column Alignment")
+    }
+
+    @objc func didMarkdownAlignTableColumnLeft(_ sender: Any?) {
+        applyTableEdit(.alignColumnLeft, actionName: "Set Table Column Alignment")
+    }
+
+    @objc func didMarkdownAlignTableColumnCenter(_ sender: Any?) {
+        applyTableEdit(.alignColumnCenter, actionName: "Set Table Column Alignment")
+    }
+
+    @objc func didMarkdownAlignTableColumnRight(_ sender: Any?) {
+        applyTableEdit(.alignColumnRight, actionName: "Set Table Column Alignment")
+    }
+
     func applyTableEdit(_ command: MarkdownTableEditCommand, actionName: String) {
         guard let tv = textView else { return }
         let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
@@ -390,6 +423,14 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return canApplyTableEdit(.insertColumnAfter, in: tv)
         case #selector(didMarkdownDeleteTableColumn(_:)):
             return canApplyTableEdit(.deleteColumn, in: tv)
+        case #selector(didMarkdownAlignTableColumnDefault(_:)):
+            return canApplyTableEdit(.alignColumnNone, in: tv)
+        case #selector(didMarkdownAlignTableColumnLeft(_:)):
+            return canApplyTableEdit(.alignColumnLeft, in: tv)
+        case #selector(didMarkdownAlignTableColumnCenter(_:)):
+            return canApplyTableEdit(.alignColumnCenter, in: tv)
+        case #selector(didMarkdownAlignTableColumnRight(_:)):
+            return canApplyTableEdit(.alignColumnRight, in: tv)
         default:
             return true
         }

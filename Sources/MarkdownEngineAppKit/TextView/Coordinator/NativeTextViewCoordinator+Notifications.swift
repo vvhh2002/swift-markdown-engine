@@ -58,6 +58,8 @@ extension NativeTextViewCoordinator {
             return "Insert Table Column"
         case .deleteColumn:
             return "Delete Table Column"
+        case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
+            return "Set Table Column Alignment"
         }
     }
 }

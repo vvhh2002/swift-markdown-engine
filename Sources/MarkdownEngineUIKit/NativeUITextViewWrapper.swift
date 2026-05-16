@@ -1131,6 +1131,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
             }
 
+            let tableAlignmentMenu = UIMenu(
+                title: "Alignment",
+                children: [
+                    tableAction(title: "Default", command: .alignColumnNone),
+                    tableAction(title: "Left", command: .alignColumnLeft),
+                    tableAction(title: "Center", command: .alignColumnCenter),
+                    tableAction(title: "Right", command: .alignColumnRight)
+                ]
+            )
+
             let tableMenu = UIMenu(
                 title: "Table",
                 children: [
@@ -1138,7 +1148,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     tableAction(title: "Insert Row Below", command: .insertRowBelow),
                     tableAction(title: "Delete Row", command: .deleteRow, destructive: true),
                     tableAction(title: "Insert Column After", command: .insertColumnAfter),
-                    tableAction(title: "Delete Column", command: .deleteColumn, destructive: true)
+                    tableAction(title: "Delete Column", command: .deleteColumn, destructive: true),
+                    tableAlignmentMenu
                 ]
             )
 

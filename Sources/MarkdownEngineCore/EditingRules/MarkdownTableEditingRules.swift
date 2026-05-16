@@ -13,6 +13,10 @@ public enum MarkdownTableEditCommand: String, Sendable, Equatable, Hashable, Cas
     case deleteRow
     case insertColumnAfter
     case deleteColumn
+    case alignColumnNone
+    case alignColumnLeft
+    case alignColumnCenter
+    case alignColumnRight
 
     public static let notificationUserInfoKey = "command"
 
@@ -78,7 +82,11 @@ public enum MarkdownTableEditingRules {
         var commands: Set<MarkdownTableEditCommand> = [
             .insertRowAbove,
             .insertRowBelow,
-            .insertColumnAfter
+            .insertColumnAfter,
+            .alignColumnNone,
+            .alignColumnLeft,
+            .alignColumnCenter,
+            .alignColumnRight
         ]
         if located.cell.rowIndex > 0 {
             commands.insert(.deleteRow)
@@ -105,6 +113,14 @@ public enum MarkdownTableEditingRules {
             return insertColumnAfterEdit(for: text, selectedRange: selectedRange)
         case .deleteColumn:
             return deleteColumnEdit(for: text, selectedRange: selectedRange)
+        case .alignColumnNone:
+            return setColumnAlignmentEdit(for: text, selectedRange: selectedRange, alignment: .none)
+        case .alignColumnLeft:
+            return setColumnAlignmentEdit(for: text, selectedRange: selectedRange, alignment: .left)
+        case .alignColumnCenter:
+            return setColumnAlignmentEdit(for: text, selectedRange: selectedRange, alignment: .center)
+        case .alignColumnRight:
+            return setColumnAlignmentEdit(for: text, selectedRange: selectedRange, alignment: .right)
         }
     }
 
@@ -270,6 +286,38 @@ public enum MarkdownTableEditingRules {
         )
     }
 
+    public static func setColumnAlignmentEdit(
+        for text: String,
+        selectedRange: NSRange,
+        alignment: MarkdownTableAlignment
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange) else {
+            return nil
+        }
+
+        let rendered = renderTable(
+            located.structure,
+            in: nsText,
+            operation: .setAlignment(column: located.cell.columnIndex, alignment: alignment)
+        )
+        let selectedRange = rendered.absoluteContentRange(
+            row: located.cell.rowIndex,
+            column: located.cell.columnIndex,
+            tableLocation: located.structure.range.location
+        ) ?? NSRange(location: located.structure.range.location, length: 0)
+
+        return MarkdownTextEdit(
+            range: located.structure.range,
+            replacement: rendered.text,
+            selectedRange: selectedRange
+        )
+    }
+
     public static func deleteEmptyRowEdit(
         for text: String,
         selectedRange: NSRange
@@ -307,6 +355,7 @@ public enum MarkdownTableEditingRules {
     private enum ColumnOperation {
         case insertColumn(after: Int)
         case deleteColumn(Int)
+        case setAlignment(column: Int, alignment: MarkdownTableAlignment)
     }
 
     private struct LocatedCell {
@@ -435,6 +484,11 @@ public enum MarkdownTableEditingRules {
                     cells.remove(at: deletionIndex)
                 }
                 return (row.index, cells)
+            }
+        case .setAlignment(let column, let alignment):
+            let alignmentIndex = max(0, min(column, max(0, alignments.count - 1)))
+            if !alignments.isEmpty {
+                alignments[alignmentIndex] = alignment
             }
         }
 

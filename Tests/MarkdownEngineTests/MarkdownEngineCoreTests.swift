@@ -545,6 +545,7 @@ struct MarkdownEngineCoreTests {
 
         #expect(MarkdownTableEditCommand(userInfoValue: MarkdownTableEditCommand.insertRowBelow) == .insertRowBelow)
         #expect(MarkdownTableEditCommand(userInfoValue: "deleteColumn") == .deleteColumn)
+        #expect(MarkdownTableEditCommand(userInfoValue: "alignColumnCenter") == .alignColumnCenter)
         #expect(MarkdownTableEditCommand(userInfoValue: "unknown") == nil)
 
         let edit = try #require(MarkdownTableEditingRules.edit(
@@ -553,6 +554,41 @@ struct MarkdownEngineCoreTests {
             command: .insertRowBelow
         ))
         #expect(edit.replacement == "\n|  |  |")
+    }
+
+    @Test func tableEditingRulesSetColumnAlignment() throws {
+        let text = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        let nsText = text as NSString
+        let selectedRange = nsText.range(of: "Name")
+
+        let centerEdit = try #require(MarkdownTableEditingRules.setColumnAlignmentEdit(
+            for: text,
+            selectedRange: selectedRange,
+            alignment: .center
+        ))
+        let centered = nsText.replacingCharacters(in: centerEdit.range, with: centerEdit.replacement)
+
+        #expect(centerEdit.replacement == """
+        | Name | Count |
+        | :---: | ---: |
+        | A | 1 |
+        """)
+        #expect((centered as NSString).substring(with: centerEdit.selectedRange) == "Name")
+
+        let defaultEdit = try #require(MarkdownTableEditingRules.edit(
+            for: centered,
+            selectedRange: centerEdit.selectedRange,
+            command: .alignColumnNone
+        ))
+        #expect(defaultEdit.replacement == """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """)
     }
 
     @Test func tableEditAvailabilityReportsApplicableCommands() {
@@ -573,6 +609,10 @@ struct MarkdownEngineCoreTests {
         #expect(bodyAvailability.canApply(.deleteRow))
         #expect(bodyAvailability.canApply(.insertColumnAfter))
         #expect(bodyAvailability.canApply(.deleteColumn))
+        #expect(bodyAvailability.canApply(.alignColumnNone))
+        #expect(bodyAvailability.canApply(.alignColumnLeft))
+        #expect(bodyAvailability.canApply(.alignColumnCenter))
+        #expect(bodyAvailability.canApply(.alignColumnRight))
         #expect(bodyAvailability.availableCommandRawValues.contains("deleteRow"))
 
         let headerAvailability = MarkdownTableEditingRules.availability(
