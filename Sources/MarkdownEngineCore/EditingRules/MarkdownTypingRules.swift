@@ -39,6 +39,11 @@ public enum MarkdownTypingRules {
             ? MarkdownDetection.isInsideCodeBlock(location: insertionLocation, in: text)
             : false
 
+        if replacement == "\t",
+           let templateEdit = MarkdownTemplateExpansionRules.edit(for: text, selectedRange: safeRange) {
+            return templateEdit
+        }
+
         if let blockBoundaryEdit = blockBoundaryEdit(
             in: nsText,
             affectedRange: safeRange,

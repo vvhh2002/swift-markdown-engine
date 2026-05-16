@@ -133,6 +133,12 @@ struct MarkdownLists {
         let isInCodeBlock = textView.string.contains("`")
             ? MarkdownDetection.isInsideCodeBlock(location: affectedCharRange.location, in: textView.string)
             : false
+        if replacementString == "\t",
+           let templateEdit = MarkdownTemplateExpansionRules.edit(for: textView.string, selectedRange: affectedCharRange) {
+            MarkdownLists.performEdit(textView, replace: templateEdit.range, with: templateEdit.replacement)
+            textView.setSelectedRange(templateEdit.selectedRange)
+            return false
+        }
         if replacementString == ">" && affectedCharRange.length == 0 && !isInCodeBlock {
             let insertionLocation = affectedCharRange.location
             guard insertionLocation > 0 else { return true }

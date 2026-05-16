@@ -24,6 +24,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var checkbox: CheckboxStyle
     public var link: LinkStyle
     public var paragraph: ParagraphStyle
+    public var performance: StylingPerformancePolicy
     public var overscroll: OverscrollPolicy
     public var dragSelection: DragSelectionPolicy
     public var safeAreaInsets: SafeAreaInsets
@@ -43,6 +44,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         checkbox: CheckboxStyle = .default,
         link: LinkStyle = .default,
         paragraph: ParagraphStyle = .default,
+        performance: StylingPerformancePolicy = .default,
         overscroll: OverscrollPolicy = .default,
         dragSelection: DragSelectionPolicy = .default,
         safeAreaInsets: SafeAreaInsets = .default,
@@ -61,6 +63,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.checkbox = checkbox
         self.link = link
         self.paragraph = paragraph
+        self.performance = performance
         self.overscroll = overscroll
         self.dragSelection = dragSelection
         self.safeAreaInsets = safeAreaInsets
@@ -323,6 +326,33 @@ public struct ParagraphStyle: Sendable {
     }
 
     public static let `default` = ParagraphStyle()
+}
+
+// MARK: - Styling performance
+
+public struct StylingPerformancePolicy: Sendable {
+    public var isEnabled: Bool
+    public var simplifiedStylingLineThreshold: Int
+    public var skipSyntaxHighlightingLineThreshold: Int
+    public var skipSyntaxHighlightingCodeBlockCount: Int
+    public var maxHighlightedCodeBlockLength: Int
+
+    public init(
+        isEnabled: Bool = true,
+        simplifiedStylingLineThreshold: Int = 2_000,
+        skipSyntaxHighlightingLineThreshold: Int = 5_000,
+        skipSyntaxHighlightingCodeBlockCount: Int = 20,
+        maxHighlightedCodeBlockLength: Int = 3_000
+    ) {
+        self.isEnabled = isEnabled
+        self.simplifiedStylingLineThreshold = simplifiedStylingLineThreshold
+        self.skipSyntaxHighlightingLineThreshold = skipSyntaxHighlightingLineThreshold
+        self.skipSyntaxHighlightingCodeBlockCount = skipSyntaxHighlightingCodeBlockCount
+        self.maxHighlightedCodeBlockLength = maxHighlightedCodeBlockLength
+    }
+
+    public static let `default` = StylingPerformancePolicy()
+    public static let disabled = StylingPerformancePolicy(isEnabled: false)
 }
 
 // MARK: - Bottom overscroll

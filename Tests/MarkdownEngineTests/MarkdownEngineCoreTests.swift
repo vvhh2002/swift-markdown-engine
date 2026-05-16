@@ -319,6 +319,59 @@ struct MarkdownEngineCoreTests {
         ))
     }
 
+    @Test func templateExpansionRulesExpandSlashCommands() throws {
+        let tableEdit = try #require(MarkdownTemplateExpansionRules.edit(
+            for: "/table",
+            selectedRange: NSRange(location: 6, length: 0)
+        ))
+        let tableStorage = ("/table" as NSString).replacingCharacters(in: tableEdit.range, with: tableEdit.replacement)
+        #expect(tableEdit.range == NSRange(location: 0, length: 6))
+        #expect(tableStorage.contains("| Column 1 | Column 2 | Column 3 |"))
+        #expect((tableStorage as NSString).substring(with: tableEdit.selectedRange) == "Column 1")
+
+        let mermaidEdit = try #require(MarkdownTemplateExpansionRules.edit(
+            for: "diagram /mermaid",
+            selectedRange: NSRange(location: 16, length: 0)
+        ))
+        let mermaidStorage = ("diagram /mermaid" as NSString).replacingCharacters(
+            in: mermaidEdit.range,
+            with: mermaidEdit.replacement
+        )
+        #expect(mermaidEdit.range == NSRange(location: 8, length: 8))
+        #expect(mermaidStorage.contains("```mermaid"))
+        #expect((mermaidStorage as NSString).substring(with: mermaidEdit.selectedRange) == "Start")
+
+        let taskEdit = try #require(MarkdownTemplateExpansionRules.edit(
+            for: "/task",
+            selectedRange: NSRange(location: 5, length: 0)
+        ))
+        let taskStorage = ("/task" as NSString).replacingCharacters(in: taskEdit.range, with: taskEdit.replacement)
+        #expect(taskStorage.contains("- [ ] Task"))
+        #expect((taskStorage as NSString).substring(with: taskEdit.selectedRange) == "Task")
+    }
+
+    @Test func typingRulesRouteTabToTemplateExpansion() throws {
+        let edit = try #require(MarkdownTypingRules.edit(
+            for: "/task",
+            affectedRange: NSRange(location: 5, length: 0),
+            replacement: "\t"
+        ))
+        #expect(edit.range == NSRange(location: 0, length: 5))
+        #expect(edit.replacement.contains("- [ ] Task"))
+
+        let codeText = """
+        ```swift
+        /table
+        ```
+        """
+        let codeCaret = NSMaxRange((codeText as NSString).range(of: "/table"))
+        #expect(MarkdownTypingRules.edit(
+            for: codeText,
+            affectedRange: NSRange(location: codeCaret, length: 0),
+            replacement: "\t"
+        ) == nil)
+    }
+
     @Test func formattingRulesMirrorHostDrivenCommands() throws {
         #expect(try #require(MarkdownFormattingRules.toggleBold(
             text: "hello",
@@ -462,6 +515,34 @@ struct MarkdownEngineCoreTests {
         #expect(allStyles.contains(.codeBlockBackground))
         #expect(allStyles.contains(.syntaxToken(kind: "keyword")))
     }
+
+    @Test func stylingPerformancePolicySkipsExpensiveSyntaxHighlighting() {
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.performance.maxHighlightedCodeBlockLength = 4
+        let highlighter = CountingSyntaxHighlighter()
+        let text = """
+        ```swift
+        let x = 1
+        ```
+        """
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            configuration: configuration,
+            syntaxHighlighter: highlighter
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(highlighter.callCount == 0)
+        #expect(allStyles.contains(.codeBlockBackground))
+        #expect(!allStyles.contains(.syntaxToken(kind: "keyword")))
+    }
+
+    @Test func stylingPerformanceRulesClassifyLargeDocuments() {
+        let longText = Array(repeating: "line", count: 5_002).joined(separator: "\n")
+        let decision = MarkdownStylingPerformanceRules.decision(for: longText, tokens: [])
+        #expect(decision.usesSimplifiedStyling)
+        #expect(decision.skipsSyntaxHighlighting)
+    }
 }
 
 private struct FixedWikiLinkResolver: WikiLinkResolver {
@@ -473,5 +554,14 @@ private struct FixedWikiLinkResolver: WikiLinkResolver {
 private struct FixedSyntaxHighlighter: SyntaxHighlightingService {
     func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
         [SyntaxHighlightSpan(range: NSRange(location: 0, length: min(3, (code as NSString).length)), tokenKind: "keyword")]
+    }
+}
+
+private final class CountingSyntaxHighlighter: SyntaxHighlightingService, @unchecked Sendable {
+    var callCount = 0
+
+    func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        callCount += 1
+        return [SyntaxHighlightSpan(range: NSRange(location: 0, length: min(3, (code as NSString).length)), tokenKind: "keyword")]
     }
 }

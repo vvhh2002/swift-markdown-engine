@@ -80,6 +80,11 @@ public enum MarkdownStylePlanner {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+        let performanceDecision = MarkdownStylingPerformanceRules.decision(
+            for: text,
+            tokens: tokens,
+            policy: configuration.performance
+        )
         var plan: [StyledRangePlan] = []
 
         appendHeadings(tokens: tokens, nsText: nsText, to: &plan)
@@ -106,6 +111,8 @@ public enum MarkdownStylePlanner {
             nsText: nsText,
             tokens: tokens,
             activeTokenIndices: activeTokenIndices,
+            configuration: configuration,
+            performanceDecision: performanceDecision,
             highlighter: syntaxHighlighter,
             to: &plan
         )
@@ -268,6 +275,8 @@ public enum MarkdownStylePlanner {
         nsText: NSString,
         tokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        configuration: MarkdownCoreConfiguration,
+        performanceDecision: MarkdownStylingPerformanceDecision,
         highlighter: (any SyntaxHighlightingService)?,
         to plan: inout [StyledRangePlan]
     ) {
@@ -277,7 +286,11 @@ public enum MarkdownStylePlanner {
                 plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]))
                 let language = MarkdownTokenizer.extractLanguage(from: token, in: text)
                 let code = nsText.substring(with: token.contentRange)
-                let spans = highlighter?.highlight(code: code, language: language) ?? []
+                let shouldHighlightCode =
+                    !performanceDecision.skipsSyntaxHighlighting
+                    && (!configuration.performance.isEnabled
+                        || token.contentRange.length <= configuration.performance.maxHighlightedCodeBlockLength)
+                let spans = shouldHighlightCode ? highlighter?.highlight(code: code, language: language) ?? [] : []
                 for span in spans {
                     let absoluteRange = NSRange(location: token.contentRange.location + span.range.location, length: span.range.length)
                     plan.append(StyledRangePlan(range: absoluteRange, styles: [.syntaxToken(kind: span.tokenKind)]))
