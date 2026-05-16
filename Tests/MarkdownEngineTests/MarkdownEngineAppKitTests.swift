@@ -158,10 +158,10 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[0].attributes[.markdownTable] as? Bool == true)
         #expect(attrs[0].attributes[.markdownTableBorderColor] is NSColor)
         #expect(attrs[0].attributes[.paragraphStyle] is NSParagraphStyle)
-        #expect(attrs[0].attributes[.backgroundColor] is NSColor)
+        #expect(attrs[0].attributes[.backgroundColor] == nil)
         #expect(attrs[0].attributes[.font] == nil)
         #expect(attrs[1].attributes[.markdownTableHeader] as? Bool == true)
-        #expect(attrs[1].attributes[.backgroundColor] is NSColor)
+        #expect(attrs[1].attributes[.backgroundColor] == nil)
         #expect(attrs[1].attributes[.font] is NSFont)
     }
 

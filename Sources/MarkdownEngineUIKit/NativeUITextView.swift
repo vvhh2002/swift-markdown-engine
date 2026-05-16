@@ -327,10 +327,10 @@ public final class NativeUITextView: UITextView {
                 if drawsBackgrounds {
                     guard self.tableRangeContainsHeader(lineCharacterRange) else { return }
                     borderColor.withAlphaComponent(0.10).setFill()
-                    UIBezierPath(roundedRect: rowRect, cornerRadius: 4).fill()
+                    UIBezierPath(rect: rowRect).fill()
                 } else {
                     borderColor.setStroke()
-                    let path = UIBezierPath(roundedRect: rowRect, cornerRadius: 4)
+                    let path = UIBezierPath(rect: rowRect)
                     path.lineWidth = self.tableStrokeWidth()
                     path.stroke()
 
@@ -347,10 +347,12 @@ public final class NativeUITextView: UITextView {
     }
 
     private func tableRowRect(forUsedRect usedRect: CGRect) -> CGRect {
+        let x = textContainerInset.left + usedRect.minX - 6
+        let containerRight = textContainerInset.left + textContainer.size.width
         CGRect(
-            x: textContainerInset.left + usedRect.minX - 6,
+            x: x,
             y: textContainerInset.top + usedRect.minY + 1,
-            width: max(usedRect.width + 12, 72),
+            width: max(containerRight - x, usedRect.width + 12, 72),
             height: max(usedRect.height - 2, 12)
         ).integral
     }

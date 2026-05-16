@@ -158,12 +158,11 @@ public enum MarkdownStyleApplierAppKit {
                         codeFont: codeFont,
                         configuration: configuration
                     )
-                    attrs[.backgroundColor] = configuration.theme.mutedText.withAlphaComponent(0.08)
                 case .delimiterRow:
                     attrs[.foregroundColor] = configuration.theme.mutedText
                     attrs[.font] = codeFont
                 case .table:
-                    attrs[.backgroundColor] = configuration.theme.mutedText.withAlphaComponent(0.04)
+                    break
                 case .bodyRow, .bodyCell:
                     break
                 }

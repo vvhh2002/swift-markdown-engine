@@ -100,10 +100,10 @@ struct MarkdownEngineUIKitTests {
         #expect(tableAttrs[.markdownTable] as? Bool == true)
         #expect(tableAttrs[.markdownTableBorderColor] is UIColor)
         #expect(tableAttrs[.paragraphStyle] is NSParagraphStyle)
-        #expect(tableAttrs[.backgroundColor] is UIColor)
+        #expect(tableAttrs[.backgroundColor] == nil)
         #expect(tableAttrs[.font] == nil)
         #expect(headerAttrs[.markdownTableHeader] as? Bool == true)
-        #expect(headerAttrs[.backgroundColor] is UIColor)
+        #expect(headerAttrs[.backgroundColor] == nil)
         #expect(headerAttrs[.font] is UIFont)
     }
 

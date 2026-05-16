@@ -300,10 +300,10 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 if drawsBackgrounds {
                     guard tableRangeContainsHeader(documentLineRange, textStorage: ts) else { continue }
                     borderColor.withAlphaComponent(0.10).setFill()
-                    NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+                    NSBezierPath(rect: rect).fill()
                 } else {
                     borderColor.setStroke()
-                    let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+                    let path = NSBezierPath(rect: rect)
                     path.lineWidth = tableStrokeWidth()
                     path.stroke()
 
@@ -325,10 +325,13 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             x: point.x + lineFragment.glyphOrigin.x + bounds.origin.x,
             y: point.y + bounds.origin.y
         )
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        let containerRight = point.x - layoutFragmentFrame.origin.x + containerWidth
+        let x = origin.x - 6
         let padded = CGRect(
-            x: origin.x - 6,
+            x: x,
             y: origin.y + 1,
-            width: max(bounds.width + 12, 72),
+            width: max(containerRight - x, bounds.width + 12, 72),
             height: max(bounds.height - 2, 12)
         )
         return padded.integral
