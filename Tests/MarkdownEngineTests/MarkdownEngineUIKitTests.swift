@@ -4,6 +4,7 @@ import Testing
 import SwiftUI
 import UIKit
 import MarkdownEngineCore
+import MarkdownEngineCodeBlocks
 @testable import MarkdownEngineUIKit
 
 @Suite("MarkdownEngineUIKit")
@@ -22,6 +23,18 @@ struct MarkdownEngineUIKitTests {
 
         #expect(attrs[.font] as? UIFont == codeFont)
         #expect(attrs[.backgroundColor] is UIColor)
+        #expect(attrs[.foregroundColor] is UIColor)
+    }
+
+    @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {
+        let tokenKind = UIKitHighlighterSwiftBridge.tokenKind(for: .systemRed)
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.syntaxToken(kind: tokenKind)],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: .default
+        )
+
         #expect(attrs[.foregroundColor] is UIColor)
     }
 

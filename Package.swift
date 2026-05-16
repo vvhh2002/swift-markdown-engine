@@ -50,7 +50,8 @@ let package = Package(
         .target(
             name: "MarkdownEngineCodeBlocks",
             dependencies: [
-                "MarkdownEngineAppKit",
+                .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
                 .product(name: "Highlighter", package: "HighlighterSwift"),
             ]
         ),
@@ -65,6 +66,7 @@ let package = Package(
             name: "MarkdownEngineTests",
             dependencies: [
                 "MarkdownEngineCore",
+                "MarkdownEngineCodeBlocks",
                 .target(name: "MarkdownEngine", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),

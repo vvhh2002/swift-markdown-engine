@@ -84,11 +84,26 @@ public enum MarkdownStyleApplierUIKit {
             case .syntaxToken(let kind):
                 if let color = configuration.theme.syntaxTokenColors[kind] {
                     attrs[.foregroundColor] = color
+                } else if let color = decodedSyntaxTokenColor(from: kind) {
+                    attrs[.foregroundColor] = color
                 }
             }
         }
 
         return attrs
+    }
+
+    private static func decodedSyntaxTokenColor(from kind: String) -> UIColor? {
+        let prefix = "highlighter.rgba."
+        guard kind.hasPrefix(prefix) else { return nil }
+        let hex = String(kind.dropFirst(prefix.count))
+        guard hex.count == 8, let value = UInt32(hex, radix: 16) else { return nil }
+        return UIColor(
+            red: CGFloat((value >> 24) & 0xFF) / 255.0,
+            green: CGFloat((value >> 16) & 0xFF) / 255.0,
+            blue: CGFloat((value >> 8) & 0xFF) / 255.0,
+            alpha: CGFloat(value & 0xFF) / 255.0
+        )
     }
 
     private static func applyAttachmentIfNeeded(

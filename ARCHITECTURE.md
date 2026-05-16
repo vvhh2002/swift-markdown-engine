@@ -79,6 +79,11 @@ the caret is inside code, LaTeX, links, wiki-links, or image embeds. The UIKit
 edit menu exposes the same Markdown formatting groups as the macOS context
 menu, backed by Core formatting rules.
 
+`MarkdownEngineCodeBlocks` now builds platform bridges conditionally: the
+existing AppKit bridge keeps the macOS `SyntaxHighlighter` API, while UIKit
+gets a HighlighterSwift-backed `SyntaxHighlightingService` for iPadOS code
+token spans.
+
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
 TextKit 2 custom drawing fragments, macOS-level image/LaTeX layout fidelity,
