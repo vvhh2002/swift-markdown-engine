@@ -12,7 +12,7 @@ struct ContentView: View {
     @State private var text: String = sampleMarkdown
 
     var body: some View {
-        NativeTextViewWrapper(text: $text)
+        MarkdownEditor(text: $text)
     }
 }
 

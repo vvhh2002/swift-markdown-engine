@@ -1,12 +1,14 @@
 # ``MarkdownEngine``
 
-A TextKit 2-backed Markdown editor view for macOS, bridged to SwiftUI.
+A SwiftUI Markdown editor facade backed by native AppKit/UIKit adapters.
 
 ## Overview
 
-MarkdownEngine provides a native AppKit Markdown editor with live styling,
+MarkdownEngine provides a native Markdown editor with live styling,
 wiki-style ``[[Name]]`` linking, fenced code blocks with syntax highlighting,
-LaTeX rendering, embedded images, and GitHub-style task checkboxes.
+LaTeX rendering, embedded images, and GitHub-style task checkboxes. The
+`MarkdownEditor` facade selects the AppKit adapter on macOS and the UIKit
+adapter on iOS/iPadOS.
 
 The engine itself has **zero external dependencies**. Everything app-specific
 is injected through small service protocols, so embedders stay in control of
@@ -25,12 +27,11 @@ struct EditorScreen: View {
     @State private var pendingReplacement: InlineReplacementRequest?
 
     var body: some View {
-        NativeTextViewWrapper(
+        MarkdownEditor(
             text: $text,
             isWikiLinkActive: $isLinkActive,
             pendingInlineReplacement: $pendingReplacement,
             configuration: .default,
-            fontName: "SF Pro",
             documentId: "doc-1"
         )
     }
@@ -70,6 +71,7 @@ configuration.services = services
 
 ### Editor View
 
+- `MarkdownEditor`
 - ``NativeTextViewWrapper``
 
 ### Configuration
