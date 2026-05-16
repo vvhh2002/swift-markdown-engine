@@ -314,11 +314,17 @@ public enum MarkdownDisplayService {
         }
     }
 
-    private static func normalizedBulletMarkerText(for markerRange: NSRange, in storage: NSString) -> String {
+    private static func normalizedBulletMarkerText(
+        for markerRange: NSRange,
+        indentLevel: Int,
+        in storage: NSString
+    ) -> String {
         guard isValid(markerRange, in: storage) else { return "• " }
         let markerText = storage.substring(with: markerRange)
         let suffix = String(markerText.dropFirst())
-        return suffix.isEmpty ? "• " : "•\(suffix)"
+        let markers = ["•", "◦", "▪"]
+        let marker = markers[max(0, indentLevel) % markers.count]
+        return suffix.isEmpty ? "\(marker) " : "\(marker)\(suffix)"
     }
 
     private static func buildDisplayState(
@@ -328,6 +334,7 @@ public enum MarkdownDisplayService {
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
+        let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, tokens: tokens)
         var operations: [DisplayOperation] = []
 
         for token in tokens {
@@ -402,10 +409,10 @@ public enum MarkdownDisplayService {
                     operations.append(DisplayOperation(storageRange: token.range, replacement: "", kind: nil))
                 case .listItem:
                     if let item = MarkdownTokenizer.listItem(from: token, in: storageText),
-                       item.orderedNumber == nil {
+                       let replacement = listMarkerReplacements[rangeKey(item.markerRange)] {
                         operations.append(DisplayOperation(
                             storageRange: item.markerRange,
-                            replacement: normalizedBulletMarkerText(for: item.markerRange, in: nsStorage),
+                            replacement: replacement,
                             kind: nil
                         ))
                     }
@@ -427,6 +434,98 @@ public enum MarkdownDisplayService {
         }
 
         return applyOperations(operations, to: storageText, mode: mode)
+    }
+
+    private struct ListDisplayState {
+        enum Kind {
+            case ordered
+            case unordered
+        }
+
+        let kind: Kind
+        var nextNumber: Int
+    }
+
+    private static func listMarkerDisplayReplacements(
+        in storageText: String,
+        tokens: [MarkdownToken]
+    ) -> [String: String] {
+        let nsStorage = storageText as NSString
+        let listItems = tokens
+            .compactMap { token -> MarkdownListItem? in
+                guard token.kind == .listItem else { return nil }
+                return MarkdownTokenizer.listItem(from: token, in: storageText)
+            }
+            .sorted { $0.range.location < $1.range.location }
+
+        var replacements: [String: String] = [:]
+        var statesByIndent: [Int: ListDisplayState] = [:]
+        var previousRange: NSRange?
+
+        for item in listItems {
+            if let previousRange {
+                let gapLocation = NSMaxRange(previousRange)
+                let gapLength = item.range.location - gapLocation
+                if gapLength > 0 {
+                    let gapRange = NSRange(location: gapLocation, length: gapLength)
+                    if !rangeContainsOnlyWhitespace(gapRange, in: nsStorage) {
+                        statesByIndent.removeAll()
+                    }
+                }
+            }
+
+            statesByIndent = statesByIndent.filter { indent, _ in indent <= item.indentLevel }
+
+            if let orderedNumber = item.orderedNumber {
+                let number: Int
+                if let state = statesByIndent[item.indentLevel], state.kind == .ordered {
+                    number = state.nextNumber
+                } else {
+                    number = orderedNumber
+                }
+                replacements[rangeKey(item.markerRange)] = orderedMarkerText(
+                    number: number,
+                    markerRange: item.markerRange,
+                    in: nsStorage
+                )
+                statesByIndent[item.indentLevel] = ListDisplayState(kind: .ordered, nextNumber: number + 1)
+            } else {
+                replacements[rangeKey(item.markerRange)] = normalizedBulletMarkerText(
+                    for: item.markerRange,
+                    indentLevel: item.indentLevel,
+                    in: nsStorage
+                )
+                statesByIndent[item.indentLevel] = ListDisplayState(kind: .unordered, nextNumber: 1)
+            }
+
+            previousRange = item.range
+        }
+
+        return replacements
+    }
+
+    private static func orderedMarkerText(number: Int, markerRange: NSRange, in storage: NSString) -> String {
+        guard isValid(markerRange, in: storage) else { return "\(number). " }
+        let markerText = storage.substring(with: markerRange) as NSString
+        let numberRange = markerText.range(of: #"^\d+\."#, options: .regularExpression)
+        guard numberRange.location != NSNotFound else { return "\(number). " }
+        let suffixLocation = NSMaxRange(numberRange)
+        let suffixLength = markerText.length - suffixLocation
+        let suffix = suffixLength > 0
+            ? markerText.substring(with: NSRange(location: suffixLocation, length: suffixLength))
+            : " "
+        return "\(number).\(suffix)"
+    }
+
+    private static func rangeContainsOnlyWhitespace(_ range: NSRange, in storage: NSString) -> Bool {
+        guard isValid(range, in: storage) else { return false }
+        return storage.substring(with: range)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+    }
+
+    private static func rangeKey(_ range: NSRange) -> String {
+        "\(range.location):\(range.length)"
     }
 
     private static func applyOperations(

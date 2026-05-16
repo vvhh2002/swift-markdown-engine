@@ -399,10 +399,66 @@ struct MarkdownEngineCoreTests {
             mode: .wysiwyg
         )
 
-        #expect(state.display == "• Parent\n  • Child\n57. Offset")
+        #expect(state.display == "• Parent\n  ◦ Child\n57. Offset")
         #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 2)) == NSRange(location: 0, length: 2))
         #expect(state.storageRange(forDisplayRange: NSRange(location: 11, length: 2)) == NSRange(location: 11, length: 2))
         #expect(state.storageRange(forDisplayRange: NSRange(location: 19, length: 4)) == NSRange(location: 19, length: 4))
+    }
+
+    @Test func wysiwygDisplayStateUsesHierarchicalUnorderedListMarkers() {
+        let source = """
+        + Parent
+          - Child
+            * Grandchild
+        + Next
+        """
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == """
+        • Parent
+          ◦ Child
+            ▪ Grandchild
+        • Next
+        """)
+    }
+
+    @Test func wysiwygDisplayStateRenumbersOrderedListMarkersForDisplay() {
+        let source = """
+        1. First
+        1. Second
+        """
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == """
+        1. First
+        2. Second
+        """)
+    }
+
+    @Test func wysiwygDisplayStateRespectsOrderedListStartOffsetsAfterTextBreaks() {
+        let source = """
+        Intro
+
+        57. Offset
+        1. Next
+        """
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == """
+        Intro
+
+        57. Offset
+        58. Next
+        """)
     }
 
     @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
