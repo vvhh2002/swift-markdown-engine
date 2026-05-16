@@ -29,9 +29,9 @@ struct MarkdownLists {
     }
 
     static let listRegex = try! NSRegularExpression(
-        pattern: #"^\s*((?:(\d+)\.|[-•])(?:\s+\[[ xX]\])?\s+)"#
+        pattern: #"^\s*((?:(\d+)\.|[-+*•])(?:\s+\[[ xX]\])?\s+)"#
     )
-    static let dashNoSpaceRegex = try! NSRegularExpression(pattern: #"^\s*-(?!\s)"#)
+    static let dashNoSpaceRegex = try! NSRegularExpression(pattern: #"^\s*[-+*](?!\s)"#)
     static let numberRegex = try! NSRegularExpression(pattern: #"^\s*(\d+)\.$"#)
     static let leadingWhitespaceRegex = try! NSRegularExpression(pattern: #"^\s*"#)
 
@@ -99,7 +99,7 @@ struct MarkdownLists {
         }
 
         // Bullet lists
-        let bulletListPattern = #"^([ \t]*)([-•](?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#
+        let bulletListPattern = #"^([ \t]*)([-+*•](?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#
         if let bulletListRegex = try? NSRegularExpression(pattern: bulletListPattern, options: [.anchorsMatchLines]) {
             applyListMatches(bulletListRegex.matches(in: text, options: [], range: fullRange))
         }
@@ -237,7 +237,7 @@ struct MarkdownLists {
                     MarkdownLists.performEdit(textView, replace: markerRange, with: "\t\(numberString). ")
                     return false
                 }
-                if prevChar == "-" {
+                if ["-", "+", "*"].contains(prevChar) {
                     let beforePrevIndex = insertionLocation - 2
                     let isAtLineStart: Bool = (beforePrevIndex < 0) || nsText.substring(with: NSRange(location: beforePrevIndex, length: 1)) == "\n"
                     if isAtLineStart {
@@ -331,10 +331,10 @@ struct MarkdownLists {
                 } else {
                     let prefixIndent = leadingWhitespace.isEmpty ? "  " : leadingWhitespace
                     if hasCheckbox {
-                        let bulletChar = marker.contains("•") ? "•" : "-"
+                        let bulletChar = marker.first { "-+*•".contains($0) } ?? "-"
                         newListItem = "\n" + prefixIndent + "\(bulletChar) [ ] "
                     } else {
-                        newListItem = "\n" + prefixIndent + marker + " "
+                        newListItem = "\n" + prefixIndent + "• "
                     }
                 }
                 MarkdownLists.performEdit(textView, replace: affectedCharRange, with: newListItem)

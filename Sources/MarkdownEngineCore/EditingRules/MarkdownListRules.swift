@@ -9,9 +9,9 @@ import Foundation
 
 public enum MarkdownListRules {
     public static let listRegex = try! NSRegularExpression(
-        pattern: #"^\s*((?:(\d+)\.|[-•])(?:\s+\[[ xX]\])?\s+)"#
+        pattern: #"^\s*((?:(\d+)\.|[-+*•])(?:\s+\[[ xX]\])?\s+)"#
     )
-    public static let dashNoSpaceRegex = try! NSRegularExpression(pattern: #"^\s*-(?!\s)"#)
+    public static let dashNoSpaceRegex = try! NSRegularExpression(pattern: #"^\s*[-+*](?!\s)"#)
     public static let numberRegex = try! NSRegularExpression(pattern: #"^\s*(\d+)\.$"#)
     public static let leadingWhitespaceRegex = try! NSRegularExpression(pattern: #"^\s*"#)
 
@@ -47,7 +47,9 @@ public enum MarkdownListRules {
                 : "\(whitespace)\(nextNumber). "
         }
 
-        let bulletChar = trimmedMarker.contains("•") ? "•" : "-"
+        let bulletChar = hasCheckbox
+            ? trimmedMarker.first { "-+*•".contains($0) } ?? "-"
+            : "•"
         let prefixIndent = whitespace.isEmpty ? "  " : whitespace
         return hasCheckbox
             ? "\(prefixIndent)\(bulletChar) [ ] "

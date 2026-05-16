@@ -35,7 +35,7 @@ extension MarkdownStyler {
         "\\[[^\\]\\r\\n]+\\]\\(\\)"
     ].map { try! NSRegularExpression(pattern: $0) }
     static let taskListRegex: NSRegularExpression = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
+        pattern: #"^([ \t]*)([-+*•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
         options: [.anchorsMatchLines]
     )
 }
@@ -416,7 +416,7 @@ extension MarkdownStyler {
             if token.kind.isFencedCodeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
                 continue
             }
-            if token.kind == .table || token.kind == .taskListItem || token.kind == .footnoteDefinition || token.kind == .footnoteReference {
+            if token.kind == .table || token.kind == .listItem || token.kind == .taskListItem || token.kind == .footnoteDefinition || token.kind == .footnoteReference {
                 continue
             }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) {

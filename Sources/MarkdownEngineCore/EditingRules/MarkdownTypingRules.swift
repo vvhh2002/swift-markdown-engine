@@ -138,7 +138,7 @@ public enum MarkdownTypingRules {
         let line = nsText.substring(with: lineRange)
         let fullLineRange = NSRange(location: 0, length: (line as NSString).length)
 
-        let pattern = #"^([\t ]*)((\d+)\.|-|•)\s"#
+        let pattern = #"^([\t ]*)((\d+)\.|[-+*•])\s"#
         let regex = try? NSRegularExpression(pattern: pattern)
         if let match = regex?.firstMatch(in: line, range: fullLineRange) {
             let whitespaceRange = match.range(at: 1)
@@ -327,15 +327,17 @@ public enum MarkdownTypingRules {
             )
         }
 
-        guard text.substring(with: previousCharRange) == "-" else { return nil }
+        let previousChar = text.substring(with: previousCharRange)
+        guard ["-", "+", "*"].contains(previousChar) else { return nil }
         let beforePreviousIndex = insertionLocation - 2
         let isAtLineStart = beforePreviousIndex < 0
             || text.substring(with: NSRange(location: beforePreviousIndex, length: 1)) == "\n"
         guard isAtLineStart else { return nil }
+        let replacement = "\t• "
         return MarkdownTextEdit(
             range: previousCharRange,
-            replacement: "\t• ",
-            selectedRange: NSRange(location: previousCharRange.location + 3, length: 0)
+            replacement: replacement,
+            selectedRange: NSRange(location: previousCharRange.location + (replacement as NSString).length, length: 0)
         )
     }
 

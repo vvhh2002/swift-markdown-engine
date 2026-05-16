@@ -97,6 +97,31 @@ public struct MarkdownTaskListItem: Sendable, Equatable {
     }
 }
 
+public struct MarkdownListItem: Sendable, Equatable {
+    public let range: NSRange
+    public let markerRange: NSRange
+    public let contentRange: NSRange
+    public let marker: String
+    public let orderedNumber: Int?
+    public let indentLevel: Int
+
+    public init(
+        range: NSRange,
+        markerRange: NSRange,
+        contentRange: NSRange,
+        marker: String,
+        orderedNumber: Int?,
+        indentLevel: Int
+    ) {
+        self.range = range
+        self.markerRange = markerRange
+        self.contentRange = contentRange
+        self.marker = marker
+        self.orderedNumber = orderedNumber
+        self.indentLevel = indentLevel
+    }
+}
+
 public struct MarkdownFootnote: Sendable, Equatable {
     public let id: String
     public let labelRange: NSRange

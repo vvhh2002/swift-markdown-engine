@@ -25,7 +25,11 @@ private extension MarkdownTokenizer {
         options: [.anchorsMatchLines]
     )
     static let taskListRegex = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
+        pattern: #"^([ \t]*)([-+*•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
+        options: [.anchorsMatchLines]
+    )
+    static let listItemRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-+*•]|\d+\.)([ \t]+)(.*)$"#,
         options: [.anchorsMatchLines]
     )
     static let footnoteDefinitionRegex = try! NSRegularExpression(
@@ -156,6 +160,7 @@ public enum MarkdownTokenizer {
         appendStrikethroughTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendBlockQuoteTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTaskListTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
+        appendListItemTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, existingTokens: tokens, to: &tokens)
         appendFootnoteDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTableTokens(nsText: nsText, codeTokens: fencedCodeTokens, to: &tokens)
         appendFootnoteReferenceTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, existingTokens: tokens, to: &tokens)
@@ -278,6 +283,39 @@ public enum MarkdownTokenizer {
             checkboxRange: checkboxRange,
             contentRange: token.contentRange,
             checked: checkbox.range(of: "[x]", options: [.caseInsensitive]) != nil,
+            indentLevel: MarkdownListRules.indentLevel(from: leadingWhitespace)
+        )
+    }
+
+    public static func listItem(from token: MarkdownToken, in text: String) -> MarkdownListItem? {
+        guard token.kind == .listItem,
+              let markerRange = token.markerRanges.first else { return nil }
+        let nsText = text as NSString
+        guard token.range.location >= 0,
+              NSMaxRange(token.range) <= nsText.length,
+              markerRange.location >= 0,
+              NSMaxRange(markerRange) <= nsText.length else { return nil }
+
+        let line = nsText.substring(with: token.range)
+        let fullRange = NSRange(location: 0, length: (line as NSString).length)
+        let leadingWhitespaceRange = MarkdownListRules.leadingWhitespaceRegex
+            .firstMatch(in: line, range: fullRange)?
+            .range ?? NSRange(location: 0, length: 0)
+        let leadingWhitespace = (line as NSString).substring(with: leadingWhitespaceRange)
+        let marker = nsText.substring(with: markerRange)
+            .trimmingCharacters(in: .whitespaces)
+        let orderedNumber: Int?
+        if marker.hasSuffix(".") {
+            orderedNumber = Int(marker.dropLast())
+        } else {
+            orderedNumber = nil
+        }
+        return MarkdownListItem(
+            range: token.range,
+            markerRange: markerRange,
+            contentRange: token.contentRange,
+            marker: marker,
+            orderedNumber: orderedNumber,
             indentLevel: MarkdownListRules.indentLevel(from: leadingWhitespace)
         )
     }
@@ -410,6 +448,44 @@ private extension MarkdownTokenizer {
                 range: tokenRange,
                 contentRange: contentRange,
                 markerRanges: [match.range(at: 2), checkboxRange]
+            ))
+        }
+    }
+
+    static func appendListItemTokens(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        existingTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        for match in listItemRegex.matches(in: text, options: [], range: fullRange) {
+            let prefixRange = match.range(at: 0)
+            guard !MarkdownDetection.isInsideCodeBlock(range: prefixRange, codeTokens: codeTokens) else { continue }
+            guard !existingTokens.contains(where: {
+                ($0.kind == .horizontalRule || $0.kind == .taskListItem)
+                    && NSIntersectionRange($0.range, prefixRange).length > 0
+            }) else { continue }
+
+            let lineRange = nsText.lineRange(for: prefixRange)
+            let tokenRange = contentRangeExcludingLineEnding(lineRange, in: nsText)
+            let markerRange = match.range(at: 2)
+            var contentStart = NSMaxRange(match.range(at: 3))
+            while contentStart < NSMaxRange(tokenRange),
+                  isHorizontalWhitespace(nsText.character(at: contentStart)) {
+                contentStart += 1
+            }
+            let markerSyntaxRange = NSRange(
+                location: markerRange.location,
+                length: max(0, contentStart - markerRange.location)
+            )
+            let contentRange = NSRange(location: contentStart, length: max(0, NSMaxRange(tokenRange) - contentStart))
+            tokens.append(MarkdownToken(
+                kind: .listItem,
+                range: tokenRange,
+                contentRange: contentRange,
+                markerRanges: [markerSyntaxRange]
             ))
         }
     }

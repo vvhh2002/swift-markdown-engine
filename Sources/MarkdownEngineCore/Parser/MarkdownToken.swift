@@ -32,6 +32,7 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case blockQuote
     case inlineCode
     case table
+    case listItem
     case taskListItem
     case footnoteDefinition
     case footnoteReference

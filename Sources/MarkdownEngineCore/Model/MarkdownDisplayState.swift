@@ -313,6 +313,13 @@ public enum MarkdownDisplayService {
         }
     }
 
+    private static func normalizedBulletMarkerText(for markerRange: NSRange, in storage: NSString) -> String {
+        guard isValid(markerRange, in: storage) else { return "• " }
+        let markerText = storage.substring(with: markerRange)
+        let suffix = String(markerText.dropFirst())
+        return suffix.isEmpty ? "• " : "•\(suffix)"
+    }
+
     private static func buildDisplayState(
         storageText: String,
         mode: MarkdownEditingMode,
@@ -380,6 +387,15 @@ public enum MarkdownDisplayService {
                     }
                 case .footnoteReference:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))
+                case .listItem:
+                    if let item = MarkdownTokenizer.listItem(from: token, in: storageText),
+                       item.orderedNumber == nil {
+                        operations.append(DisplayOperation(
+                            storageRange: item.markerRange,
+                            replacement: normalizedBulletMarkerText(for: item.markerRange, in: nsStorage),
+                            kind: nil
+                        ))
+                    }
                 case .taskListItem, .footnoteDefinition:
                     break
                 }

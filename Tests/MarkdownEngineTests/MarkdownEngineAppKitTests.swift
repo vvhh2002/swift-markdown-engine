@@ -57,6 +57,34 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[4].attributes[.strikethroughColor] is NSColor)
     }
 
+    @Test func appKitStylerKeepsCommonMarkListMarkersVisible() {
+        let text = "+ First\n* Star\n57. Offset"
+        let ranges = MarkdownStyler.styleAttributes(
+            text: text,
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            configuration: .default
+        )
+        let markerRanges = [
+            NSRange(location: 0, length: 2),
+            NSRange(location: 8, length: 2),
+            NSRange(location: 15, length: 4)
+        ]
+
+        for markerRange in markerRanges {
+            #expect(ranges.contains {
+                $0.range == markerRange
+                    && $0.attributes[.foregroundColor] is NSColor
+            })
+            #expect(!ranges.contains {
+                $0.range == markerRange
+                    && $0.attributes[.kern] != nil
+            })
+        }
+    }
+
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])

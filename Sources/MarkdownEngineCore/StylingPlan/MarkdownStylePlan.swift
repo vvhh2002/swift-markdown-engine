@@ -200,6 +200,7 @@ public enum MarkdownStylePlanner {
             to: &plan
         )
         appendTables(text: text, tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
+        appendListItems(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, scope: scope, to: &plan)
         appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         appendTaskCheckboxes(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, scope: scope, to: &plan)
@@ -480,6 +481,27 @@ public enum MarkdownStylePlanner {
                 range: item.checkboxRange,
                 styles: [.imageAttachment(.taskCheckbox(checked: item.checked))]
             ))
+        }
+    }
+
+    private static func appendListItems(
+        text: String,
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        configuration: MarkdownCoreConfiguration,
+        scope: MarkdownStyleScope,
+        to plan: inout [StyledRangePlan]
+    ) {
+        guard configuration.lists.helpersEnabled else { return }
+        for token in tokens where token.kind == .listItem {
+            if !scope.includes(token.range) { continue }
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            guard let item = MarkdownTokenizer.listItem(from: token, in: text) else { continue }
+            plan.append(StyledRangePlan(
+                range: token.range,
+                styles: [.paragraph(.list(indentLevel: item.indentLevel, checked: nil))]
+            ))
+            plan.append(StyledRangePlan(range: item.markerRange, styles: [.mutedText]))
         }
     }
 

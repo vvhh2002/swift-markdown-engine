@@ -190,6 +190,56 @@ struct MarkdownEngineCoreTests {
         #expect((text as NSString).substring(with: footnote.contentRange) == "Footnote body")
     }
 
+    @Test func tokenizerParsesCommonMarkListMarkersAndOrderedOffsets() throws {
+        let text = "+ \n" + """
+        + Create a list by starting a line with `+`, `-`, or `*`
+        + Sub-lists are made by indenting 2 spaces:
+          - Marker character change forces new list start:
+            * Ac tristique libero volutpat at
+            + Facilisis in pretium nisl aliquet
+            - Nulla volutpat aliquam velit
+        + Very easy!
+
+        1. Lorem ipsum dolor sit amet
+        2. Consectetur adipiscing elit
+        3. Integer molestie lorem at massa
+
+        1. You can use sequential numbers...
+        1. ...or keep all the numbers as `1.`
+
+        57. foo
+        1. bar
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind == .listItem }
+        let items = try tokens.map { token in
+            try #require(MarkdownTokenizer.listItem(from: token, in: text))
+        }
+
+        #expect(items.count == 15)
+        #expect(items.first?.marker == "+")
+        #expect(items.first?.contentRange.length == 0)
+        #expect(items.map(\.marker).contains("+"))
+        #expect(items.map(\.marker).contains("-"))
+        #expect(items.map(\.marker).contains("*"))
+        #expect(Array(items.compactMap(\.orderedNumber).suffix(2)) == [57, 1])
+        #expect(items.contains { $0.marker == "*" && $0.indentLevel == 2 })
+    }
+
+    @Test func tokenizerParsesTaskListsWithAllBulletMarkers() throws {
+        let text = """
+        + [ ] plus task
+        * [x] star task
+        - [ ] dash task
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind == .taskListItem }
+        let items = try tokens.map { token in
+            try #require(MarkdownTokenizer.taskListItem(from: token, in: text))
+        }
+
+        #expect(items.count == 3)
+        #expect(items.map(\.checked) == [false, true, false])
+    }
+
     @Test func tokenizerParsesMultiRowGFMTableExample() throws {
         let text = """
         | Option | Description |
@@ -304,6 +354,19 @@ struct MarkdownEngineCoreTests {
         #expect(firstSegment.displayRange == NSRange(location: 0, length: 1))
         #expect(firstSegment.storageRange == NSRange(location: 0, length: 3))
         #expect(firstSegment.kind == .atom(.horizontalRule))
+    }
+
+    @Test func wysiwygDisplayStateNormalizesUnorderedListMarkers() {
+        let source = "+ Parent\n  * Child\n57. Offset"
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == "• Parent\n  • Child\n57. Offset")
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 2)) == NSRange(location: 0, length: 2))
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 11, length: 2)) == NSRange(location: 11, length: 2))
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 19, length: 4)) == NSRange(location: 19, length: 4))
     }
 
     @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
@@ -489,6 +552,39 @@ struct MarkdownEngineCoreTests {
         #expect(plans.contains {
             $0.range == NSRange(location: 20, length: 6)
                 && $0.styles.contains(.strikethrough)
+        })
+    }
+
+    @Test func stylePlannerEmitsRegularListParagraphAndMarkerStyles() {
+        let text = "+ Parent\n  * Child\n57. Offset"
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 8)
+                && $0.styles.contains(.paragraph(.list(indentLevel: 0, checked: nil)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 9, length: 9)
+                && $0.styles.contains(.paragraph(.list(indentLevel: 1, checked: nil)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 19, length: 10)
+                && $0.styles.contains(.paragraph(.list(indentLevel: 0, checked: nil)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 2)
+                && $0.styles.contains(.mutedText)
+                && !$0.styles.contains(.font(.hiddenMarker))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 11, length: 2)
+                && $0.styles.contains(.mutedText)
+                && !$0.styles.contains(.font(.hiddenMarker))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 19, length: 4)
+                && $0.styles.contains(.mutedText)
+                && !$0.styles.contains(.font(.hiddenMarker))
         })
     }
 
@@ -1186,6 +1282,10 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "  • item") == "  • ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "- item") == "  • ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "+ item") == "  • ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "  * item") == "  • ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "57. foo") == "58. ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "- [x] item") == "  - [ ] ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "3. [ ] item") == "4. [ ] ")
     }
@@ -1222,6 +1322,26 @@ struct MarkdownEngineCoreTests {
         ))
 
         #expect(try #require(MarkdownTypingRules.edit(
+            for: "+",
+            affectedRange: NSRange(location: 1, length: 0),
+            replacement: " "
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 1),
+            replacement: "\t• ",
+            selectedRange: NSRange(location: 3, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "*",
+            affectedRange: NSRange(location: 1, length: 0),
+            replacement: " "
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 1),
+            replacement: "\t• ",
+            selectedRange: NSRange(location: 3, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
             for: "```swift",
             affectedRange: NSRange(location: 8, length: 0),
             replacement: "\n"
@@ -1239,6 +1359,16 @@ struct MarkdownEngineCoreTests {
             range: NSRange(location: 10, length: 0),
             replacement: "\n  - [ ] ",
             selectedRange: NSRange(location: 19, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.edit(
+            for: "57. foo",
+            affectedRange: NSRange(location: 7, length: 0),
+            replacement: "\n"
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 7, length: 0),
+            replacement: "\n58. ",
+            selectedRange: NSRange(location: 12, length: 0)
         ))
 
         #expect(try #require(MarkdownTypingRules.edit(
@@ -1292,6 +1422,15 @@ struct MarkdownEngineCoreTests {
 
         #expect(try #require(MarkdownTypingRules.backtabEdit(
             for: "    - item",
+            selectedRange: NSRange(location: 6, length: 0)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 2),
+            replacement: "",
+            selectedRange: NSRange(location: 4, length: 0)
+        ))
+
+        #expect(try #require(MarkdownTypingRules.backtabEdit(
+            for: "    * item",
             selectedRange: NSRange(location: 6, length: 0)
         )) == MarkdownTextEdit(
             range: NSRange(location: 0, length: 2),
