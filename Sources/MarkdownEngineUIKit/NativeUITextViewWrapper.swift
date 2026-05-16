@@ -1174,6 +1174,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     ]
                 )
             }
+            if let name = bus.selectionTableEditAvailabilityDidChange {
+                let availability = MarkdownTableEditingRules.availability(
+                    for: formatting.text,
+                    selectedRange: formatting.selection
+                )
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: [
+                        MarkdownTableEditAvailability.notificationUserInfoKey: availability,
+                        MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
+                        MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
+                    ]
+                )
+            }
         }
     }
 }

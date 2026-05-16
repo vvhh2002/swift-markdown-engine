@@ -45,6 +45,7 @@ public struct MarkdownEditorBus: Sendable {
     public var applyTableEditRequest: Notification.Name?
     public var selectionBoldDidChange: Notification.Name?
     public var selectionItalicDidChange: Notification.Name?
+    public var selectionTableEditAvailabilityDidChange: Notification.Name?
     public var findScrollToRange: Notification.Name?
     public var findClearHighlights: Notification.Name?
 
@@ -55,6 +56,7 @@ public struct MarkdownEditorBus: Sendable {
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
+        selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
         findClearHighlights: Notification.Name? = nil
     ) {
@@ -64,6 +66,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
+        self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
         self.findScrollToRange = findScrollToRange
         self.findClearHighlights = findClearHighlights
     }

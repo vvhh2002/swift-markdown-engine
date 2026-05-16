@@ -157,6 +157,58 @@ struct MarkdownEngineAppKitTests {
         #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
     }
 
+    @MainActor
+    @Test func appKitSelectionPostsTableEditAvailability() throws {
+        let availabilityName = Notification.Name("table.availability.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: availabilityName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = ""
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionTableEditAvailabilityDidChange: availabilityName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus)
+        )
+
+        let text = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """
+        let textView = NSTextView()
+        textView.string = text
+        textView.setSelectedRange((text as NSString).range(of: "A"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let availability = try #require(
+            userInfo[MarkdownTableEditAvailability.notificationUserInfoKey] as? MarkdownTableEditAvailability
+        )
+        let rawValues = try #require(
+            userInfo[MarkdownTableEditAvailability.availableCommandsUserInfoKey] as? [String]
+        )
+
+        #expect(availability.canApply(.deleteRow))
+        #expect(rawValues.contains(MarkdownTableEditCommand.deleteRow.rawValue))
+        #expect(userInfo[MarkdownTableEditAvailability.isInTableUserInfoKey] as? Bool == true)
+    }
+
     @Test func appKitStyleApplierMapsMermaidDiagramAttachment() {
         let baseFont = NSFont.systemFont(ofSize: 14)
         let request = MermaidDiagramRequest(source: "graph TD\nA --> B")
@@ -249,5 +301,9 @@ private final class CountingAppKitMermaidRenderer: MermaidDiagramRenderer, @unch
         let size = CGSize(width: 48, height: 24)
         return MermaidRenderResult(image: NSImage(size: size), size: size)
     }
+}
+
+private final class NotificationUserInfoCapture: @unchecked Sendable {
+    var userInfo: [AnyHashable: Any]?
 }
 #endif

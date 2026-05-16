@@ -165,6 +165,14 @@ public struct MarkdownEditorBus: Sendable {
     public var selectionBoldDidChange: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isItalic"] as? Bool`.
     public var selectionItalicDidChange: Notification.Name?
+    /// Posted by the engine after every selection change with table-command
+    /// availability for the current selection.
+    /// User info includes:
+    /// - `MarkdownTableEditAvailability.notificationUserInfoKey` as
+    ///   ``MarkdownTableEditAvailability``
+    /// - `MarkdownTableEditAvailability.availableCommandsUserInfoKey` as `[String]`
+    /// - `MarkdownTableEditAvailability.isInTableUserInfoKey` as `Bool`
+    public var selectionTableEditAvailabilityDidChange: Notification.Name?
     /// Posted by the host UI to scroll an in-document find match into view
     /// and highlight all matches. Expected `userInfo["range"] as? NSRange`,
     /// `userInfo["currentIndex"] as? Int`, `userInfo["allRanges"] as? [NSRange]`.
@@ -179,6 +187,7 @@ public struct MarkdownEditorBus: Sendable {
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
+        selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
         findClearHighlights: Notification.Name? = nil
     ) {
@@ -188,6 +197,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
+        self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
         self.findScrollToRange = findScrollToRange
         self.findClearHighlights = findClearHighlights
     }

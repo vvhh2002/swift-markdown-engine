@@ -90,6 +90,7 @@ struct MarkdownEngineDecouplingTests {
         #expect(bus.applyTableEditRequest == nil)
         #expect(bus.selectionBoldDidChange == nil)
         #expect(bus.selectionItalicDidChange == nil)
+        #expect(bus.selectionTableEditAvailabilityDidChange == nil)
         #expect(bus.findScrollToRange == nil)
         #expect(bus.findClearHighlights == nil)
     }

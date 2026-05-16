@@ -504,6 +504,23 @@ extension NativeTextViewCoordinator {
                 userInfo: ["isItalic": isSelectionItalic(in: nsText, range: selRange)]
             )
         }
+        if let name = bus.selectionTableEditAvailabilityDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let availability = MarkdownTableEditingRules.availability(
+                for: sourceText,
+                selectedRange: sourceSelection
+            )
+            center.post(
+                name: name,
+                object: nil,
+                userInfo: [
+                    MarkdownTableEditAvailability.notificationUserInfoKey: availability,
+                    MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
+                    MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
+                ]
+            )
+        }
     }
 
     func handleBacktab(_ textView: NSTextView) -> Bool {

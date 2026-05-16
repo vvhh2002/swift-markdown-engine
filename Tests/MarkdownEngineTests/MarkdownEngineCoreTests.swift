@@ -555,6 +555,42 @@ struct MarkdownEngineCoreTests {
         #expect(edit.replacement == "\n|  |  |")
     }
 
+    @Test func tableEditAvailabilityReportsApplicableCommands() {
+        let text = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """
+        let nsText = text as NSString
+        let bodyAvailability = MarkdownTableEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "A")
+        )
+
+        #expect(bodyAvailability.isInTable)
+        #expect(bodyAvailability.canApply(.insertRowAbove))
+        #expect(bodyAvailability.canApply(.insertRowBelow))
+        #expect(bodyAvailability.canApply(.deleteRow))
+        #expect(bodyAvailability.canApply(.insertColumnAfter))
+        #expect(bodyAvailability.canApply(.deleteColumn))
+        #expect(bodyAvailability.availableCommandRawValues.contains("deleteRow"))
+
+        let headerAvailability = MarkdownTableEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "Name")
+        )
+        #expect(headerAvailability.isInTable)
+        #expect(!headerAvailability.canApply(.deleteRow))
+        #expect(headerAvailability.canApply(.deleteColumn))
+
+        let plainAvailability = MarkdownTableEditingRules.availability(
+            for: "plain text",
+            selectedRange: NSRange(location: 0, length: 0)
+        )
+        #expect(!plainAvailability.isInTable)
+        #expect(plainAvailability.availableCommands.isEmpty)
+    }
+
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {
         let source = "| Name | Count |\n| --- | --- |\n|  |  |"
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)

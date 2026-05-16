@@ -7,7 +7,7 @@
 
 import Foundation
 
-public enum MarkdownTableEditCommand: String, Sendable, Equatable, CaseIterable {
+public enum MarkdownTableEditCommand: String, Sendable, Equatable, Hashable, CaseIterable {
     case insertRowAbove
     case insertRowBelow
     case deleteRow
@@ -29,7 +29,66 @@ public enum MarkdownTableEditCommand: String, Sendable, Equatable, CaseIterable 
     }
 }
 
+public struct MarkdownTableEditAvailability: Sendable, Equatable {
+    public static let notificationUserInfoKey = "tableEditAvailability"
+    public static let availableCommandsUserInfoKey = "availableCommands"
+    public static let isInTableUserInfoKey = "isInTable"
+
+    public let availableCommands: Set<MarkdownTableEditCommand>
+
+    public var isInTable: Bool {
+        !availableCommands.isEmpty
+    }
+
+    public var availableCommandRawValues: [String] {
+        MarkdownTableEditCommand.allCases
+            .filter { availableCommands.contains($0) }
+            .map(\.rawValue)
+    }
+
+    public init(availableCommands: Set<MarkdownTableEditCommand>) {
+        self.availableCommands = availableCommands
+    }
+
+    public func canApply(_ command: MarkdownTableEditCommand) -> Bool {
+        availableCommands.contains(command)
+    }
+
+    public static let none = MarkdownTableEditAvailability(availableCommands: [])
+}
+
 public enum MarkdownTableEditingRules {
+    public static func availability(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTableEditAvailability {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange) else {
+            return .none
+        }
+
+        let columnCount = max(
+            located.structure.columns.count,
+            located.flattenedCells.map(\.columnIndex).max().map { $0 + 1 } ?? 0
+        )
+        var commands: Set<MarkdownTableEditCommand> = [
+            .insertRowAbove,
+            .insertRowBelow,
+            .insertColumnAfter
+        ]
+        if located.cell.rowIndex > 0 {
+            commands.insert(.deleteRow)
+        }
+        if columnCount > 1 {
+            commands.insert(.deleteColumn)
+        }
+        return MarkdownTableEditAvailability(availableCommands: commands)
+    }
+
     public static func edit(
         for text: String,
         selectedRange: NSRange,
