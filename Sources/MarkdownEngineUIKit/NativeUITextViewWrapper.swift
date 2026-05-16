@@ -467,12 +467,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             interaction: UITextItemInteraction
         ) -> Bool {
             if let target = UIKitMarkdownLink.wikiLinkID(from: URL) {
+                focusAndRevealWikiLink(in: textView, characterRange: characterRange)
                 isWikiLinkActive = false
                 onInlineSelectionChange?(nil)
                 onLinkClick?(target)
                 return false
             }
             return true
+        }
+
+        private func focusAndRevealWikiLink(in textView: UITextView, characterRange: NSRange) {
+            let documentLength = ((textView.text ?? "") as NSString).length
+            let start = min(max(characterRange.location, 0), documentLength)
+            let end = min(max(NSMaxRange(characterRange), start), documentLength)
+            let revealRange = NSRange(location: start, length: max(0, end - start))
+
+            textView.becomeFirstResponder()
+            textView.scrollRangeToVisible(revealRange)
+            textView.selectedRange = NSRange(location: end, length: 0)
         }
 
         public func textView(

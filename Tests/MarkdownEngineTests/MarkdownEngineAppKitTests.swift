@@ -61,15 +61,18 @@ struct MarkdownEngineAppKitTests {
         var storageText = ""
         var isWikiLinkActive = true
         var openedTarget: String?
+        var inlineSelectionCleared = false
         let coordinator = NativeTextViewCoordinator(
             text: Binding(get: { storageText }, set: { storageText = $0 }),
             fontName: NSFont.systemFont(ofSize: 14).fontName,
             fontSize: 14,
             isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
             onLinkClick: { openedTarget = $0 },
-            onInlineSelectionChange: nil
+            onInlineSelectionChange: { state in
+                inlineSelectionCleared = state == nil
+            }
         )
-        let textView = NSTextView()
+        let textView = TrackingTextView()
         textView.string = "Node"
         textView.textStorage?.addAttributes(
             [.wikiLinkID: "node-id", .link: "Node"],
@@ -81,7 +84,10 @@ struct MarkdownEngineAppKitTests {
 
         #expect(handled)
         #expect(!isWikiLinkActive)
+        #expect(inlineSelectionCleared)
         #expect(openedTarget == "node-id")
+        #expect(textView.scrolledRange == NSRange(location: 0, length: 4))
+        #expect(textView.selectedRange() == NSRange(location: 4, length: 0))
     }
 
     @MainActor
@@ -1147,5 +1153,13 @@ private final class CountingAppKitMermaidRenderer: MermaidDiagramRenderer, @unch
 
 private final class NotificationUserInfoCapture: @unchecked Sendable {
     var userInfo: [AnyHashable: Any]?
+}
+
+private final class TrackingTextView: NSTextView {
+    var scrolledRange: NSRange?
+
+    override func scrollRangeToVisible(_ range: NSRange) {
+        scrolledRange = range
+    }
 }
 #endif

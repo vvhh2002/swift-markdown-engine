@@ -503,12 +503,45 @@ extension NativeTextViewCoordinator {
         guard let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) else {
             return false
         }
-        // Direkt deaktivieren, bevor der Navigation-Callback läuft.
+        focusAndRevealClickedWikiLink(in: textView, at: charIndex)
         self.isWikiLinkActive = false
+        self.onInlineSelectionChange?(nil)
         DispatchQueue.main.async {
             self.onLinkClick?(target)
         }
         return true
+    }
+
+    private func focusAndRevealClickedWikiLink(in textView: NSTextView, at charIndex: Int) {
+        let documentLength = (textView.string as NSString).length
+
+        let revealRange: NSRange
+        if documentLength > 0,
+           let storage = textView.textStorage {
+            let safeIndex = min(max(charIndex, 0), documentLength - 1)
+            var effectiveRange = NSRange(location: NSNotFound, length: 0)
+            let hasWikiID = storage.attribute(.wikiLinkID, at: safeIndex, effectiveRange: &effectiveRange) != nil
+            if !hasWikiID {
+                effectiveRange = NSRange(location: NSNotFound, length: 0)
+                let hasLink = storage.attribute(.link, at: safeIndex, effectiveRange: &effectiveRange) != nil
+                if !hasLink {
+                    effectiveRange = NSRange(location: NSNotFound, length: 0)
+                }
+            }
+            if effectiveRange.location != NSNotFound, effectiveRange.length > 0 {
+                revealRange = effectiveRange
+            } else {
+                revealRange = NSRange(location: min(max(charIndex, 0), documentLength), length: 0)
+            }
+        } else {
+            revealRange = NSRange(location: 0, length: 0)
+        }
+
+        textView.window?.makeFirstResponder(textView)
+        textView.scrollRangeToVisible(revealRange)
+
+        let caretLocation = min(max(NSMaxRange(revealRange), 0), documentLength)
+        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
     }
 
     func updateSelectionStates(_ tv: NSTextView) {

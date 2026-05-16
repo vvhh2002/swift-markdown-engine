@@ -103,9 +103,11 @@ struct MarkdownEngineUIKitTests {
             }
         )
         let url = try #require(UIKitMarkdownLink.wikiLinkURL(id: "node 1"))
+        let textView = NativeUITextView()
+        textView.text = "Node"
 
         let shouldOpen = coordinator.textView(
-            NativeUITextView(),
+            textView,
             shouldInteractWith: url,
             in: NSRange(location: 0, length: 4),
             interaction: .invokeDefaultAction
@@ -115,6 +117,7 @@ struct MarkdownEngineUIKitTests {
         #expect(!isWikiLinkActive)
         #expect(inlineSelectionCleared)
         #expect(openedTarget == "node 1")
+        #expect(textView.selectedRange == NSRange(location: 4, length: 0))
     }
 
     @MainActor
