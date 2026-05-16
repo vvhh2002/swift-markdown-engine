@@ -66,7 +66,7 @@ The package ships multiple library products — add only what you need:
 | `MarkdownEngineCore` | You want parser/token/style-plan/wiki-link/list-rule logic without AppKit or UIKit. |
 | `MarkdownEngineAppKit` | You want the native macOS editor adapter directly. |
 | `MarkdownEngineUIKit` | You want the iOS/iPadOS `UITextView` adapter MVP. |
-| `MarkdownEngine` | You want the legacy macOS import surface. Re-exports AppKit + Core. |
+| `MarkdownEngine` | You want the unified SwiftUI `MarkdownEditor` facade. Re-exports the AppKit adapter on macOS and the UIKit adapter on iOS/iPadOS. |
 | `MarkdownEngineCodeBlocks` | You want the AppKit/UIKit HighlighterSwift bridges. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
 | `MarkdownEngineLatex` | You want the AppKit/UIKit SwiftMath bridges. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
 
@@ -80,7 +80,7 @@ struct EditorScreen: View {
     @State private var text: String = "# Hello, *world*"
 
     var body: some View {
-        NativeTextViewWrapper(text: $text)
+        MarkdownEditor(text: $text)
     }
 }
 ```
@@ -88,17 +88,19 @@ struct EditorScreen: View {
 That's it. See [Customization](#customization) below for syntax
 highlighting, themes, wiki-link state, and more.
 
-For iOS/iPadOS, import `MarkdownEngineUIKit` and use `NativeUITextViewWrapper`:
+If you need the platform adapters directly, import `MarkdownEngineAppKit`
+or `MarkdownEngineUIKit` and use `NativeTextViewWrapper` /
+`NativeUITextViewWrapper`:
 
 ```swift
 import SwiftUI
-import MarkdownEngineUIKit
+import MarkdownEngineAppKit
 
 struct EditorScreen: View {
     @State private var text: String = "# Hello, *world*"
 
     var body: some View {
-        NativeUITextViewWrapper(text: $text)
+        NativeTextViewWrapper(text: $text)
     }
 }
 ```
@@ -236,12 +238,12 @@ configuration.lists.helpersEnabled = false
 
 ### Wiki-Links & Replacement State
 
-Two optional bindings on `NativeTextViewWrapper` let you observe
-wiki-link state and push inline replacements programmatically. Pass
-only what you need — each is independent and defaults to a no-op:
+Two optional bindings on `MarkdownEditor` and the native wrappers let
+you observe wiki-link state and push inline replacements programmatically.
+Pass only what you need — each is independent and defaults to a no-op:
 
 ```swift
-NativeTextViewWrapper(
+MarkdownEditor(
     text: $text,
     isWikiLinkActive: $isWikiLinkActive,
     pendingInlineReplacement: $pendingReplacement

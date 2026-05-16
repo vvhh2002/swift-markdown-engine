@@ -44,7 +44,11 @@ let package = Package(
         ),
         .target(
             name: "MarkdownEngine",
-            dependencies: ["MarkdownEngineAppKit", "MarkdownEngineCore"]
+            dependencies: [
+                "MarkdownEngineCore",
+                .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
+            ]
         ),
         .target(
             name: "MarkdownEngineCodeBlocks",
