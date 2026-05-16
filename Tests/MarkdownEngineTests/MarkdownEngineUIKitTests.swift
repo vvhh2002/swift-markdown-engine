@@ -85,8 +85,10 @@ struct MarkdownEngineUIKitTests {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
+        let tableName = Notification.Name("format.table")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyTableEditRequest: tableName,
             findScrollToRange: scrollName,
             findClearHighlights: clearName
         )
@@ -97,6 +99,7 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyTableEditRequest == tableName)
         #expect(services.bus.findScrollToRange == scrollName)
         #expect(services.bus.findClearHighlights == clearName)
         #expect(theme.findMatchHighlight.isEqual(UIColor.systemGreen))

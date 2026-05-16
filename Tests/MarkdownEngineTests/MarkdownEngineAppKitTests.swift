@@ -120,6 +120,43 @@ struct MarkdownEngineAppKitTests {
         #expect(textView.selectedRange().length == 0)
     }
 
+    @MainActor
+    @Test func appKitTableEditNotificationAppliesCommand() throws {
+        var storageText = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Count"))
+        coordinator.textView = textView
+
+        coordinator.handleTableEditNotification(Notification(
+            name: Notification.Name("table.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.insertColumnAfter.rawValue
+            ]
+        ))
+
+        #expect(storageText.contains("| Name | Count |  |"))
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+    }
+
     @Test func appKitStyleApplierMapsMermaidDiagramAttachment() {
         let baseFont = NSFont.systemFont(ofSize: 14)
         let request = MermaidDiagramRequest(source: "graph TD\nA --> B")

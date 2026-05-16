@@ -274,7 +274,7 @@ extension NativeTextViewWrapper.Coordinator {
         applyTableEdit(.deleteColumn, actionName: "Delete Table Column")
     }
 
-    private func applyTableEdit(_ command: MarkdownTableEditCommand, actionName: String) {
+    func applyTableEdit(_ command: MarkdownTableEditCommand, actionName: String) {
         guard let tv = textView else { return }
         let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
             MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)

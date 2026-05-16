@@ -535,6 +535,26 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownTableEditingRules.deleteColumnEdit(for: "| Only |\n| --- |", selectedRange: NSRange(location: 2, length: 4)) == nil)
     }
 
+    @Test func tableEditCommandDispatchesAndDecodesNotificationValues() throws {
+        let text = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """
+        let selectedRange = (text as NSString).range(of: "A")
+
+        #expect(MarkdownTableEditCommand(userInfoValue: MarkdownTableEditCommand.insertRowBelow) == .insertRowBelow)
+        #expect(MarkdownTableEditCommand(userInfoValue: "deleteColumn") == .deleteColumn)
+        #expect(MarkdownTableEditCommand(userInfoValue: "unknown") == nil)
+
+        let edit = try #require(MarkdownTableEditingRules.edit(
+            for: text,
+            selectedRange: selectedRange,
+            command: .insertRowBelow
+        ))
+        #expect(edit.replacement == "\n|  |  |")
+    }
+
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {
         let source = "| Name | Count |\n| --- | --- |\n|  |  |"
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)

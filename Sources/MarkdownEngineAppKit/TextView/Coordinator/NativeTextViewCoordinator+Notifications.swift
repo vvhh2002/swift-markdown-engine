@@ -29,6 +29,15 @@ extension NativeTextViewCoordinator {
         didMarkdownHeading(item)
     }
 
+    @objc func handleTableEditNotification(_ notification: Notification) {
+        guard let command = MarkdownTableEditCommand(
+            userInfoValue: notification.userInfo?[MarkdownTableEditCommand.notificationUserInfoKey]
+        ) else {
+            return
+        }
+        applyTableEdit(command, actionName: actionName(for: command))
+    }
+
     @objc func handleAppearanceChange(_ notification: Notification) {
         guard let tv = textView else { return }
         // Only react if the notification came from our own text view or from nil (system-wide)
@@ -37,5 +46,18 @@ extension NativeTextViewCoordinator {
         }
         let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
         restyleTextView(tv, paragraphCandidates: [fullRange])
+    }
+
+    private func actionName(for command: MarkdownTableEditCommand) -> String {
+        switch command {
+        case .insertRowAbove, .insertRowBelow:
+            return "Insert Table Row"
+        case .deleteRow:
+            return "Delete Table Row"
+        case .insertColumnAfter:
+            return "Insert Table Column"
+        case .deleteColumn:
+            return "Delete Table Column"
+        }
     }
 }

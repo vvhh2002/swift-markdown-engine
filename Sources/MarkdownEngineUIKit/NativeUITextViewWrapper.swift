@@ -241,6 +241,23 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyTableEditRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView,
+                          let command = MarkdownTableEditCommand(
+                            userInfoValue: notification.userInfo?[MarkdownTableEditCommand.notificationUserInfoKey]
+                          ) else { return }
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)
+                    }, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.findScrollToRange {
                 let token = center.addObserver(
                     forName: name,

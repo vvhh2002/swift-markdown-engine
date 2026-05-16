@@ -7,12 +7,26 @@
 
 import Foundation
 
-public enum MarkdownTableEditCommand: Sendable, Equatable {
+public enum MarkdownTableEditCommand: String, Sendable, Equatable, CaseIterable {
     case insertRowAbove
     case insertRowBelow
     case deleteRow
     case insertColumnAfter
     case deleteColumn
+
+    public static let notificationUserInfoKey = "command"
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownTableEditCommand {
+            self = command
+            return
+        }
+        guard let rawValue = value as? String,
+              let command = MarkdownTableEditCommand(rawValue: rawValue) else {
+            return nil
+        }
+        self = command
+    }
 }
 
 public enum MarkdownTableEditingRules {
