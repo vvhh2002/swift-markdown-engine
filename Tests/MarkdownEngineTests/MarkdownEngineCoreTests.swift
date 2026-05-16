@@ -297,6 +297,84 @@ struct MarkdownEngineCoreTests {
         #expect((text as NSString).substring(with: structure.rows[3].cells[0].contentRange) == "ext")
     }
 
+    @Test func tokenizerNormalizesGFMTableRowsToColumnCount() throws {
+        let text = """
+        | A | B |
+        |---|---|
+        | one |
+        | x | y | z |
+        """
+        let table = try #require(MarkdownTokenizer.parseTokens(in: text).first { $0.kind == .table })
+        let structure = try #require(MarkdownTokenizer.tableStructure(from: table, in: text))
+        let nsText = text as NSString
+
+        #expect(structure.bodyRanges.count == 2)
+        #expect(structure.rows.allSatisfy { $0.cells.count == 2 })
+        #expect(nsText.substring(with: structure.rows[1].cells[0].contentRange) == "one")
+        #expect(structure.rows[1].cells[1].contentRange.length == 0)
+        #expect(nsText.substring(with: structure.rows[2].cells[1].contentRange) == "y")
+    }
+
+    @Test func markdownSourceMapRoundtripsUTF8ColumnsToNSRanges() throws {
+        let text = """
+        😀 alpha
+        第二行 value
+        """
+        let nsText = text as NSString
+        let sourceMap = MarkdownSourceMap(text: text)
+
+        let alphaRange = nsText.range(of: "alpha")
+        let alphaSourceRange = sourceMap.sourceRange(for: alphaRange)
+        #expect(alphaSourceRange.start.line == 1)
+        #expect(alphaSourceRange.start.columnUTF8 == 5)
+        #expect(sourceMap.nsRange(from: alphaSourceRange) == alphaRange)
+
+        let cjkRange = nsText.range(of: "第二")
+        let cjkSourceRange = sourceMap.sourceRange(for: cjkRange)
+        #expect(cjkSourceRange.start.line == 2)
+        #expect(cjkSourceRange.start.columnUTF8 == 0)
+        #expect(sourceMap.nsRange(from: cjkSourceRange) == cjkRange)
+    }
+
+    @Test func markdownMarkupParserBuildsVisitorFriendlyGFMTree() throws {
+        let text = """
+        # Title
+
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+
+        57. Offset
+        1. Next
+        """
+        let document = MarkdownMarkupParser.parse(text)
+        let table = try #require(document.firstDescendant { node in
+            if case .table = node.kind { return true }
+            return false
+        })
+        let columns = try #require(Self.tableColumns(from: table.kind))
+        #expect(columns.map(\.alignment) == [.left, .right])
+        #expect(table.firstDescendant { $0.kind == .tableHead } != nil)
+        #expect(table.firstDescendant { $0.kind == .tableBody } != nil)
+        #expect(table.descendants().contains { node in
+            if case .tableCell(row: 1, column: 1, alignment: .right) = node.kind { return true }
+            return false
+        })
+
+        let list = try #require(document.firstDescendant { node in
+            if case .orderedList = node.kind { return true }
+            return false
+        })
+        #expect(Self.orderedListStart(from: list.kind) == 57)
+        #expect(list.children.count == 2)
+
+        var collector = MarkupKindCollector()
+        collector.visit(document)
+        #expect(collector.kinds.contains(.document))
+        #expect(collector.kinds.contains(.tableHead))
+        #expect(collector.kinds.contains(.tableBody))
+    }
+
     @Test func tokenizerDoesNotParseGFMBlocksInsideFencedCode() {
         let text = """
         ```markdown
@@ -2235,6 +2313,27 @@ struct MarkdownEngineCoreTests {
 
         #expect(allStyles.contains(.font(.heading(level: 1))))
         #expect(allStyles.contains(.font(.bold)))
+    }
+
+    private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
+        guard case .table(let columns) = kind else { return nil }
+        return columns
+    }
+
+    private static func orderedListStart(from kind: MarkdownMarkupKind) -> Int? {
+        guard case .orderedList(let startIndex, _) = kind else { return nil }
+        return startIndex
+    }
+}
+
+private struct MarkupKindCollector: MarkdownMarkupVisitor {
+    var kinds: [MarkdownMarkupKind] = []
+
+    mutating func defaultVisit(_ node: MarkdownMarkupNode) {
+        kinds.append(node.kind)
+        for child in node.children {
+            visit(child)
+        }
     }
 }
 

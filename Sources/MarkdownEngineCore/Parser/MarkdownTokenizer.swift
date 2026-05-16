@@ -526,7 +526,12 @@ public enum MarkdownTokenizer {
             MarkdownTableRow(
                 index: index,
                 range: range,
-                cells: tableCells(in: range, rowIndex: index, in: nsText)
+                cells: normalizedTableCells(
+                    tableCells(in: range, rowIndex: index, in: nsText),
+                    rowIndex: index,
+                    rowRange: range,
+                    columnCount: alignments.count
+                )
             )
         }
         return MarkdownTableStructure(
@@ -888,6 +893,28 @@ private extension MarkdownTokenizer {
         return cells
     }
 
+    static func normalizedTableCells(
+        _ cells: [MarkdownTableCell],
+        rowIndex: Int,
+        rowRange: NSRange,
+        columnCount: Int
+    ) -> [MarkdownTableCell] {
+        guard columnCount > 0 else { return [] }
+        var normalized = Array(cells.prefix(columnCount))
+        if normalized.count < columnCount {
+            let insertionLocation = NSMaxRange(rowRange)
+            for column in normalized.count..<columnCount {
+                normalized.append(MarkdownTableCell(
+                    rowIndex: rowIndex,
+                    columnIndex: column,
+                    range: NSRange(location: insertionLocation, length: 0),
+                    contentRange: NSRange(location: insertionLocation, length: 0)
+                ))
+            }
+        }
+        return normalized
+    }
+
     static func tableCell(
         rowIndex: Int,
         columnIndex: Int,
@@ -919,7 +946,7 @@ private extension MarkdownTokenizer {
     }
 
     static func isPotentialTableBody(_ line: String) -> Bool {
-        guard let cells = splitTableCells(line), cells.count >= 2 else { return false }
+        guard let cells = splitTableCells(line), !cells.isEmpty else { return false }
         return true
     }
 
