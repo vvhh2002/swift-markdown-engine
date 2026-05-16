@@ -30,6 +30,7 @@ public enum MarkdownTableEditingRules {
     private struct LocatedCell {
         let flattenedIndex: Int
         let flattenedCells: [MarkdownTableCell]
+        let structure: MarkdownTableStructure
     }
 
     private static func cellNavigationEdit(
@@ -56,6 +57,10 @@ public enum MarkdownTableEditingRules {
 
         guard targetIndex >= 0,
               targetIndex < located.flattenedCells.count else {
+            if direction == .forward,
+               targetIndex == located.flattenedCells.count {
+                return appendRowEdit(after: located.structure)
+            }
             return nil
         }
 
@@ -76,9 +81,32 @@ public enum MarkdownTableEditingRules {
             guard let index = cells.firstIndex(where: { selection(selectedRange, isInside: $0) }) else {
                 continue
             }
-            return LocatedCell(flattenedIndex: index, flattenedCells: cells)
+            return LocatedCell(flattenedIndex: index, flattenedCells: cells, structure: structure)
         }
         return nil
+    }
+
+    private static func appendRowEdit(after structure: MarkdownTableStructure) -> MarkdownTextEdit? {
+        let columnCount = max(structure.columns.count, structure.rows.first?.cells.count ?? 0)
+        guard columnCount > 0 else { return nil }
+
+        let insertionLocation = structure.rows.last.map { NSMaxRange($0.range) }
+            ?? NSMaxRange(structure.delimiterRange)
+        let row = emptyBodyRow(columnCount: columnCount)
+        let replacement = "\n\(row)"
+
+        return MarkdownTextEdit(
+            range: NSRange(location: insertionLocation, length: 0),
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: insertionLocation + ("\n|  " as NSString).length,
+                length: 0
+            )
+        )
+    }
+
+    private static func emptyBodyRow(columnCount: Int) -> String {
+        "| \(Array(repeating: "", count: columnCount).joined(separator: " | ")) |"
     }
 
     private static func selection(_ selection: NSRange, isInside cell: MarkdownTableCell) -> Bool {

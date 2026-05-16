@@ -622,7 +622,7 @@ private extension MarkdownTokenizer {
 
     static func isPotentialTableBody(_ line: String) -> Bool {
         guard let cells = splitTableCells(line), cells.count >= 2 else { return false }
-        return cells.contains { !$0.isEmpty }
+        return true
     }
 
     static func tableAlignments(in line: String) -> [MarkdownTableAlignment]? {

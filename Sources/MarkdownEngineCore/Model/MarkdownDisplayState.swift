@@ -226,6 +226,7 @@ public enum MarkdownDisplayService {
     public static let objectReplacementCharacter = "\u{FFFC}"
     public static let uncheckedTaskCharacter = "\u{2610}"
     public static let checkedTaskCharacter = "\u{2611}"
+    public static let emptyTableCellPlaceholder = " "
 
     private struct DisplayOperation {
         let storageRange: NSRange
@@ -405,6 +406,9 @@ public enum MarkdownDisplayService {
                 if lhs.storageRange.location != rhs.storageRange.location {
                     return lhs.storageRange.location < rhs.storageRange.location
                 }
+                if lhs.storageRange.length == 0 || rhs.storageRange.length == 0 {
+                    return lhs.storageRange.length < rhs.storageRange.length
+                }
                 if (lhs.replacement != nil) != (rhs.replacement != nil) {
                     return lhs.replacement != nil
                 }
@@ -482,6 +486,13 @@ public enum MarkdownDisplayService {
                     storageRange: gapRange,
                     replacement: index == 0 ? "" : "\t",
                     kind: nil
+                ))
+            }
+            if cell.contentRange.length == 0 {
+                operations.append(DisplayOperation(
+                    storageRange: cell.contentRange,
+                    replacement: emptyTableCellPlaceholder,
+                    kind: .text
                 ))
             }
             cursor = NSMaxRange(cell.contentRange)
