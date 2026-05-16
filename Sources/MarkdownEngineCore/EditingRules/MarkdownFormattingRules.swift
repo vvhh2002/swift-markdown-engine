@@ -386,9 +386,14 @@ public enum MarkdownFormattingRules {
             text: text,
             selectedRange: selectedRange,
             marker: "**",
-            matchingKinds: [.bold, .boldItalic],
-            replacementForToken: { token in
-                token.kind == .boldItalic ? ("*", "*") : ("", "")
+            matches: { kind in
+                if case .strong = kind { return true }
+                if case .strongEmphasis = kind { return true }
+                return false
+            },
+            replacementForNode: { node in
+                if case .strongEmphasis = node.kind { return ("*", "*") }
+                return ("", "")
             }
         )
     }
@@ -398,9 +403,14 @@ public enum MarkdownFormattingRules {
             text: text,
             selectedRange: selectedRange,
             marker: "*",
-            matchingKinds: [.italic, .boldItalic],
-            replacementForToken: { token in
-                token.kind == .boldItalic ? ("**", "**") : ("", "")
+            matches: { kind in
+                if case .emphasis = kind { return true }
+                if case .strongEmphasis = kind { return true }
+                return false
+            },
+            replacementForNode: { node in
+                if case .strongEmphasis = node.kind { return ("**", "**") }
+                return ("", "")
             }
         )
     }
@@ -412,12 +422,16 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) {
-            let content = nsText.substring(with: token.contentRange)
+        if let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .inlineCode = kind { return true }
+            return false
+        }),
+           let contentRange = node.contentRange {
+            let content = nsText.substring(with: contentRange)
             return MarkdownTextEdit(
-                range: token.range,
+                range: node.range,
                 replacement: content,
-                selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+                selectedRange: NSRange(location: node.range.location, length: (content as NSString).length)
             )
         }
 
@@ -448,12 +462,16 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.codeBlock]) {
-            let content = nsText.substring(with: token.contentRange)
+        if let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .codeBlock = kind { return true }
+            return false
+        }),
+           let contentRange = node.contentRange {
+            let content = nsText.substring(with: contentRange)
             return MarkdownTextEdit(
-                range: token.range,
+                range: node.range,
                 replacement: content,
-                selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+                selectedRange: NSRange(location: node.range.location, length: (content as NSString).length)
             )
         }
 
@@ -493,21 +511,25 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.link]) {
-            let content = nsText.substring(with: token.contentRange)
+        if let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .link = kind { return true }
+            return false
+        }),
+           let contentRange = node.contentRange {
+            let content = nsText.substring(with: contentRange)
             if command.removesLink {
                 return MarkdownTextEdit(
-                    range: token.range,
+                    range: node.range,
                     replacement: content,
-                    selectedRange: NSRange(location: token.range.location, length: (content as NSString).length)
+                    selectedRange: NSRange(location: node.range.location, length: (content as NSString).length)
                 )
             }
             guard let url = command.url else { return nil }
             let replacement = "[\(content)](\(url))"
             return MarkdownTextEdit(
-                range: token.range,
+                range: node.range,
                 replacement: replacement,
-                selectedRange: NSRange(location: token.range.location + 1, length: (content as NSString).length)
+                selectedRange: NSRange(location: node.range.location + 1, length: (content as NSString).length)
             )
         }
 
@@ -559,22 +581,25 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.wikiLink]),
-           let parts = wikiLinkParts(from: token, in: nsText) {
+        if let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .wikiLink = kind { return true }
+            return false
+        }),
+           let parts = wikiLinkParts(from: node, in: nsText) {
             if command.removesWikiLink {
                 return MarkdownTextEdit(
-                    range: token.range,
+                    range: node.range,
                     replacement: parts.displayName,
-                    selectedRange: NSRange(location: token.range.location, length: (parts.displayName as NSString).length)
+                    selectedRange: NSRange(location: node.range.location, length: (parts.displayName as NSString).length)
                 )
             }
             let displayName = command.displayName ?? parts.displayName
             let id = command.id ?? parts.id
             let replacement = wikiLinkStorageFragment(displayName: displayName, id: id)
             return MarkdownTextEdit(
-                range: token.range,
+                range: node.range,
                 replacement: replacement,
-                selectedRange: NSRange(location: token.range.location + 2, length: (displayName as NSString).length)
+                selectedRange: NSRange(location: node.range.location + 2, length: (displayName as NSString).length)
             )
         }
 
@@ -705,7 +730,11 @@ public enum MarkdownFormattingRules {
     }
 
     public static func isSelectionBold(text: String, selectedRange: NSRange) -> Bool {
-        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.bold, .boldItalic]) != nil
+        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+            if case .strong = kind { return true }
+            if case .strongEmphasis = kind { return true }
+            return false
+        } != nil
     }
 
     public static func boldSelectionState(
@@ -716,7 +745,11 @@ public enum MarkdownFormattingRules {
     }
 
     public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
-        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.italic, .boldItalic]) != nil
+        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+            if case .emphasis = kind { return true }
+            if case .strongEmphasis = kind { return true }
+            return false
+        } != nil
     }
 
     public static func italicSelectionState(
@@ -727,7 +760,10 @@ public enum MarkdownFormattingRules {
     }
 
     public static func isSelectionInlineCode(text: String, selectedRange: NSRange) -> Bool {
-        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.inlineCode]) != nil
+        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+            if case .inlineCode = kind { return true }
+            return false
+        } != nil
     }
 
     public static func inlineCodeSelectionState(
@@ -745,12 +781,21 @@ public enum MarkdownFormattingRules {
         text: String,
         selectedRange: NSRange
     ) -> MarkdownCodeBlockSelectionState {
-        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.codeBlock]) else {
+        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .codeBlock = kind { return true }
+            return false
+        }) else {
             return .none
+        }
+        let language: String?
+        if case .codeBlock(let nodeLanguage) = node.kind {
+            language = nodeLanguage
+        } else {
+            language = nil
         }
         return MarkdownCodeBlockSelectionState(
             isCodeBlock: true,
-            language: MarkdownTokenizer.extractLanguage(from: token, in: text)
+            language: language
         )
     }
 
@@ -763,14 +808,18 @@ public enum MarkdownFormattingRules {
         selectedRange: NSRange
     ) -> MarkdownLinkSelectionState {
         let nsText = text as NSString
-        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.link]),
-              let url = linkDestination(from: token, in: nsText) else {
+        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .link = kind { return true }
+            return false
+        }),
+              let contentRange = node.contentRange,
+              let url = linkDestination(from: node, in: nsText) else {
             return .none
         }
         return MarkdownLinkSelectionState(
             isLink: true,
             url: url,
-            text: nsText.substring(with: token.contentRange)
+            text: nsText.substring(with: contentRange)
         )
     }
 
@@ -783,8 +832,11 @@ public enum MarkdownFormattingRules {
         selectedRange: NSRange
     ) -> MarkdownWikiLinkSelectionState {
         let nsText = text as NSString
-        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.wikiLink]),
-              let parts = wikiLinkParts(from: token, in: nsText) else {
+        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .wikiLink = kind { return true }
+            return false
+        }),
+              let parts = wikiLinkParts(from: node, in: nsText) else {
             return .none
         }
         return MarkdownWikiLinkSelectionState(
@@ -810,20 +862,14 @@ public enum MarkdownFormattingRules {
               NSMaxRange(selectedRange) <= nsText.length else {
             return .body
         }
-        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
-        let line = nsText.substring(with: lineRange)
-        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        let markerCount = trimmedLine.prefix { $0 == "#" }.count
-        guard (1...6).contains(markerCount),
-              trimmedLine.count > markerCount else {
+        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .heading = kind { return true }
+            return false
+        }),
+              case .heading(let level) = node.kind else {
             return .body
         }
-
-        let afterMarker = trimmedLine.index(trimmedLine.startIndex, offsetBy: markerCount)
-        guard trimmedLine[afterMarker].isWhitespace else {
-            return .body
-        }
-        return MarkdownHeadingSelectionState(level: markerCount)
+        return MarkdownHeadingSelectionState(level: level)
     }
 
     public static func isSelectionList(text: String, selectedRange: NSRange) -> Bool {
@@ -841,19 +887,17 @@ public enum MarkdownFormattingRules {
               NSMaxRange(selectedRange) <= nsText.length else {
             return .none
         }
-        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
-        let line = nsText.substring(with: lineRange)
-        let lineRangeLocal = NSRange(location: 0, length: (line as NSString).length)
-        guard let match = MarkdownListRules.listRegex.firstMatch(in: line, range: lineRangeLocal) else {
+        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+            if case .listItem = kind { return true }
+            return false
+        }),
+              case .listItem(_, let orderedNumber, _, let checked) = node.kind else {
             return .none
         }
-
-        let markerRange = match.range(at: 1)
-        let marker = (line as NSString).substring(with: markerRange)
-        if marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil {
+        if checked != nil {
             return MarkdownListSelectionState(kind: .task)
         }
-        if match.range(at: 2).location != NSNotFound {
+        if orderedNumber != nil {
             return MarkdownListSelectionState(kind: .ordered)
         }
         return MarkdownListSelectionState(kind: .unordered)
@@ -863,8 +907,8 @@ public enum MarkdownFormattingRules {
         text: String,
         selectedRange: NSRange,
         marker: String,
-        matchingKinds: [MarkdownTokenKind],
-        replacementForToken: (MarkdownToken) -> (left: String, right: String)
+        matches: (MarkdownMarkupKind) -> Bool,
+        replacementForNode: (MarkdownMarkupNode) -> (left: String, right: String)
     ) -> MarkdownTextEdit? {
         let nsText = text as NSString
         guard selectedRange.location <= nsText.length,
@@ -872,15 +916,16 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: matchingKinds) {
-            let replacements = replacementForToken(token)
-            let content = nsText.substring(with: token.contentRange)
+        if let node = enclosingNode(text: text, selectedRange: selectedRange, matches: matches),
+           let contentRange = node.contentRange {
+            let replacements = replacementForNode(node)
+            let content = nsText.substring(with: contentRange)
             let replacement = replacements.left + content + replacements.right
             return MarkdownTextEdit(
-                range: token.range,
+                range: node.range,
                 replacement: replacement,
                 selectedRange: NSRange(
-                    location: token.range.location + (replacements.left as NSString).length,
+                    location: node.range.location + (replacements.left as NSString).length,
                     length: (content as NSString).length
                 )
             )
@@ -929,25 +974,42 @@ public enum MarkdownFormattingRules {
         return NSRange(location: location, length: NSMaxRange(upperLineRange) - location)
     }
 
-    private static func enclosingToken(
+    private static func enclosingNode(
         text: String,
         selectedRange: NSRange,
-        kinds: [MarkdownTokenKind]
-    ) -> MarkdownToken? {
-        MarkdownTokenizer.parseTokens(in: text).first { token in
-            kinds.contains(token.kind)
-                && selectedRange.location >= token.range.location
-                && selectedRange.location + selectedRange.length <= token.range.location + token.range.length
-        }
-    }
-
-    private static func linkDestination(from token: MarkdownToken, in text: NSString) -> String? {
-        guard token.kind == .link,
-              token.markerRanges.count >= 4 else {
+        matches: (MarkdownMarkupKind) -> Bool
+    ) -> MarkdownMarkupNode? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length else {
             return nil
         }
-        let openParen = token.markerRanges[2]
-        let closeParen = token.markerRanges[3]
+
+        return MarkdownMarkupParser.parse(text)
+            .descendants(includingSelf: true)
+            .filter { node in
+                matches(node.kind)
+                    && selectedRange.location >= node.range.location
+                    && NSMaxRange(selectedRange) <= NSMaxRange(node.range)
+            }
+            .sorted { lhs, rhs in
+                if lhs.range.length == rhs.range.length {
+                    return lhs.range.location > rhs.range.location
+                }
+                return lhs.range.length < rhs.range.length
+            }
+            .first
+    }
+
+    private static func linkDestination(from node: MarkdownMarkupNode, in text: NSString) -> String? {
+        guard case .link = node.kind,
+              node.markerRanges.count >= 4 else {
+            return nil
+        }
+        let openParen = node.markerRanges[2]
+        let closeParen = node.markerRanges[3]
         let urlRange = NSRange(
             location: openParen.location + openParen.length,
             length: closeParen.location - (openParen.location + openParen.length)
@@ -968,17 +1030,18 @@ public enum MarkdownFormattingRules {
     }
 
     private static func wikiLinkParts(
-        from token: MarkdownToken,
+        from node: MarkdownMarkupNode,
         in text: NSString
     ) -> (displayName: String, id: String?)? {
-        guard token.kind == .wikiLink,
-              token.contentRange.location >= 0,
-              NSMaxRange(token.contentRange) <= text.length,
-              let closingMarker = token.markerRanges.last else {
+        guard case .wikiLink = node.kind,
+              let contentRange = node.contentRange,
+              contentRange.location >= 0,
+              NSMaxRange(contentRange) <= text.length,
+              let closingMarker = node.markerRanges.last else {
             return nil
         }
-        let displayName = text.substring(with: token.contentRange)
-        let idStart = NSMaxRange(token.contentRange)
+        let displayName = text.substring(with: contentRange)
+        let idStart = NSMaxRange(contentRange)
         guard idStart < closingMarker.location else {
             return (displayName, nil)
         }

@@ -38,14 +38,19 @@ enum MarkdownInputHandler {
         replacementString: String?,
         blockLatexTokens: [MarkdownToken]? = nil
     ) -> Bool {
-        let resolvedTokens: [MarkdownToken]
+        let resolvedRanges: [NSRange]
         if let blockLatexTokens {
-            resolvedTokens = blockLatexTokens
+            resolvedRanges = blockLatexTokens.map(\.range)
         } else {
-            resolvedTokens = MarkdownTokenizer.parseTokens(in: textView.string).filter { $0.kind == .blockLatex }
+            resolvedRanges = MarkdownMarkupParser.parse(textView.string)
+                .descendants(includingSelf: true)
+                .compactMap { node in
+                    guard case .latexBlock = node.kind else { return nil }
+                    return node.range
+                }
         }
         return handleBlockAutoWrap(textView: textView, affectedCharRange: affectedCharRange,
-                                   replacementString: replacementString, tokens: resolvedTokens)
+                                   replacementString: replacementString, ranges: resolvedRanges)
     }
 
     /// Ensures image embeds (![[...]]) stay on their own line by automatically inserting newlines.
@@ -55,14 +60,19 @@ enum MarkdownInputHandler {
         replacementString: String?,
         imageEmbedTokens: [MarkdownToken]? = nil
     ) -> Bool {
-        let resolvedTokens: [MarkdownToken]
+        let resolvedRanges: [NSRange]
         if let imageEmbedTokens {
-            resolvedTokens = imageEmbedTokens
+            resolvedRanges = imageEmbedTokens.map(\.range)
         } else {
-            resolvedTokens = MarkdownTokenizer.parseTokens(in: textView.string).filter { $0.kind == .imageEmbed }
+            resolvedRanges = MarkdownMarkupParser.parse(textView.string)
+                .descendants(includingSelf: true)
+                .compactMap { node in
+                    guard case .imageEmbed = node.kind else { return nil }
+                    return node.range
+                }
         }
         return handleBlockAutoWrap(textView: textView, affectedCharRange: affectedCharRange,
-                                   replacementString: replacementString, tokens: resolvedTokens)
+                                   replacementString: replacementString, ranges: resolvedRanges)
     }
 
     /// Shared auto-wrap logic: ensures a block-level token stays on its own line.
@@ -70,7 +80,7 @@ enum MarkdownInputHandler {
         textView: NSTextView,
         affectedCharRange: NSRange,
         replacementString: String?,
-        tokens: [MarkdownToken]
+        ranges: [NSRange]
     ) -> Bool {
         guard let replacement = replacementString,
               !replacement.isEmpty,
@@ -79,8 +89,8 @@ enum MarkdownInputHandler {
         let text = textView.string as NSString
         let newlineChar = UInt16(("\n" as Character).asciiValue!)
 
-        for token in tokens {
-            let tokenEnd = NSMaxRange(token.range)
+        for range in ranges {
+            let tokenEnd = NSMaxRange(range)
 
             // Typing right after closing marker
             if affectedCharRange.location == tokenEnd {
@@ -97,11 +107,11 @@ enum MarkdownInputHandler {
             }
 
             // Typing right before opening marker
-            if affectedCharRange.location == token.range.location {
-                if token.range.location > 0 && text.character(at: token.range.location - 1) == newlineChar {
+            if affectedCharRange.location == range.location {
+                if range.location > 0 && text.character(at: range.location - 1) == newlineChar {
                     insertTextProgrammatically(textView, text: replacement,
-                                               at: NSRange(location: token.range.location - 1, length: 0),
-                                               cursorAfter: token.range.location - 1 + replacement.utf16.count)
+                                               at: NSRange(location: range.location - 1, length: 0),
+                                               cursorAfter: range.location - 1 + replacement.utf16.count)
                 } else {
                     insertTextProgrammatically(textView, text: replacement + "\n",
                                                at: affectedCharRange,

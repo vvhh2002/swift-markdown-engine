@@ -60,7 +60,12 @@ public enum MarkdownTypingRules {
             in: nsText,
             affectedRange: safeRange,
             replacement: replacement,
-            tokenKinds: [.blockLatex, .imageEmbed, .mermaidBlock]
+            matches: { kind in
+                if case .latexBlock = kind { return true }
+                if case .imageEmbed = kind { return true }
+                if case .mermaidBlock = kind { return true }
+                return false
+            }
         ) {
             return blockBoundaryEdit
         }
@@ -187,13 +192,15 @@ public enum MarkdownTypingRules {
         in text: NSString,
         affectedRange: NSRange,
         replacement: String,
-        tokenKinds: [MarkdownTokenKind]
+        matches: (MarkdownMarkupKind) -> Bool
     ) -> MarkdownTextEdit? {
         guard !replacement.isEmpty, replacement != "\n" else { return nil }
-        let tokens = MarkdownTokenizer.parseTokens(in: text as String).filter { tokenKinds.contains($0.kind) }
+        let nodes = MarkdownMarkupParser.parse(text as String)
+            .descendants(includingSelf: true)
+            .filter { matches($0.kind) }
 
-        for token in tokens {
-            let tokenEnd = token.range.location + token.range.length
+        for node in nodes {
+            let tokenEnd = NSMaxRange(node.range)
 
             if affectedRange.location == tokenEnd {
                 if tokenEnd < text.length,
@@ -213,13 +220,13 @@ public enum MarkdownTypingRules {
                 )
             }
 
-            if affectedRange.location == token.range.location {
-                if token.range.location > 0,
-                   text.substring(with: NSRange(location: token.range.location - 1, length: 1)) == "\n" {
+            if affectedRange.location == node.range.location {
+                if node.range.location > 0,
+                   text.substring(with: NSRange(location: node.range.location - 1, length: 1)) == "\n" {
                     return MarkdownTextEdit(
-                        range: NSRange(location: token.range.location - 1, length: 0),
+                        range: NSRange(location: node.range.location - 1, length: 0),
                         replacement: replacement,
-                        selectedRange: NSRange(location: token.range.location - 1 + (replacement as NSString).length, length: 0)
+                        selectedRange: NSRange(location: node.range.location - 1 + (replacement as NSString).length, length: 0)
                     )
                 }
 

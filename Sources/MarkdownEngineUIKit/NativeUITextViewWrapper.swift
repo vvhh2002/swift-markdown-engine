@@ -536,10 +536,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
             let tokens = MarkdownTokenizer.parseTokens(in: sourceText)
+            let markup = MarkdownMarkupParser.parse(sourceText, tokens: tokens)
             let selectionRange = storageSelectionRange(forDisplaySelection: nativeTextView.selectedRange)
             let activeTokens = Set(MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: selectionRange,
-                tokens: tokens,
+                markup: markup,
                 in: nsSourceText
             )
                 .filter { index in
@@ -553,7 +554,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                         && kind != .blockLatex
                         && kind != .inlineLatex
                 })
-            updateAutocorrectionSettings(nativeTextView, tokens: tokens)
+            updateAutocorrectionSettings(nativeTextView, caretLocation: selectionRange.location, markup: markup)
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:),
@@ -782,27 +783,32 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
             let parsedTokens = tokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
+            let markup = MarkdownMarkupParser.parse(sourceText, tokens: parsedTokens)
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange),
-                tokens: parsedTokens,
+                markup: markup,
                 in: nsSourceText
             )
 
-            let selections = parsedTokens.enumerated().compactMap { index, token -> CodeBlockSelection? in
+            let selections = markup.descendants(includingSelf: true).compactMap { node -> CodeBlockSelection? in
+                guard case .codeBlock(let language) = node.kind,
+                      let tokenIndex = node.tokenIndex,
+                      let contentRange = node.contentRange else {
+                    return nil
+                }
                 let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
-                let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
-                    ?? token.range
-                guard token.kind == .codeBlock,
-                      !activeTokens.contains(index),
+                let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: node.range)
+                    ?? node.range
+                guard !activeTokens.contains(tokenIndex),
                       let rect = rect(forCharacterRange: displayRange, in: textView),
-                      NSMaxRange(token.contentRange) <= nsSourceText.length else {
+                      NSMaxRange(contentRange) <= nsSourceText.length else {
                     return nil
                 }
                 return CodeBlockSelection(
-                    id: index,
+                    id: tokenIndex,
                     rect: rect,
-                    language: MarkdownTokenizer.extractLanguage(from: token, in: sourceText),
-                    code: nsSourceText.substring(with: token.contentRange)
+                    language: language,
+                    code: nsSourceText.substring(with: contentRange)
                 )
             }
             onCodeBlockSelectionChange?(selections)
@@ -885,25 +891,26 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return Int(availableWidth / hyphenWidth)
         }
 
-        private func updateAutocorrectionSettings(_ textView: NativeUITextView, tokens: [MarkdownToken]) {
-            let text = textView.text ?? ""
-            let nsText = text as NSString
-            let caretLocation = min(textView.selectedRange.location, nsText.length)
-            let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
-            let latexTokens = tokens.filter { $0.kind == .inlineLatex || $0.kind == .blockLatex }
-            let inSuppressedInlineToken = tokens.contains { token in
-                guard token.kind == .wikiLink || token.kind == .link || token.kind == .image || token.kind == .imageEmbed else {
+        private func updateAutocorrectionSettings(
+            _ textView: NativeUITextView,
+            caretLocation: Int,
+            markup: MarkdownMarkupNode
+        ) {
+            let sourceLength = NSMaxRange(markup.range)
+            let caretLocation = min(max(caretLocation, 0), sourceLength)
+            let inSuppressedInlineNode = markup.descendants(includingSelf: true).contains { node in
+                guard node.kind.isSpellingSuppressedInlineMarkup else {
                     return false
                 }
-                return NSLocationInRange(caretLocation, token.range)
+                return NSLocationInRange(caretLocation, node.range)
             }
             let shouldDisableSpelling = MarkdownDetection.isInsideCodeBlock(
                 location: caretLocation,
-                codeTokens: codeTokens
+                markup: markup
             ) || MarkdownDetection.isInsideLatex(
                 location: caretLocation,
-                latexTokens: latexTokens
-            ) || inSuppressedInlineToken
+                markup: markup
+            ) || inSuppressedInlineNode
 
             guard cachedSpellingDisabled != shouldDisableSpelling else { return }
             cachedSpellingDisabled = shouldDisableSpelling
@@ -915,43 +922,55 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func inlineSelectionState(in textView: NativeUITextView) -> InlineSelectionState? {
-            let text = textView.text ?? ""
-            let nsText = text as NSString
-            let tokens = MarkdownTokenizer.parseTokens(in: text)
-            let codeTokens = tokens.filter { $0.kind.isFencedCodeBlock }
-            let selectionLocation = min(textView.selectedRange.location, nsText.length)
+            let input = formattingInput(for: textView)
+            let nsSourceText = input.text as NSString
+            let displayText = textView.text ?? ""
+            let nsDisplayText = displayText as NSString
+            let markup = MarkdownMarkupParser.parse(input.text)
+            let selectionLocation = min(input.selection.location, nsSourceText.length)
+            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
 
-            for token in tokens where token.kind == .imageEmbed {
-                guard token.containsSelectionOrStandaloneParagraph(selectionLocation, in: nsText),
-                      !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else {
+            for node in markup.descendants(includingSelf: true) where node.kind == .imageEmbed {
+                guard nodeContainsSelectionOrStandaloneParagraph(node, selectionLocation: selectionLocation, in: nsSourceText),
+                      !MarkdownDetection.isInsideCodeBlock(range: node.range, markup: markup),
+                      let displayRange = selectionDisplayRange(
+                        for: node,
+                        openingMarkerLength: 3,
+                        displayState: activeDisplayState
+                      ),
+                      NSMaxRange(displayRange) <= nsDisplayText.length else {
                     continue
                 }
-                let displayRange = selectionDisplayRange(for: token, openingMarkerLength: 3)
                 return InlineSelectionState(
                     kind: .imageEmbed,
                     selection: WikiLinkSelection(
                         displayRange: displayRange,
                         storageRange: nil,
-                        placeholder: nsText.substring(with: displayRange)
+                        placeholder: nsDisplayText.substring(with: displayRange)
                     )
                 )
             }
 
-            for token in tokens where token.kind == .wikiLink {
-                let start = token.range.location + 2
-                let end = NSMaxRange(token.range) - 2
+            for node in markup.descendants(includingSelf: true) where node.kind == .wikiLink {
+                let start = node.contentRange?.location ?? node.range.location + 2
+                let end = node.contentRange.map(NSMaxRange) ?? NSMaxRange(node.range) - 2
                 guard selectionLocation >= start,
                       selectionLocation <= end,
-                      !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else {
+                      !MarkdownDetection.isInsideCodeBlock(range: node.range, markup: markup),
+                      let displayRange = selectionDisplayRange(
+                        for: node,
+                        openingMarkerLength: 2,
+                        displayState: activeDisplayState
+                      ),
+                      NSMaxRange(displayRange) <= nsDisplayText.length else {
                     continue
                 }
-                let displayRange = selectionDisplayRange(for: token, openingMarkerLength: 2)
                 return InlineSelectionState(
                     kind: .wikiLink,
                     selection: WikiLinkSelection(
                         displayRange: displayRange,
                         storageRange: wikiLinkMetadata[WikiLinkService.RangeKey(displayRange)]?.storageRange,
-                        placeholder: nsText.substring(with: displayRange)
+                        placeholder: nsDisplayText.substring(with: displayRange)
                     )
                 )
             }
@@ -959,15 +978,49 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return nil
         }
 
-        private func selectionDisplayRange(for token: MarkdownToken, openingMarkerLength: Int) -> NSRange {
-            let leftRange = token.markerRanges.first
-                ?? NSRange(location: token.range.location, length: min(openingMarkerLength, token.range.length))
-            let rightRange = token.markerRanges.last
+        private func selectionDisplayRange(
+            for node: MarkdownMarkupNode,
+            openingMarkerLength: Int,
+            displayState: MarkdownDisplayState?
+        ) -> NSRange? {
+            if let displayState {
+                return displayState.mergedDisplayRange(intersectingStorageRange: node.range)
+                    ?? displayState.displayRange(forStorageRange: node.contentRange ?? node.range)
+            }
+
+            let leftRange = node.markerRanges.first
+                ?? NSRange(location: node.range.location, length: min(openingMarkerLength, node.range.length))
+            let rightRange = node.markerRanges.last
                 ?? NSRange(
-                    location: max(token.range.location, NSMaxRange(token.range) - min(2, token.range.length)),
-                    length: min(2, token.range.length)
+                    location: max(node.range.location, NSMaxRange(node.range) - min(2, node.range.length)),
+                    length: min(2, node.range.length)
                 )
             return NSRange(location: leftRange.location, length: rightRange.location + rightRange.length - leftRange.location)
+        }
+
+        private func nodeContainsSelectionOrStandaloneParagraph(
+            _ node: MarkdownMarkupNode,
+            selectionLocation: Int,
+            in text: NSString
+        ) -> Bool {
+            if selectionLocation >= node.range.location && selectionLocation <= NSMaxRange(node.range) {
+                return true
+            }
+            let paragraphRange = text.paragraphRange(for: node.range)
+            let paragraphText = text.substring(with: paragraphRange) as NSString
+            let localRange = NSRange(
+                location: node.range.location - paragraphRange.location,
+                length: node.range.length
+            )
+            guard localRange.location >= 0,
+                  NSMaxRange(localRange) <= paragraphText.length else {
+                return false
+            }
+            let mutableParagraph = paragraphText.mutableCopy() as! NSMutableString
+            mutableParagraph.replaceCharacters(in: localRange, with: "")
+            return mutableParagraph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && selectionLocation >= paragraphRange.location
+                && selectionLocation <= NSMaxRange(paragraphRange)
         }
 
         private func rect(forCharacterRange range: NSRange, in textView: NativeUITextView) -> CGRect? {
@@ -1608,6 +1661,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     userInfo: userInfo
                 )
             }
+        }
+    }
+}
+
+private extension MarkdownMarkupKind {
+    var isSpellingSuppressedInlineMarkup: Bool {
+        switch self {
+        case .wikiLink, .link, .image, .imageEmbed:
+            return true
+        default:
+            return false
         }
     }
 }

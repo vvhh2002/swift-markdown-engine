@@ -73,6 +73,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
 
     struct ParsedDocument {
         let tokens: [MarkdownToken]
+        let markup: MarkdownMarkupNode
         let codeTokens: [MarkdownToken]
         let latexTokens: [MarkdownToken]
         let blockLatexTokens: [MarkdownToken]

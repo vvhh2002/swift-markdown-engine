@@ -144,11 +144,11 @@ extension NativeTextViewCoordinator {
 
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelectionRange,
-            tokens: tokens,
+            markup: parsed.markup,
             in: sourceNSString
         )
         if configuration.editingMode == .wysiwyg {
-            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
         } else {
             filterImageEmbedActiveTokens(parsed: parsed, text: fullText, selectionLocation: currentSelectionRange.location)
         }
@@ -237,11 +237,11 @@ extension NativeTextViewCoordinator {
         let prevActive = activeTokenIndices
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelectionRange,
-            tokens: tokens,
+            markup: parsed.markup,
             in: sourceNSString
         )
         if configuration.editingMode == .wysiwyg {
-            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
         } else {
             filterImageEmbedActiveTokens(parsed: parsed, text: nsText, selectionLocation: selRange.location)
         }
@@ -414,7 +414,7 @@ extension NativeTextViewCoordinator {
         let parsed = parsedDocument(for: sourceText)
         pendingPreEditActiveTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
-            tokens: parsed.tokens,
+            markup: parsed.markup,
             in: sourceText as NSString
         )
         if configuration.editingMode == .wysiwyg {

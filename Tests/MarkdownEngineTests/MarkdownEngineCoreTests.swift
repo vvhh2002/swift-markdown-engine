@@ -2543,6 +2543,105 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func markupParserCoversMarkdownItCompatibilitySample() throws {
+        let text = Self.markdownItCompatibilitySample
+        let document = MarkdownMarkupParser.parse(text)
+        let nodes = document.descendants(includingSelf: true)
+
+        #expect(document.children.first?.kind == .thematicBreak)
+        for level in 1...6 {
+            #expect(nodes.contains { $0.kind == .heading(level: level) })
+        }
+        #expect(nodes.filter { $0.kind == .thematicBreak }.count >= 5)
+        #expect(nodes.contains { $0.kind == .blockQuote(level: 3) })
+        #expect(nodes.contains { $0.kind == .strong })
+        #expect(nodes.contains { $0.kind == .emphasis })
+        #expect(nodes.contains { $0.kind == .strikethrough })
+        #expect(nodes.contains { $0.kind == .inlineCode })
+        #expect(nodes.contains { $0.kind == .codeBlock(language: nil) })
+        #expect(nodes.contains { $0.kind == .codeBlock(language: "js") })
+        #expect(nodes.contains { node in
+            guard case .orderedList(let startIndex, _) = node.kind else { return false }
+            return startIndex == 57
+        })
+        #expect(nodes.contains { node in
+            guard case .table(let columns) = node.kind else { return false }
+            return columns.contains(MarkdownTableColumn(index: 0, alignment: .right))
+                && columns.contains(MarkdownTableColumn(index: 1, alignment: .right))
+        })
+        #expect(nodes.contains { $0.kind == .link })
+        #expect(nodes.contains { $0.kind == .image })
+        #expect(nodes.contains { $0.kind == .footnoteReference(id: "first") })
+        #expect(nodes.contains { $0.kind == .footnoteDefinition(id: "second") })
+        #expect(nodes.contains { $0.kind == .linkReferenceDefinition(id: "id") })
+    }
+
+    @Test func editingRulesUseMarkupTreeInMarkdownItCompatibilitySample() throws {
+        let text = Self.markdownItCompatibilitySample
+        let nsText = text as NSString
+
+        #expect(MarkdownFormattingRules.boldSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "This is bold text")
+        ) == .active)
+        #expect(MarkdownFormattingRules.italicSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "This is italic text")
+        ) == .active)
+        #expect(MarkdownFormattingRules.inlineCodeSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "code")
+        ) == .active)
+        #expect(MarkdownFormattingRules.codeBlockSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "return bar++;")
+        ) == MarkdownCodeBlockSelectionState(isCodeBlock: true, language: "js"))
+        #expect(MarkdownFormattingRules.linkSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "link text")
+        ) == MarkdownLinkSelectionState(isLink: true, url: "http://dev.nodeca.com", text: "link text"))
+        #expect(MarkdownFormattingRules.headingSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "h3 Heading")
+        ) == MarkdownHeadingSelectionState(level: 3))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "Create a list")
+        ) == MarkdownListSelectionState(kind: .unordered))
+        #expect(MarkdownFormattingRules.listSelectionState(
+            text: text,
+            selectedRange: nsText.range(of: "Lorem ipsum")
+        ) == MarkdownListSelectionState(kind: .ordered))
+
+        let firstTableSelection = nsText.range(of: "Handlebars is the default.")
+        #expect(MarkdownTableEditingRules.availability(
+            for: text,
+            selectedRange: firstTableSelection
+        ).currentColumnAlignment == MarkdownTableAlignment.none)
+
+        let secondTableSearchRange = NSRange(
+            location: NSMaxRange(firstTableSelection),
+            length: nsText.length - NSMaxRange(firstTableSelection)
+        )
+        let rightAlignedSelection = nsText.range(of: "Handlebars is the default.", options: [], range: secondTableSearchRange)
+        #expect(MarkdownTableEditingRules.availability(
+            for: text,
+            selectedRange: rightAlignedSelection
+        ).currentColumnAlignment == .right)
+
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let markup = MarkdownMarkupParser.parse(text, tokens: tokens)
+        let activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: nsText.range(of: "return bar++;"),
+            markup: markup,
+            in: nsText
+        )
+        let jsCodeIndex = try #require(tokens.firstIndex { token in
+            token.kind == .codeBlock && NSLocationInRange(nsText.range(of: "return bar++;").location, token.range)
+        })
+        #expect(activeTokenIndices.contains(jsCodeIndex))
+    }
+
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
         guard case .table(let columns) = kind else { return nil }
         return columns
@@ -2552,6 +2651,254 @@ struct MarkdownEngineCoreTests {
         guard case .orderedList(let startIndex, _) = kind else { return nil }
         return startIndex
     }
+
+    private static let markdownItCompatibilitySample = #"""
+---
+__Advertisement :)__
+
+- __[pica](https://nodeca.github.io/pica/demo/)__ - high quality and fast image
+  resize in browser.
+- __[babelfish](https://github.com/nodeca/babelfish/)__ - developer friendly
+  i18n with plurals support and easy syntax.
+
+You will like those projects!
+
+---
+
+# h1 Heading 8-)
+## h2 Heading
+### h3 Heading
+#### h4 Heading
+##### h5 Heading
+###### h6 Heading
+
+
+## Horizontal Rules
+
+___
+
+---
+
+***
+
+
+## Typographic replacements
+
+Enable typographer option to see result.
+
+(c) (C) (r) (R) (tm) (TM) (p) (P) +-
+
+test.. test... test..... test?..... test!....
+
+!!!!!! ???? ,,  -- ---
+
+"Smartypants, double quotes" and 'single quotes'
+
+
+## Emphasis
+
+**This is bold text**
+
+__This is bold text__
+
+*This is italic text*
+
+_This is italic text_
+
+~~Strikethrough~~
+
+
+## Blockquotes
+
+
+> Blockquotes can also be nested...
+>> ...by using additional greater-than signs right next to each other...
+> > > ...or with spaces between arrows.
+
+
+## Lists
+
+Unordered
+
++ Create a list by starting a line with `+`, `-`, or `*`
++ Sub-lists are made by indenting 2 spaces:
+  - Marker character change forces new list start:
+    * Ac tristique libero volutpat at
+    + Facilisis in pretium nisl aliquet
+    - Nulla volutpat aliquam velit
++ Very easy!
+
+Ordered
+
+1. Lorem ipsum dolor sit amet
+2. Consectetur adipiscing elit
+3. Integer molestie lorem at massa
+
+
+1. You can use sequential numbers...
+1. ...or keep all the numbers as `1.`
+
+Start numbering with offset:
+
+57. foo
+1. bar
+
+
+## Code
+
+Inline `code`
+
+Indented code
+
+    // Some comments
+    line 1 of code
+    line 2 of code
+    line 3 of code
+
+
+Block code "fences"
+
+```
+Sample text here...
+```
+
+Syntax highlighting
+
+``` js
+var foo = function (bar) {
+  return bar++;
+};
+
+console.log(foo(5));
+```
+
+## Tables
+
+| Option | Description |
+| ------ | ----------- |
+| data   | path to data files to supply the data that will be passed into templates. |
+| engine | engine to be used for processing templates. Handlebars is the default. |
+| ext    | extension to be used for dest files. |
+
+Right aligned columns
+
+| Option | Description |
+| ------:| -----------:|
+| data   | path to data files to supply the data that will be passed into templates. |
+| engine | engine to be used for processing templates. Handlebars is the default. |
+| ext    | extension to be used for dest files. |
+
+
+## Links
+
+[link text](http://dev.nodeca.com)
+
+[link with title](http://nodeca.github.io/pica/demo/ "title text!")
+
+Autoconverted link https://github.com/nodeca/pica (enable linkify to see)
+
+
+## Images
+
+![Minion](https://octodex.github.com/images/minion.png)
+![Stormtroopocat](https://octodex.github.com/images/stormtroopocat.jpg "The Stormtroopocat")
+
+Like links, Images also have a footnote style syntax
+
+![Alt text][id]
+
+With a reference later in the document defining the URL location:
+
+[id]: https://octodex.github.com/images/dojocat.jpg  "The Dojocat"
+
+
+## Plugins
+
+The killer feature of `markdown-it` is very effective support of
+[syntax plugins](https://www.npmjs.org/browse/keyword/markdown-it-plugin).
+
+
+### [Emojies](https://github.com/markdown-it/markdown-it-emoji)
+
+> Classic markup: :wink: :cry: :laughing: :yum:
+>
+> Shortcuts (emoticons): :-) :-( 8-) ;)
+
+see [how to change output](https://github.com/markdown-it/markdown-it-emoji#change-output) with twemoji.
+
+
+### [Subscript](https://github.com/markdown-it/markdown-it-sub) / [Superscript](https://github.com/markdown-it/markdown-it-sup)
+
+- 19^th^
+- H~2~O
+
+
+### [\<ins>](https://github.com/markdown-it/markdown-it-ins)
+
+++Inserted text++
+
+
+### [\<mark>](https://github.com/markdown-it/markdown-it-mark)
+
+==Marked text==
+
+
+### [Footnotes](https://github.com/markdown-it/markdown-it-footnote)
+
+Footnote 1 link[^first].
+
+Footnote 2 link[^second].
+
+Inline footnote^[Text of inline footnote] definition.
+
+Duplicated footnote reference[^second].
+
+[^first]: Footnote **can have markup**
+
+    and multiple paragraphs.
+
+[^second]: Footnote text.
+
+
+### [Definition lists](https://github.com/markdown-it/markdown-it-deflist)
+
+Term 1
+
+:   Definition 1
+with lazy continuation.
+
+Term 2 with *inline markup*
+
+:   Definition 2
+
+        { some code, part of Definition 2 }
+
+    Third paragraph of definition 2.
+
+_Compact style:_
+
+Term 1
+  ~ Definition 1
+
+Term 2
+  ~ Definition 2a
+  ~ Definition 2b
+
+
+### [Abbreviations](https://github.com/markdown-it/markdown-it-abbr)
+
+This is HTML abbreviation example.
+
+It converts "HTML", but keep intact partial entries like "xxxHTMLyyy" and so on.
+
+*[HTML]: Hyper Text Markup Language
+
+### [Custom containers](https://github.com/markdown-it/markdown-it-container)
+
+::: warning
+*here be dragons*
+:::
+"""#
 }
 
 private struct MarkupKindCollector: MarkdownMarkupVisitor {

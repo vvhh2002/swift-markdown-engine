@@ -49,14 +49,15 @@ extension NativeTextViewCoordinator {
 
         let sourceText = styleSourceText(for: displayText)
         let sourceSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
-        let tokens = parsedDocument(for: sourceText).tokens
+        let parsed = parsedDocument(for: sourceText)
+        let tokens = parsed.tokens
         let caretLocation = textView.selectedRange().location
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelection,
-            tokens: tokens,
+            markup: parsed.markup,
             in: sourceText as NSString
         )
-        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
 
         let ranges = MarkdownStyler.styleAttributes(
             text: displayText,
@@ -175,16 +176,23 @@ extension NativeTextViewCoordinator {
         return displayState.storageRange(forDisplayRange: selection)
     }
 
-    func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, tokens: [MarkdownToken]) {
+    func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, markup: MarkdownMarkupNode) {
         guard configuration.editingMode == .wysiwyg else { return }
-        for (index, token) in tokens.enumerated()
-        where token.kind == .image
-            || token.kind == .imageEmbed
-            || token.kind == .mermaidBlock
-            || token.kind == .blockLatex
-            || token.kind == .inlineLatex
-            || token.kind == .horizontalRule {
-            activeTokens.remove(index)
+        for node in markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  isWYSIWYGAtomActiveNode(node) else {
+                continue
+            }
+            activeTokens.remove(tokenIndex)
+        }
+    }
+
+    private func isWYSIWYGAtomActiveNode(_ node: MarkdownMarkupNode) -> Bool {
+        switch node.kind {
+        case .image, .imageEmbed, .mermaidBlock, .latexBlock, .latexInline, .thematicBreak:
+            return true
+        default:
+            return false
         }
     }
 
@@ -246,6 +254,7 @@ extension NativeTextViewCoordinator {
         }
 
         let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let markup = MarkdownMarkupParser.parse(text, tokens: tokens)
         var codeTokens: [MarkdownToken] = []
         var latexTokens: [MarkdownToken] = []
         var blockLatexTokens: [MarkdownToken] = []
@@ -284,6 +293,7 @@ extension NativeTextViewCoordinator {
 
         let parsed = ParsedDocument(
             tokens: tokens,
+            markup: markup,
             codeTokens: codeTokens,
             latexTokens: latexTokens,
             blockLatexTokens: blockLatexTokens,
@@ -355,10 +365,10 @@ extension NativeTextViewCoordinator {
         let nsText = sourceText as NSString
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
-            tokens: tokens,
+            markup: parsed.markup,
             in: nsText
         )
-        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, tokens: tokens)
+        removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
         restyleTextView(textView, paragraphCandidates: paragraphs, tokens: tokens)
     }
 

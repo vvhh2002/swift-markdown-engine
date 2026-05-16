@@ -480,9 +480,9 @@ public enum MarkdownTableEditingRules {
     }
 
     private static func locatedCell(for text: String, selectedRange: NSRange) -> LocatedCell? {
-        let tokens = MarkdownTokenizer.parseTokens(in: text)
-        for token in tokens where token.kind == .table {
-            guard let structure = MarkdownTokenizer.tableStructure(from: token, in: text) else {
+        let document = MarkdownMarkupParser.parse(text)
+        for node in document.descendants(includingSelf: true) {
+            guard let structure = tableStructure(from: node) else {
                 continue
             }
             let cells = structure.rows.flatMap(\.cells)
@@ -492,6 +492,50 @@ public enum MarkdownTableEditingRules {
             return LocatedCell(cell: cells[index], flattenedIndex: index, flattenedCells: cells, structure: structure)
         }
         return nil
+    }
+
+    private static func tableStructure(from node: MarkdownMarkupNode) -> MarkdownTableStructure? {
+        guard case .table(let columns) = node.kind,
+              let delimiterRange = node.markerRanges.first else {
+            return nil
+        }
+
+        let rows = node.descendants()
+            .compactMap(tableRow(from:))
+            .sorted { lhs, rhs in lhs.index < rhs.index }
+        guard let header = rows.first(where: { $0.index == 0 }) else {
+            return nil
+        }
+
+        return MarkdownTableStructure(
+            range: node.range,
+            headerRange: header.range,
+            delimiterRange: delimiterRange,
+            bodyRanges: rows.filter { $0.index > 0 }.map(\.range),
+            rows: rows,
+            columns: columns
+        )
+    }
+
+    private static func tableRow(from node: MarkdownMarkupNode) -> MarkdownTableRow? {
+        guard case .tableRow(let index) = node.kind else { return nil }
+        let cells = node.children
+            .compactMap(tableCell(from:))
+            .sorted { lhs, rhs in lhs.columnIndex < rhs.columnIndex }
+        return MarkdownTableRow(index: index, range: node.range, cells: cells)
+    }
+
+    private static func tableCell(from node: MarkdownMarkupNode) -> MarkdownTableCell? {
+        guard case .tableCell(let row, let column, _) = node.kind,
+              let contentRange = node.contentRange else {
+            return nil
+        }
+        return MarkdownTableCell(
+            rowIndex: row,
+            columnIndex: column,
+            range: node.range,
+            contentRange: contentRange
+        )
     }
 
     private static func renderTable(
