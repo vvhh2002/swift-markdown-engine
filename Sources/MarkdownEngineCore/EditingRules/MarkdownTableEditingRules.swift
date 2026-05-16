@@ -46,6 +46,73 @@ public enum MarkdownTableEditingRules {
         )
     }
 
+    public static func insertColumnAfterEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange) else {
+            return nil
+        }
+
+        let rendered = renderTable(
+            located.structure,
+            in: nsText,
+            operation: .insertColumn(after: located.cell.columnIndex)
+        )
+        let selectedColumn = min(located.cell.columnIndex + 1, rendered.columnCount - 1)
+        let selectedRange = rendered.absoluteContentRange(
+            row: located.cell.rowIndex,
+            column: selectedColumn,
+            tableLocation: located.structure.range.location
+        ) ?? NSRange(location: located.structure.range.location, length: 0)
+
+        return MarkdownTextEdit(
+            range: located.structure.range,
+            replacement: rendered.text,
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func deleteColumnEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange) else {
+            return nil
+        }
+
+        let columnCount = max(located.structure.columns.count, located.flattenedCells.map(\.columnIndex).max().map { $0 + 1 } ?? 0)
+        guard columnCount > 1 else { return nil }
+
+        let rendered = renderTable(
+            located.structure,
+            in: nsText,
+            operation: .deleteColumn(located.cell.columnIndex)
+        )
+        let selectedColumn = min(located.cell.columnIndex, rendered.columnCount - 1)
+        let selectedRange = rendered.absoluteContentRange(
+            row: located.cell.rowIndex,
+            column: selectedColumn,
+            tableLocation: located.structure.range.location
+        ) ?? NSRange(location: located.structure.range.location, length: 0)
+
+        return MarkdownTextEdit(
+            range: located.structure.range,
+            replacement: rendered.text,
+            selectedRange: selectedRange
+        )
+    }
+
     public static func deleteEmptyRowEdit(
         for text: String,
         selectedRange: NSRange
@@ -80,11 +147,32 @@ public enum MarkdownTableEditingRules {
         case backward
     }
 
+    private enum ColumnOperation {
+        case insertColumn(after: Int)
+        case deleteColumn(Int)
+    }
+
     private struct LocatedCell {
         let cell: MarkdownTableCell
         let flattenedIndex: Int
         let flattenedCells: [MarkdownTableCell]
         let structure: MarkdownTableStructure
+    }
+
+    private struct CellKey: Hashable {
+        let row: Int
+        let column: Int
+    }
+
+    private struct RenderedTable {
+        let text: String
+        let columnCount: Int
+        let contentRanges: [CellKey: NSRange]
+
+        func absoluteContentRange(row: Int, column: Int, tableLocation: Int) -> NSRange? {
+            guard let range = contentRanges[CellKey(row: row, column: column)] else { return nil }
+            return NSRange(location: tableLocation + range.location, length: range.length)
+        }
     }
 
     private static func cellNavigationEdit(
@@ -142,6 +230,107 @@ public enum MarkdownTableEditingRules {
             return LocatedCell(cell: cells[index], flattenedIndex: index, flattenedCells: cells, structure: structure)
         }
         return nil
+    }
+
+    private static func renderTable(
+        _ structure: MarkdownTableStructure,
+        in text: NSString,
+        operation: ColumnOperation
+    ) -> RenderedTable {
+        let originalColumnCount = max(
+            structure.columns.count,
+            structure.rows.map { row in
+                row.cells.map(\.columnIndex).max().map { $0 + 1 } ?? 0
+            }.max() ?? 0
+        )
+        var alignments = (0..<originalColumnCount).map { column -> MarkdownTableAlignment in
+            structure.columns.first { $0.index == column }?.alignment ?? .none
+        }
+        var rowContents = structure.rows.map { row -> (index: Int, cells: [String]) in
+            let cells = (0..<originalColumnCount).map { column -> String in
+                guard let cell = row.cells.first(where: { $0.columnIndex == column }),
+                      cell.contentRange.location >= 0,
+                      NSMaxRange(cell.contentRange) <= text.length else {
+                    return ""
+                }
+                return text.substring(with: cell.contentRange)
+            }
+            return (row.index, cells)
+        }
+
+        switch operation {
+        case .insertColumn(let column):
+            let insertionIndex = max(0, min(column + 1, alignments.count))
+            alignments.insert(.none, at: insertionIndex)
+            rowContents = rowContents.map { row in
+                var cells = row.cells
+                cells.insert("", at: min(insertionIndex, cells.count))
+                return (row.index, cells)
+            }
+        case .deleteColumn(let column):
+            let deletionIndex = max(0, min(column, max(0, alignments.count - 1)))
+            if !alignments.isEmpty {
+                alignments.remove(at: deletionIndex)
+            }
+            rowContents = rowContents.map { row in
+                var cells = row.cells
+                if deletionIndex < cells.count {
+                    cells.remove(at: deletionIndex)
+                }
+                return (row.index, cells)
+            }
+        }
+
+        var rendered = ""
+        var ranges: [CellKey: NSRange] = [:]
+        for (offset, row) in rowContents.enumerated() {
+            if offset > 0 {
+                rendered.append("\n")
+            }
+            appendTableRow(row.cells, rowIndex: row.index, to: &rendered, ranges: &ranges)
+            if offset == 0 {
+                rendered.append("\n")
+                rendered.append(delimiterRow(for: alignments))
+            }
+        }
+
+        return RenderedTable(text: rendered, columnCount: alignments.count, contentRanges: ranges)
+    }
+
+    private static func appendTableRow(
+        _ cells: [String],
+        rowIndex: Int,
+        to rendered: inout String,
+        ranges: inout [CellKey: NSRange]
+    ) {
+        rendered.append("| ")
+        for (column, content) in cells.enumerated() {
+            let start = (rendered as NSString).length
+            rendered.append(content)
+            let contentLocation = content.isEmpty ? start + 1 : start
+            ranges[CellKey(row: rowIndex, column: column)] = NSRange(
+                location: contentLocation,
+                length: (content as NSString).length
+            )
+            rendered.append(column == cells.count - 1 ? " |" : " | ")
+        }
+    }
+
+    private static func delimiterRow(for alignments: [MarkdownTableAlignment]) -> String {
+        "| \(alignments.map(delimiterCell(for:)).joined(separator: " | ")) |"
+    }
+
+    private static func delimiterCell(for alignment: MarkdownTableAlignment) -> String {
+        switch alignment {
+        case .none:
+            return "---"
+        case .left:
+            return ":---"
+        case .center:
+            return ":---:"
+        case .right:
+            return "---:"
+        }
     }
 
     private static func appendRowEdit(

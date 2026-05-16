@@ -446,6 +446,52 @@ struct MarkdownEngineCoreTests {
         ) == nil)
     }
 
+    @Test func tableEditingRulesInsertAndDeleteColumns() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A | 1 |
+        """
+        let nsText = text as NSString
+        let nameRange = nsText.range(of: "Name")
+
+        let insertEdit = try #require(MarkdownTableEditingRules.insertColumnAfterEdit(
+            for: text,
+            selectedRange: nameRange
+        ))
+        let inserted = nsText.replacingCharacters(in: insertEdit.range, with: insertEdit.replacement)
+        let insertedToken = try #require(MarkdownTokenizer.parseTokens(in: inserted).first { $0.kind == .table })
+        let insertedStructure = try #require(MarkdownTokenizer.tableStructure(from: insertedToken, in: inserted))
+        let insertedHeaderRow = try #require(insertedStructure.rows.first)
+        let insertedHeaderCell = try #require(insertedHeaderRow.cells.first { $0.columnIndex == 1 })
+
+        #expect(insertEdit.replacement == """
+        | Name |  | Count |
+        | :--- | --- | ---: |
+        | A |  | 1 |
+        """)
+        #expect(insertedStructure.columns.map(\.alignment) == [.left, .none, .right])
+        #expect(insertEdit.selectedRange == insertedHeaderCell.contentRange)
+
+        let deleteEdit = try #require(MarkdownTableEditingRules.deleteColumnEdit(
+            for: inserted,
+            selectedRange: insertedHeaderCell.contentRange
+        ))
+        let deleted = (inserted as NSString).replacingCharacters(in: deleteEdit.range, with: deleteEdit.replacement)
+        let deletedToken = try #require(MarkdownTokenizer.parseTokens(in: deleted).first { $0.kind == .table })
+        let deletedStructure = try #require(MarkdownTokenizer.tableStructure(from: deletedToken, in: deleted))
+        let deletedHeaderRow = try #require(deletedStructure.rows.first)
+        let selectedCell = try #require(deletedHeaderRow.cells.first { $0.columnIndex == 1 })
+
+        #expect(deleted == """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """)
+        #expect(deleteEdit.selectedRange == selectedCell.contentRange)
+        #expect(MarkdownTableEditingRules.deleteColumnEdit(for: "| Only |\n| --- |", selectedRange: NSRange(location: 2, length: 4)) == nil)
+    }
+
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {
         let source = "| Name | Count |\n| --- | --- |\n|  |  |"
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
@@ -609,6 +655,44 @@ struct MarkdownEngineCoreTests {
             affectedRange: emptyCellStorageRange,
             replacement: ""
         ) == nil)
+    }
+
+    @Test func tableColumnRulesProjectThroughWysiwygDisplayState() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| --- | ---: |\n| A | 1 |",
+            mode: .wysiwyg
+        )
+        let display = state.display as NSString
+        let aStorageRange = state.storageRange(forDisplayRange: display.range(of: "A"))
+
+        let edit = try #require(MarkdownTableEditingRules.insertColumnAfterEdit(
+            for: state.storage,
+            selectedRange: aStorageRange
+        ))
+        let insertedState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+            mode: .wysiwyg
+        )
+        let insertedDisplaySelection = insertedState.displayRange(forStorageRange: edit.selectedRange)
+        let insertedDisplay = insertedState.display as NSString
+
+        #expect(insertedState.display == "Name\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\tCount\nA\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t1")
+        #expect(insertedDisplaySelection.length == 0)
+        #expect(insertedDisplay.substring(with: NSRange(
+            location: insertedDisplaySelection.location,
+            length: 1
+        )) == MarkdownDisplayService.emptyTableCellPlaceholder)
+
+        let deleteEdit = try #require(MarkdownTableEditingRules.deleteColumnEdit(
+            for: insertedState.storage,
+            selectedRange: edit.selectedRange
+        ))
+        let deletedState = MarkdownDisplayService.makeDisplayState(
+            from: (insertedState.storage as NSString).replacingCharacters(in: deleteEdit.range, with: deleteEdit.replacement),
+            mode: .wysiwyg
+        )
+
+        #expect(deletedState.display == state.display)
     }
 
     @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {
