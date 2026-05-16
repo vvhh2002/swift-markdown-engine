@@ -422,7 +422,8 @@ extension NativeTextViewCoordinator {
                 for: sourceText,
                 affectedRange: storageRange,
                 replacement: replacementString ?? "",
-                configuration: configuration.coreConfiguration
+                configuration: configuration.coreConfiguration,
+                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
             ) {
                 return !applyWYSIWYGStorageEdit(
                     edit,
@@ -431,6 +432,20 @@ extension NativeTextViewCoordinator {
                 )
             }
             return true
+        }
+
+        if let edit = MarkdownTypingRules.edit(
+            for: sourceText,
+            affectedRange: affectedCharRange,
+            replacement: replacementString ?? "",
+            configuration: configuration.coreConfiguration,
+            horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+        ) {
+            return !applySourceTextEdit(
+                edit,
+                to: textView,
+                checksShouldChange: false
+            )
         }
 
         // Block LaTeX auto-wrap: insert newlines to keep $$ on its own line
@@ -457,14 +472,23 @@ extension NativeTextViewCoordinator {
 
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
-            if configuration.editingMode == .wysiwyg,
-               let currentState = displayState,
-               let edit = MarkdownTypingRules.backtabEdit(
-                for: currentState.storage,
-                selectedRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
+            let sourceText = configuration.editingMode == .wysiwyg
+                ? displayState?.storage ?? styleSourceText(for: textView.string)
+                : styleSourceText(for: textView.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
+            if let edit = MarkdownTypingRules.backtabEdit(
+                for: sourceText,
+                selectedRange: sourceSelection,
                 configuration: configuration.coreConfiguration
-               ) {
-                return applyWYSIWYGStorageEdit(
+            ) {
+                if configuration.editingMode == .wysiwyg {
+                    return applyWYSIWYGStorageEdit(
+                        edit,
+                        to: textView,
+                        checksShouldChange: false
+                    )
+                }
+                return applySourceTextEdit(
                     edit,
                     to: textView,
                     checksShouldChange: false

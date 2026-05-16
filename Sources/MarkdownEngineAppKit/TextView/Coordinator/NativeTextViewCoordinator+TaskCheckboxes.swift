@@ -39,14 +39,6 @@ extension NativeTextViewCoordinator {
             return applyWYSIWYGStorageEdit(edit, to: textView, actionName: actionName)
         }
 
-        guard textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
-            return true
-        }
-        textView.replaceCharacters(in: edit.range, with: edit.replacement)
-        textView.didChangeText()
-        textView.setSelectedRange(edit.selectedRange)
-        textView.undoManager?.setActionName(actionName)
-        DispatchQueue.main.async { self.text = textView.string }
-        return true
+        return applySourceTextEdit(edit, to: textView, actionName: actionName)
     }
 }

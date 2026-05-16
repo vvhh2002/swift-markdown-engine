@@ -151,6 +151,69 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSourceTypingExpandsCoreTemplates() throws {
+        var storageText = "/mermaid"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = storageText
+        textView.setSelectedRange(NSRange(location: (storageText as NSString).length, length: 0))
+        coordinator.textView = textView
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "\t"
+        )
+
+        #expect(!shouldProceed)
+        #expect(textView.string.contains("```mermaid"))
+        #expect(textView.string.contains("graph LR"))
+        #expect(textView.selectedRange().length == ("Start" as NSString).length)
+    }
+
+    @MainActor
+    @Test func appKitSourceTypingUsesCoreBlockBoundaryRulesForMermaid() throws {
+        var storageText = """
+        ```mermaid
+        graph TD
+        A --> B
+        ```
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = storageText
+        let end = (storageText as NSString).length
+        textView.setSelectedRange(NSRange(location: end, length: 0))
+        coordinator.textView = textView
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        )
+
+        #expect(!shouldProceed)
+        #expect(textView.string.hasSuffix("```\nx"))
+        #expect(textView.selectedRange().location == end + 2)
+    }
+
+    @MainActor
     @Test func appKitTableEditNotificationAppliesCommand() throws {
         var storageText = """
         | Name | Count |
