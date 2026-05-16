@@ -91,11 +91,6 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
     public func updateUIView(_ uiView: NativeUITextView, context: Context) {
         let isDocumentSwitch = context.coordinator.documentId != documentId
-        if isDocumentSwitch {
-            context.coordinator.documentId = documentId
-            context.coordinator.lastAppliedInlineReplacementID = nil
-            context.coordinator.wikiLinkMetadata.removeAll()
-        }
         uiView.markdownConfiguration = configuration
         uiView.baseMarkdownFont = font
         uiView.isEditable = isEditable
@@ -105,6 +100,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.configure(configuration: configuration, textView: uiView)
+        if isDocumentSwitch {
+            context.coordinator.documentId = documentId
+            context.coordinator.resetDocumentState()
+            uiView.undoManager?.removeAllActions()
+        }
         uiView.textContainerInset = UIEdgeInsets(
             top: configuration.core.textInsets.vertical,
             left: configuration.core.textInsets.horizontal,
@@ -267,6 +267,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         func wikiLinkID(for range: NSRange) -> String? {
             wikiLinkMetadata[WikiLinkService.RangeKey(range)]?.id
+        }
+
+        func resetDocumentState() {
+            lastAppliedInlineReplacementID = nil
+            wikiLinkMetadata.removeAll()
+            findHighlightRanges = []
+            currentFindHighlightIndex = nil
+            cachedSpellingDisabled = nil
+            isWikiLinkActive = false
+            onInlineSelectionChange?(nil)
+            onCodeBlockSelectionChange?([])
         }
 
         public func textViewDidChange(_ textView: UITextView) {

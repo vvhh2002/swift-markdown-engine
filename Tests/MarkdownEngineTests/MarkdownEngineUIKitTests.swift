@@ -191,6 +191,38 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitCoordinatorResetsTransientDocumentState() {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var inlineReports: [InlineSelectionState?] = []
+        var codeBlockReports: [[CodeBlockSelection]] = []
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: { inlineReports.append($0) }
+        )
+        coordinator.onCodeBlockSelectionChange = { codeBlockReports.append($0) }
+        coordinator.lastAppliedInlineReplacementID = UUID()
+        coordinator.wikiLinkMetadata = [
+            WikiLinkService.RangeKey(NSRange(location: 0, length: 7)): WikiLinkService.LinkMetadata(
+                id: "old-id",
+                storageRange: NSRange(location: 0, length: 14)
+            )
+        ]
+
+        coordinator.resetDocumentState()
+
+        #expect(coordinator.lastAppliedInlineReplacementID == nil)
+        #expect(coordinator.wikiLinkMetadata.isEmpty)
+        #expect(!isWikiLinkActive)
+        #expect(inlineReports.count == 1)
+        #expect(inlineReports.last! == nil)
+        #expect(codeBlockReports.count == 1)
+        #expect(codeBlockReports.last?.isEmpty == true)
+    }
+
+    @MainActor
     @Test func uiKitCoordinatorSuppressesAutocorrectionInsideTechnicalTokens() {
         var storageText = ""
         var isWikiLinkActive = false
