@@ -47,6 +47,38 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.mermaidBlock))
     }
 
+    @Test func tokenizerParsesHorizontalRulesAtDocumentStart() throws {
+        let text = """
+        ---
+        __Advertisement :)__
+
+        - __[pica](https://nodeca.github.io/pica/demo/)__ - high quality and fast image
+          resize in browser.
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let rule = try #require(tokens.first { $0.kind == .horizontalRule })
+
+        #expect(rule.range == NSRange(location: 0, length: 3))
+        #expect(rule.markerRanges == [NSRange(location: 0, length: 3)])
+        #expect(!tokens.contains { $0.kind == .horizontalRule && $0.range.location > 0 })
+    }
+
+    @Test func tokenizerParsesCommonMarkHorizontalRuleFormsOutsideCodeBlocks() {
+        let text = """
+        ___
+        * * *
+        ---
+        ```swift
+        ---
+        ***
+        ```
+        """
+        let rules = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind == .horizontalRule }
+
+        #expect(rules.count == 3)
+        #expect(rules.map(\.range.location) == [0, 4, 10])
+    }
+
     @Test func tokenizerParsesBlockQuotesOutsideCodeBlocks() throws {
         let text = """
         > Quote
@@ -216,6 +248,19 @@ struct MarkdownEngineCoreTests {
         #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 5)) == NSRange(location: 2, length: 5))
     }
 
+    @Test func wysiwygDisplayStateUsesAtomForHorizontalRuleAtDocumentStart() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "---\n__Advertisement :)__",
+            mode: .wysiwyg
+        )
+        let firstSegment = try #require(state.segments.first)
+
+        #expect(state.display.hasPrefix(MarkdownDisplayService.objectReplacementCharacter + "\n"))
+        #expect(firstSegment.displayRange == NSRange(location: 0, length: 1))
+        #expect(firstSegment.storageRange == NSRange(location: 0, length: 3))
+        #expect(firstSegment.kind == .atom(.horizontalRule))
+    }
+
     @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "- [x] done\n![[Image|320]]\n$x^2$\n```mermaid\ngraph TD\n```",
@@ -381,6 +426,18 @@ struct MarkdownEngineCoreTests {
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 2)
                 && $0.styles.contains(.mutedText)
+        })
+    }
+
+    @Test func stylePlannerEmitsHorizontalRuleStyleAtDocumentStart() {
+        let text = "---\nBody"
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 3)
+                && $0.styles.contains(.horizontalRule)
+                && $0.styles.contains(.font(.hiddenMarker))
+                && $0.styles.contains(.spellingSuppressed)
         })
     }
 

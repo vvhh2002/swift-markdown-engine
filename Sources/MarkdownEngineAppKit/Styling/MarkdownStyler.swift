@@ -230,7 +230,6 @@ enum MarkdownStyler {
         result += styleInlineCode(ctx)
         result += styleBlockLatex(ctx)
         result += styleInlineLatex(ctx)
-        result += styleHorizontalRules(ctx)
         result += styleIncompleteLinkBrackets(ctx)
         result += styleTaskCheckboxes(ctx)
         result += shrinkInactiveMarkers(ctx)
@@ -384,25 +383,6 @@ extension MarkdownStyler {
 // MARK: - Whole-document & inline-only styling kept inline (small helpers)
 
 extension MarkdownStyler {
-
-    // MARK: Horizontal Rules ---
-
-    static func styleHorizontalRules(_ ctx: StylingContext) -> [StyledRange] {
-        var attrs: [StyledRange] = []
-        let hrPattern = "^[ \\t]*-{3,}[ \\t]*$"
-        if let hrRegex = try? NSRegularExpression(pattern: hrPattern, options: [.anchorsMatchLines]) {
-            for hrMatch in hrRegex.matches(in: ctx.text, range: ctx.fullRange) {
-                attrs.append((hrMatch.range, [.foregroundColor: NSColor.clear]))
-                attrs.append((hrMatch.range, [
-                    .strikethroughStyle: NSUnderlineStyle.thick.rawValue,
-                    .strikethroughColor: ctx.configuration.theme.strikethroughColor
-                ]))
-                let rulePara = NSMutableParagraphStyle()
-                attrs.append((hrMatch.range, [.paragraphStyle: rulePara]))
-            }
-        }
-        return attrs
-    }
 
     // MARK: Incomplete Link Brackets
 

@@ -85,6 +85,14 @@ public enum MarkdownStyleApplierUIKit {
                 }
             case .table:
                 break
+            case .horizontalRule:
+                attrs[.horizontalRule] = true
+                attrs[.horizontalRuleColor] = configuration.theme.mutedText
+                attrs[.foregroundColor] = UIColor.clear
+                attrs[.paragraphStyle] = horizontalRuleParagraphStyle(
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
             case .spellingSuppressed:
                 break
             case .syntaxToken(let kind):
@@ -330,6 +338,19 @@ public enum MarkdownStyleApplierUIKit {
             style.defaultTabInterval = configuration.core.lists.indentPerLevel
         }
 
+        return style
+    }
+
+    private static func horizontalRuleParagraphStyle(
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let baseLineHeight = ceil(baseFont.lineHeight)
+        style.minimumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+        style.maximumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+        style.paragraphSpacingBefore = ceil(baseLineHeight * 0.35)
+        style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
         return style
     }
 }

@@ -26,6 +26,7 @@ public final class NativeUITextView: UITextView {
 
     public override func draw(_ rect: CGRect) {
         super.draw(rect)
+        drawHorizontalRules(in: rect)
         drawBlockQuoteBars(in: rect)
     }
 
@@ -262,6 +263,47 @@ public final class NativeUITextView: UITextView {
                     cornerRadius: barWidth / 2
                 ).fill()
             }
+        }
+    }
+
+    private func drawHorizontalRules(in rect: CGRect) {
+        guard textStorage.length > 0 else { return }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        guard glyphRange.length > 0 else { return }
+        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        guard characterRange.length > 0 else { return }
+
+        textStorage.enumerateAttribute(.horizontalRule, in: characterRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let visibleCharacterRange = NSIntersectionRange(characterRange, attrRange)
+            guard visibleCharacterRange.length > 0 else { return }
+            drawHorizontalRule(characterRange: visibleCharacterRange, dirtyRect: rect)
+        }
+    }
+
+    private func drawHorizontalRule(characterRange: NSRange, dirtyRect: CGRect) {
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return }
+
+        let color = (textStorage.attribute(.horizontalRuleColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.mutedText
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let lineHeight = max(1.0 / scale, 1.0)
+        let x = textContainerInset.left + textContainer.lineFragmentPadding
+        let width = max(0, bounds.width - textContainerInset.left - textContainerInset.right - (textContainer.lineFragmentPadding * 2))
+        guard width > 0 else { return }
+
+        color.withAlphaComponent(0.65).setFill()
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+            guard NSIntersectionRange(glyphRange, lineGlyphRange).length > 0 else { return }
+            let y = ((self.textContainerInset.top + usedRect.midY - (lineHeight / 2)) * scale)
+                .rounded(.toNearestOrAwayFromZero) / scale
+            let lineRect = CGRect(x: x, y: y, width: width, height: lineHeight)
+            guard lineRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { return }
+            UIBezierPath(roundedRect: lineRect, cornerRadius: lineHeight / 2).fill()
         }
     }
 }

@@ -34,7 +34,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground || hasBlockQuoteBar {
+        if hasCodeBlockBackground || hasBlockQuoteBar || hasHorizontalRule {
             let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
             // Extend left to container edge for block backgrounds and quote bars.
             bounds.origin.x = -layoutFragmentFrame.origin.x
@@ -56,6 +56,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
         // 2. Blockquote bars and LaTeX images (behind text)
         drawBlockQuoteBars(at: point, in: context)
+        drawHorizontalRules(at: point, in: context)
         drawLatexImages(at: point, in: context)
 
         // 3. Normal text
@@ -354,6 +355,54 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             )
             guard !rect.isEmpty, !rect.isNull else { continue }
             NSBezierPath(roundedRect: rect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
+        }
+    }
+
+    // MARK: - Horizontal Rules
+
+    private var hasHorizontalRule: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        var found = false
+        ts.enumerateAttribute(.horizontalRule, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    private func drawHorizontalRules(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
+        NSGraphicsContext.current = nsContext
+
+        ts.enumerateAttribute(.horizontalRule, in: range, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0,
+                  let verticalBounds = verticalBounds(forDocumentRange: intersection, point: point) else { return }
+
+            let color = (ts.attribute(.horizontalRuleColor, at: intersection.location, effectiveRange: nil) as? NSColor)
+                ?? .separatorColor
+            let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+            let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
+                ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            let lineHeight = max(1.0 / scale, 1.0)
+            let y = ((verticalBounds.lowerBound + verticalBounds.upperBound - lineHeight) / 2 * scale)
+                .rounded(.toNearestOrAwayFromZero) / scale
+            let rect = CGRect(
+                x: point.x - layoutFragmentFrame.origin.x,
+                y: y,
+                width: containerWidth,
+                height: lineHeight
+            )
+            guard !rect.isEmpty, !rect.isNull else { return }
+            color.withAlphaComponent(0.65).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: lineHeight / 2, yRadius: lineHeight / 2).fill()
         }
     }
 

@@ -152,6 +152,7 @@ public enum MarkdownTokenizer {
         }
 
         let fencedCodeTokens = tokens.filter { $0.kind.isFencedCodeBlock }
+        appendHorizontalRuleTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendBlockQuoteTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTaskListTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendFootnoteDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)

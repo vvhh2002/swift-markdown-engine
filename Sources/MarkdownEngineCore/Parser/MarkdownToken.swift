@@ -14,6 +14,8 @@ extension NSAttributedString.Key {
     public static let taskCheckbox = NSAttributedString.Key("TaskCheckbox")
     public static let blockQuoteLevel = NSAttributedString.Key("MarkdownBlockQuoteLevel")
     public static let blockQuoteBarColor = NSAttributedString.Key("MarkdownBlockQuoteBarColor")
+    public static let horizontalRule = NSAttributedString.Key("MarkdownHorizontalRule")
+    public static let horizontalRuleColor = NSAttributedString.Key("MarkdownHorizontalRuleColor")
 }
 
 public enum MarkdownTokenKind: Sendable, Equatable {
@@ -25,6 +27,7 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case heading
     case codeBlock
     case mermaidBlock
+    case horizontalRule
     case blockQuote
     case inlineCode
     case table
@@ -42,7 +45,7 @@ public extension MarkdownTokenKind {
     }
 
     var suppressesInlineParsing: Bool {
-        isFencedCodeBlock || self == .inlineCode
+        isFencedCodeBlock || self == .inlineCode || self == .horizontalRule
     }
 }
 

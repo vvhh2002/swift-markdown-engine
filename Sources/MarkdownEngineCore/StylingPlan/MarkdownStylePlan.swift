@@ -55,6 +55,7 @@ public enum MarkdownStyleValue: Sendable, Equatable {
     case paragraph(ParagraphRole)
     case imageAttachment(ImageRole)
     case table(MarkdownTableRole)
+    case horizontalRule
     case spellingSuppressed
     case syntaxToken(kind: String)
 }
@@ -164,6 +165,7 @@ public enum MarkdownStylePlanner {
 
         appendHeadings(tokens: tokens, nsText: nsText, scope: scope, to: &plan)
         appendBlockQuotes(text: text, tokens: tokens, nsText: nsText, scope: scope, to: &plan)
+        appendHorizontalRules(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
         appendEmphasis(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
         appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
         appendWikiLinks(
@@ -272,6 +274,22 @@ public enum MarkdownStylePlanner {
             for markerRange in token.markerRanges {
                 plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
             }
+        }
+    }
+
+    private static func appendHorizontalRules(
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        scope: MarkdownStyleScope,
+        to plan: inout [StyledRangePlan]
+    ) {
+        let fencedCodeTokens = codeTokens.filter { $0.kind.isFencedCodeBlock }
+        for token in tokens where token.kind == .horizontalRule && scope.includes(token.range) {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: fencedCodeTokens) { continue }
+            plan.append(StyledRangePlan(
+                range: token.range,
+                styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
+            ))
         }
     }
 

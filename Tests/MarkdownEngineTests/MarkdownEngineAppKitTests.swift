@@ -23,6 +23,9 @@ struct MarkdownEngineAppKitTests {
             ]),
             StyledRangePlan(range: NSRange(location: 12, length: 5), styles: [
                 .paragraph(.blockQuote(level: 2))
+            ]),
+            StyledRangePlan(range: NSRange(location: 18, length: 3), styles: [
+                .horizontalRule
             ])
         ]
 
@@ -35,7 +38,7 @@ struct MarkdownEngineAppKitTests {
             configuration: .default
         )
 
-        #expect(attrs.count == 3)
+        #expect(attrs.count == 4)
         #expect(attrs[0].attributes[.font] is NSFont)
         #expect(attrs[0].attributes[.foregroundColor] is NSColor)
         #expect(attrs[1].attributes[.font] as? NSFont == codeFont)
@@ -44,6 +47,9 @@ struct MarkdownEngineAppKitTests {
         #expect(quoteParagraph?.headIndent == MarkdownEditorConfiguration.default.blockQuote.indentPerLevel * 2)
         #expect(attrs[2].attributes[.blockQuoteLevel] as? Int == 2)
         #expect(attrs[2].attributes[.blockQuoteBarColor] is NSColor)
+        #expect(attrs[3].attributes[.horizontalRule] as? Bool == true)
+        #expect(attrs[3].attributes[.horizontalRuleColor] is NSColor)
+        #expect(attrs[3].attributes[.paragraphStyle] is NSParagraphStyle)
     }
 
     @Test func appKitConfigurationExposesCoreConfiguration() {

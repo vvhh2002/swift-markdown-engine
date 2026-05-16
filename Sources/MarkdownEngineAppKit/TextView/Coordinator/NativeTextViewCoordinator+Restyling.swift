@@ -181,7 +181,8 @@ extension NativeTextViewCoordinator {
         where token.kind == .imageEmbed
             || token.kind == .mermaidBlock
             || token.kind == .blockLatex
-            || token.kind == .inlineLatex {
+            || token.kind == .inlineLatex
+            || token.kind == .horizontalRule {
             activeTokens.remove(index)
         }
     }

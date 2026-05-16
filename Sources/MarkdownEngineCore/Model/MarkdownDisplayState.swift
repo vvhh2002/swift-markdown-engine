@@ -25,6 +25,7 @@ public enum MarkdownDisplayAtomRole: Sendable, Equatable {
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
+    case horizontalRule
 }
 
 public enum MarkdownDisplaySegmentKind: Sendable, Equatable {
@@ -358,6 +359,12 @@ public enum MarkdownDisplayService {
                         storageRange: token.range,
                         replacement: objectReplacementCharacter,
                         kind: .atom(.latexInline)
+                    ))
+                case .horizontalRule:
+                    operations.append(DisplayOperation(
+                        storageRange: token.range,
+                        replacement: objectReplacementCharacter,
+                        kind: .atom(.horizontalRule)
                     ))
                 case .link:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))

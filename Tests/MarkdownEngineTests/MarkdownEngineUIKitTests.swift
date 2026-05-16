@@ -35,6 +35,16 @@ struct MarkdownEngineUIKitTests {
         #expect(quoteParagraph?.headIndent == MarkdownCoreConfiguration.default.blockQuote.indentPerLevel * 2)
         #expect(attrs[.blockQuoteLevel] as? Int == 2)
         #expect(attrs[.blockQuoteBarColor] is UIColor)
+
+        let ruleAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.horizontalRule],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect(ruleAttrs[.horizontalRule] as? Bool == true)
+        #expect(ruleAttrs[.horizontalRuleColor] is UIColor)
+        #expect(ruleAttrs[.paragraphStyle] is NSParagraphStyle)
     }
 
     @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {
