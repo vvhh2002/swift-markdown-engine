@@ -62,10 +62,6 @@ public enum MarkdownStylePlanner {
     private static let linkDataDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )
-    private static let taskListRegex: NSRegularExpression = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
-        options: [.anchorsMatchLines]
-    )
 
     public static func makePlan(
         text: String,
@@ -107,6 +103,7 @@ public enum MarkdownStylePlanner {
             activeTokenIndices: activeTokenIndices,
             to: &plan
         )
+        appendFootnotes(text: text, tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
         appendCode(
             text: text,
             nsText: nsText,
@@ -117,9 +114,10 @@ public enum MarkdownStylePlanner {
             highlighter: syntaxHighlighter,
             to: &plan
         )
+        appendTables(text: text, tokens: tokens, codeTokens: codeTokens, to: &plan)
         appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
         appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
-        appendTaskCheckboxes(text: text, nsText: nsText, fullRange: fullRange, configuration: configuration, to: &plan)
+        appendTaskCheckboxes(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, to: &plan)
         return plan
     }
 
@@ -328,25 +326,76 @@ public enum MarkdownStylePlanner {
 
     private static func appendTaskCheckboxes(
         text: String,
-        nsText: NSString,
-        fullRange: NSRange,
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
         configuration: MarkdownCoreConfiguration,
         to plan: inout [StyledRangePlan]
     ) {
         guard configuration.lists.helpersEnabled else { return }
-        for match in taskListRegex.matches(in: text, options: [], range: fullRange) {
-            let leadingWhitespace = nsText.substring(with: match.range(at: 1))
-            let marker = nsText.substring(with: match.range(at: 4))
-            let isChecked = marker.range(of: "[x]", options: [.caseInsensitive]) != nil
+        for token in tokens where token.kind == .taskListItem {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            guard let item = MarkdownTokenizer.taskListItem(from: token, in: text) else { continue }
             plan.append(StyledRangePlan(
-                range: match.range(at: 0),
-                styles: [.paragraph(.list(indentLevel: MarkdownListRules.indentLevel(from: leadingWhitespace), checked: isChecked))]
+                range: token.range,
+                styles: [.paragraph(.list(indentLevel: item.indentLevel, checked: item.checked))]
             ))
             plan.append(StyledRangePlan(
-                range: match.range(at: 4),
-                styles: [.imageAttachment(.taskCheckbox(checked: isChecked))]
+                range: item.checkboxRange,
+                styles: [.imageAttachment(.taskCheckbox(checked: item.checked))]
             ))
         }
+    }
+
+    private static func appendTables(
+        text: String,
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        to plan: inout [StyledRangePlan]
+    ) {
+        for token in tokens where token.kind == .table {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            guard MarkdownTokenizer.tableStructure(from: token, in: text) != nil else { continue }
+            plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .spellingSuppressed]))
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.code)]))
+            }
+        }
+    }
+
+    private static func appendFootnotes(
+        text: String,
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated()
+        where token.kind == .footnoteDefinition || token.kind == .footnoteReference {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            guard let footnote = MarkdownTokenizer.footnote(from: token, in: text) else { continue }
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+            switch token.kind {
+            case .footnoteReference:
+                let isActive = activeTokenIndices.contains(index)
+                if !isActive {
+                    plan.append(StyledRangePlan(range: token.range, styles: [.link(footnoteURL(for: footnote.id))]))
+                }
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            case .footnoteDefinition:
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private static func footnoteURL(for id: String) -> URL? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id
+        return URL(string: "markdownengine-footnote://\(encoded)")
     }
 
     private static func appendImageEmbeds(

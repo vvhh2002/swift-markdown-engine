@@ -63,6 +63,60 @@ struct MarkdownEngineCoreTests {
         #expect(!MarkdownTokenizer.parseTokens(in: text).contains { $0.kind == .codeBlock })
     }
 
+    @Test func tokenizerParsesGFMTableTaskListAndFootnotes() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+
+        - [ ] Task item
+        See note[^note].
+
+        [^note]: Footnote body
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let kinds = Set(tokens.map(\.kind))
+
+        #expect(kinds.contains(.table))
+        #expect(kinds.contains(.taskListItem))
+        #expect(kinds.contains(.footnoteReference))
+        #expect(kinds.contains(.footnoteDefinition))
+
+        let table = try #require(tokens.first { $0.kind == .table })
+        let structure = try #require(MarkdownTokenizer.tableStructure(from: table, in: text))
+        #expect(structure.columns.map(\.alignment) == [.left, .right])
+        #expect(structure.bodyRanges.count == 1)
+
+        let task = try #require(tokens.first { $0.kind == .taskListItem })
+        let item = try #require(MarkdownTokenizer.taskListItem(from: task, in: text))
+        #expect(!item.checked)
+        #expect((text as NSString).substring(with: item.contentRange) == "Task item")
+
+        let reference = try #require(tokens.first { $0.kind == .footnoteReference })
+        #expect(MarkdownTokenizer.footnote(from: reference, in: text)?.id == "note")
+
+        let definition = try #require(tokens.first { $0.kind == .footnoteDefinition })
+        let footnote = try #require(MarkdownTokenizer.footnote(from: definition, in: text))
+        #expect(footnote.id == "note")
+        #expect((text as NSString).substring(with: footnote.contentRange) == "Footnote body")
+    }
+
+    @Test func tokenizerDoesNotParseGFMBlocksInsideFencedCode() {
+        let text = """
+        ```markdown
+        | Name | Count |
+        | ---- | ----- |
+        - [ ] Task
+        [^note]: Body
+        ```
+        """
+        let kinds = Set(MarkdownTokenizer.parseTokens(in: text).map(\.kind))
+
+        #expect(!kinds.contains(.table))
+        #expect(!kinds.contains(.taskListItem))
+        #expect(!kinds.contains(.footnoteDefinition))
+    }
+
     @Test func wikiLinkStorageStateUsesPlatformNeutralIdentifierProvider() {
         let display = "Open [[Node]] today"
         let result = WikiLinkService.makeStorageState(
@@ -571,6 +625,32 @@ struct MarkdownEngineCoreTests {
             if case .imageAttachment(.mermaidDiagram) = $0 { return true }
             return false
         })
+    }
+
+    @Test func stylePlannerEmitsGFMTableTaskAndFootnoteSemantics() {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+
+        - [x] Task item
+        See note[^note].
+
+        [^note]: Footnote body
+        """
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(allStyles.contains(.font(.code)))
+        #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
+        #expect(allStyles.contains {
+            if case .link(let url) = $0 {
+                return url?.scheme == "markdownengine-footnote"
+                    && url?.host == "note"
+            }
+            return false
+        })
+        #expect(allStyles.contains(.spellingSuppressed))
     }
 
     @Test func stylingPerformancePolicySkipsExpensiveSyntaxHighlighting() {

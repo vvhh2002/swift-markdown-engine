@@ -28,6 +28,13 @@ private extension MarkdownTokenizer {
         pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
         options: [.anchorsMatchLines]
     )
+    static let footnoteDefinitionRegex = try! NSRegularExpression(
+        pattern: #"^\[\^([^\]\r\n]+)\]:[ \t]*(.*)$"#,
+        options: [.anchorsMatchLines]
+    )
+    static let footnoteReferenceRegex = try! NSRegularExpression(
+        pattern: #"\[\^([^\]\r\n]+)\]"#
+    )
     static let codeBlockRegex = try! NSRegularExpression(
         pattern: #"^```[ \t]*([A-Za-z0-9_+#.-]*?)[ \t]*\r?\n((?:(?!^```[^\r\n]*$)[\s\S])*?)^(```)[^\r\n]*$"#,
         options: [.anchorsMatchLines]
@@ -143,6 +150,12 @@ public enum MarkdownTokenizer {
                                         contentRange: contentRange,
                                         markerRanges: [openingMarker, closingMarker]))
         }
+
+        let fencedCodeTokens = tokens.filter { $0.kind.isFencedCodeBlock }
+        appendTaskListTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
+        appendFootnoteDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
+        appendTableTokens(nsText: nsText, codeTokens: fencedCodeTokens, to: &tokens)
+        appendFootnoteReferenceTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, existingTokens: tokens, to: &tokens)
         
         // Block LaTeX $$...$$ (multiline)
         for match in blockLatexRegex.matches(in: text, options: [], range: fullRange) {
@@ -231,6 +244,84 @@ public enum MarkdownTokenizer {
         return normalized == "mermaid" || normalized == "mmd"
     }
 
+    // MARK: - GFM Helpers
+
+    public static func taskListItem(from token: MarkdownToken, in text: String) -> MarkdownTaskListItem? {
+        guard token.kind == .taskListItem,
+              let checkboxRange = token.markerRanges.last else { return nil }
+        let nsText = text as NSString
+        guard token.range.location >= 0,
+              NSMaxRange(token.range) <= nsText.length,
+              checkboxRange.location >= 0,
+              NSMaxRange(checkboxRange) <= nsText.length else { return nil }
+        let linePrefix = nsText.substring(with: NSRange(
+            location: token.range.location,
+            length: max(0, checkboxRange.location - token.range.location)
+        ))
+        let leadingWhitespace = String(linePrefix.prefix { $0 == " " || $0 == "\t" })
+        let checkbox = nsText.substring(with: checkboxRange)
+        return MarkdownTaskListItem(
+            range: token.range,
+            checkboxRange: checkboxRange,
+            contentRange: token.contentRange,
+            checked: checkbox.range(of: "[x]", options: [.caseInsensitive]) != nil,
+            indentLevel: MarkdownListRules.indentLevel(from: leadingWhitespace)
+        )
+    }
+
+    public static func tableStructure(from token: MarkdownToken, in text: String) -> MarkdownTableStructure? {
+        guard token.kind == .table,
+              let delimiterRange = token.markerRanges.first else { return nil }
+        let nsText = text as NSString
+        guard token.range.location >= 0,
+              NSMaxRange(token.range) <= nsText.length,
+              delimiterRange.location >= token.range.location,
+              NSMaxRange(delimiterRange) <= NSMaxRange(token.range) else { return nil }
+
+        let headerLineRange = nsText.lineRange(for: NSRange(location: token.range.location, length: 0))
+        let headerRange = contentRangeExcludingLineEnding(headerLineRange, in: nsText)
+        guard let alignments = tableAlignments(in: nsText.substring(with: delimiterRange)) else { return nil }
+        let bodyRanges = bodyTableLineRanges(
+            tokenRange: token.range,
+            headerRange: headerRange,
+            delimiterRange: delimiterRange,
+            in: nsText
+        )
+        return MarkdownTableStructure(
+            range: token.range,
+            headerRange: headerRange,
+            delimiterRange: delimiterRange,
+            bodyRanges: bodyRanges,
+            columns: alignments.enumerated().map { index, alignment in
+                MarkdownTableColumn(index: index, alignment: alignment)
+            }
+        )
+    }
+
+    public static func footnote(from token: MarkdownToken, in text: String) -> MarkdownFootnote? {
+        guard token.kind == .footnoteDefinition || token.kind == .footnoteReference,
+              token.contentRange.location >= 0 else { return nil }
+        let nsText = text as NSString
+        guard NSMaxRange(token.contentRange) <= nsText.length else { return nil }
+        if token.kind == .footnoteDefinition,
+           let labelRange = token.markerRanges.first,
+           labelRange.location >= 0,
+           NSMaxRange(labelRange) <= nsText.length {
+            let label = nsText.substring(with: labelRange)
+            guard let id = footnoteID(fromLabel: label) else { return nil }
+            return MarkdownFootnote(
+                id: id,
+                labelRange: labelRange,
+                contentRange: token.contentRange
+            )
+        }
+        return MarkdownFootnote(
+            id: nsText.substring(with: token.contentRange),
+            labelRange: token.markerRanges.first ?? token.range,
+            contentRange: token.contentRange
+        )
+    }
+
     // MARK: - Inline LaTeX Heuristics
 
     private static func isInlineMathContent(_ content: String) -> Bool {
@@ -263,5 +354,264 @@ public enum MarkdownTokenizer {
         }
         
         return true
+    }
+}
+
+private extension MarkdownTokenizer {
+    struct SourceLine {
+        let fullRange: NSRange
+        let contentRange: NSRange
+        let text: String
+    }
+
+    static func appendTaskListTokens(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        for match in taskListRegex.matches(in: text, options: [], range: fullRange) {
+            let prefixRange = match.range(at: 0)
+            guard !MarkdownDetection.isInsideCodeBlock(range: prefixRange, codeTokens: codeTokens) else { continue }
+            let lineRange = nsText.lineRange(for: prefixRange)
+            let tokenRange = contentRangeExcludingLineEnding(lineRange, in: nsText)
+            let checkboxRange = match.range(at: 4)
+            var contentStart = NSMaxRange(checkboxRange)
+            while contentStart < NSMaxRange(tokenRange),
+                  isHorizontalWhitespace(nsText.character(at: contentStart)) {
+                contentStart += 1
+            }
+            let contentRange = NSRange(location: contentStart, length: max(0, NSMaxRange(tokenRange) - contentStart))
+            tokens.append(MarkdownToken(
+                kind: .taskListItem,
+                range: tokenRange,
+                contentRange: contentRange,
+                markerRanges: [match.range(at: 2), checkboxRange]
+            ))
+        }
+    }
+
+    static func appendFootnoteDefinitionTokens(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        for match in footnoteDefinitionRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            guard !MarkdownDetection.isInsideCodeBlock(range: full, codeTokens: codeTokens) else { continue }
+            let idRange = match.range(at: 1)
+            let contentRange = match.range(at: 2)
+            let labelRange = NSRange(location: full.location, length: max(0, contentRange.location - full.location))
+            guard idRange.location >= 0,
+                  NSMaxRange(idRange) <= nsText.length else { continue }
+            tokens.append(MarkdownToken(
+                kind: .footnoteDefinition,
+                range: full,
+                contentRange: contentRange,
+                markerRanges: [labelRange]
+            ))
+        }
+    }
+
+    static func appendFootnoteReferenceTokens(
+        in text: String,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        existingTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        for match in footnoteReferenceRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            guard !MarkdownDetection.isInsideCodeBlock(range: full, codeTokens: codeTokens) else { continue }
+            let isDefinitionLabel = existingTokens.contains { token in
+                token.kind == .footnoteDefinition
+                    && token.markerRanges.contains { NSIntersectionRange($0, full).length > 0 }
+            }
+            if isDefinitionLabel { continue }
+            tokens.append(MarkdownToken(
+                kind: .footnoteReference,
+                range: full,
+                contentRange: match.range(at: 1),
+                markerRanges: [
+                    NSRange(location: full.location, length: 2),
+                    NSRange(location: NSMaxRange(full) - 1, length: 1)
+                ]
+            ))
+        }
+    }
+
+    static func appendTableTokens(
+        nsText: NSString,
+        codeTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        let lines = sourceLines(in: nsText)
+        guard lines.count >= 2 else { return }
+
+        var index = 0
+        while index + 1 < lines.count {
+            let header = lines[index]
+            let delimiter = lines[index + 1]
+            guard !MarkdownDetection.isInsideCodeBlock(range: header.contentRange, codeTokens: codeTokens),
+                  !MarkdownDetection.isInsideCodeBlock(range: delimiter.contentRange, codeTokens: codeTokens),
+                  isPotentialTableHeader(header.text),
+                  let alignments = tableAlignments(in: delimiter.text),
+                  let headerCells = splitTableCells(header.text),
+                  headerCells.count == alignments.count else {
+                index += 1
+                continue
+            }
+
+            var lastLine = index + 1
+            var cursor = index + 2
+            while cursor < lines.count {
+                let line = lines[cursor]
+                guard !MarkdownDetection.isInsideCodeBlock(range: line.contentRange, codeTokens: codeTokens),
+                      isPotentialTableBody(line.text) else {
+                    break
+                }
+                lastLine = cursor
+                cursor += 1
+            }
+
+            let tokenRange = NSRange(
+                location: header.contentRange.location,
+                length: NSMaxRange(lines[lastLine].contentRange) - header.contentRange.location
+            )
+            tokens.append(MarkdownToken(
+                kind: .table,
+                range: tokenRange,
+                contentRange: tokenRange,
+                markerRanges: [delimiter.contentRange]
+            ))
+            index = lastLine + 1
+        }
+    }
+
+    static func sourceLines(in nsText: NSString) -> [SourceLine] {
+        var lines: [SourceLine] = []
+        var cursor = 0
+        while cursor < nsText.length {
+            let fullRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
+            let contentRange = contentRangeExcludingLineEnding(fullRange, in: nsText)
+            let lineText = contentRange.length > 0 ? nsText.substring(with: contentRange) : ""
+            lines.append(SourceLine(fullRange: fullRange, contentRange: contentRange, text: lineText))
+            let next = NSMaxRange(fullRange)
+            if next <= cursor { break }
+            cursor = next
+        }
+        return lines
+    }
+
+    static func contentRangeExcludingLineEnding(_ lineRange: NSRange, in nsText: NSString) -> NSRange {
+        var end = NSMaxRange(lineRange)
+        while end > lineRange.location {
+            let value = nsText.character(at: end - 1)
+            if value == 10 || value == 13 {
+                end -= 1
+            } else {
+                break
+            }
+        }
+        return NSRange(location: lineRange.location, length: end - lineRange.location)
+    }
+
+    static func bodyTableLineRanges(
+        tokenRange: NSRange,
+        headerRange: NSRange,
+        delimiterRange: NSRange,
+        in nsText: NSString
+    ) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var cursor = NSMaxRange(delimiterRange)
+        while cursor < NSMaxRange(tokenRange) {
+            let lineRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
+            let contentRange = contentRangeExcludingLineEnding(lineRange, in: nsText)
+            if contentRange.location > NSMaxRange(tokenRange) { break }
+            if contentRange != headerRange && contentRange != delimiterRange && contentRange.length > 0 {
+                ranges.append(contentRange)
+            }
+            let next = NSMaxRange(lineRange)
+            if next <= cursor { break }
+            cursor = next
+        }
+        return ranges
+    }
+
+    static func isPotentialTableHeader(_ line: String) -> Bool {
+        guard let cells = splitTableCells(line), cells.count >= 2 else { return false }
+        return cells.contains { !$0.isEmpty }
+    }
+
+    static func isPotentialTableBody(_ line: String) -> Bool {
+        guard let cells = splitTableCells(line), cells.count >= 2 else { return false }
+        return cells.contains { !$0.isEmpty }
+    }
+
+    static func tableAlignments(in line: String) -> [MarkdownTableAlignment]? {
+        guard let cells = splitTableCells(line), cells.count >= 2 else { return nil }
+        var alignments: [MarkdownTableAlignment] = []
+        for cell in cells {
+            let trimmed = cell.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isDelimiterCell(trimmed) else { return nil }
+            let left = trimmed.hasPrefix(":")
+            let right = trimmed.hasSuffix(":")
+            if left && right {
+                alignments.append(.center)
+            } else if right {
+                alignments.append(.right)
+            } else if left {
+                alignments.append(.left)
+            } else {
+                alignments.append(.none)
+            }
+        }
+        return alignments
+    }
+
+    static func splitTableCells(_ line: String) -> [String]? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("|") else { return nil }
+        var body = trimmed
+        if body.hasPrefix("|") {
+            body.removeFirst()
+        }
+        if body.hasSuffix("|") {
+            body.removeLast()
+        }
+        return body
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    static func isDelimiterCell(_ cell: String) -> Bool {
+        var hyphenCount = 0
+        for (index, character) in cell.enumerated() {
+            if character == "-" {
+                hyphenCount += 1
+                continue
+            }
+            if character == ":" && (index == 0 || index == cell.count - 1) {
+                continue
+            }
+            return false
+        }
+        return hyphenCount >= 3
+    }
+
+    static func isHorizontalWhitespace(_ value: unichar) -> Bool {
+        value == 32 || value == 9
+    }
+
+    static func footnoteID(fromLabel label: String) -> String? {
+        guard let start = label.firstIndex(of: "^"),
+              let end = label[start...].firstIndex(of: "]"),
+              start < end else { return nil }
+        let idStart = label.index(after: start)
+        guard idStart < end else { return nil }
+        return String(label[idStart..<end])
     }
 }

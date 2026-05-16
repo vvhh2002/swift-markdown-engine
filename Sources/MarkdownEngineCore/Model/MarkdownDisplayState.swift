@@ -207,11 +207,6 @@ public enum MarkdownDisplayService {
         let kind: MarkdownDisplaySegmentKind?
     }
 
-    private static let taskListRegex: NSRegularExpression = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
-        options: [.anchorsMatchLines]
-    )
-
     public static func makeDisplayState(
         from storageText: String,
         mode: MarkdownEditingMode = .source
@@ -296,7 +291,6 @@ public enum MarkdownDisplayService {
         tokens: [MarkdownToken]
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
-        let fullRange = NSRange(location: 0, length: nsStorage.length)
         var operations: [DisplayOperation] = []
 
         for token in tokens {
@@ -346,19 +340,19 @@ public enum MarkdownDisplayService {
                     operations.append(contentsOf: token.markerRanges.map {
                         DisplayOperation(storageRange: $0, replacement: "", kind: nil)
                     })
+                case .table, .taskListItem, .footnoteDefinition, .footnoteReference:
+                    break
                 }
             }
         }
 
         if mode == .wysiwyg {
-            for match in taskListRegex.matches(in: storageText, options: [], range: fullRange) {
-                let markerRange = match.range(at: 4)
-                let marker = nsStorage.substring(with: markerRange)
-                let checked = marker.range(of: "[x]", options: [.caseInsensitive]) != nil
+            for token in tokens where token.kind == .taskListItem {
+                guard let item = MarkdownTokenizer.taskListItem(from: token, in: storageText) else { continue }
                 operations.append(DisplayOperation(
-                    storageRange: markerRange,
-                    replacement: checked ? checkedTaskCharacter : uncheckedTaskCharacter,
-                    kind: .atom(.taskCheckbox(checked: checked))
+                    storageRange: item.checkboxRange,
+                    replacement: item.checked ? checkedTaskCharacter : uncheckedTaskCharacter,
+                    kind: .atom(.taskCheckbox(checked: item.checked))
                 ))
             }
         }

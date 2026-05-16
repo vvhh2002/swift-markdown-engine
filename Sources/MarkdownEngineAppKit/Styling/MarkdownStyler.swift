@@ -415,6 +415,9 @@ extension MarkdownStyler {
             if token.kind.isFencedCodeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
                 continue
             }
+            if token.kind == .table || token.kind == .taskListItem || token.kind == .footnoteDefinition || token.kind == .footnoteReference {
+                continue
+            }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) {
                 continue
             }

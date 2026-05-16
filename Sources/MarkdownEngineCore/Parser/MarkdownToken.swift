@@ -24,6 +24,10 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case codeBlock
     case mermaidBlock
     case inlineCode
+    case table
+    case taskListItem
+    case footnoteDefinition
+    case footnoteReference
     case blockLatex
     case inlineLatex
     case imageEmbed
