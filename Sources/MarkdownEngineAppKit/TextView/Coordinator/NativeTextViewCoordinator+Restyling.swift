@@ -178,7 +178,8 @@ extension NativeTextViewCoordinator {
     func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, tokens: [MarkdownToken]) {
         guard configuration.editingMode == .wysiwyg else { return }
         for (index, token) in tokens.enumerated()
-        where token.kind == .imageEmbed
+        where token.kind == .image
+            || token.kind == .imageEmbed
             || token.kind == .mermaidBlock
             || token.kind == .blockLatex
             || token.kind == .inlineLatex
@@ -251,6 +252,7 @@ extension NativeTextViewCoordinator {
         var mermaidTokens: [MarkdownToken] = []
         var wikiLinkTokens: [MarkdownToken] = []
         var imageEmbedTokens: [MarkdownToken] = []
+        var markdownImageTokens: [MarkdownToken] = []
 
         codeTokens.reserveCapacity(tokens.count / 2)
         latexTokens.reserveCapacity(tokens.count / 4)
@@ -273,6 +275,8 @@ extension NativeTextViewCoordinator {
                 wikiLinkTokens.append(token)
             case .imageEmbed:
                 imageEmbedTokens.append(token)
+            case .image:
+                markdownImageTokens.append(token)
             default:
                 break
             }
@@ -285,7 +289,8 @@ extension NativeTextViewCoordinator {
             blockLatexTokens: blockLatexTokens,
             mermaidTokens: mermaidTokens,
             wikiLinkTokens: wikiLinkTokens,
-            imageEmbedTokens: imageEmbedTokens
+            imageEmbedTokens: imageEmbedTokens,
+            markdownImageTokens: markdownImageTokens
         )
         cachedParsedText = text
         cachedParsedDocument = parsed

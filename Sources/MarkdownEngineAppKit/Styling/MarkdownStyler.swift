@@ -413,7 +413,7 @@ extension MarkdownStyler {
     static func shrinkInactiveMarkers(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (i, token) in ctx.tokens.enumerated() where !ctx.activeTokenIndices.contains(i) {
-            if token.kind.isFencedCodeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
+            if token.kind.isFencedCodeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .image || token.kind == .imageEmbed {
                 continue
             }
             if token.kind == .table || token.kind == .listItem || token.kind == .taskListItem || token.kind == .footnoteDefinition || token.kind == .footnoteReference {

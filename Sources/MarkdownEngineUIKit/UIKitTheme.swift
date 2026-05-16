@@ -55,13 +55,19 @@ public protocol SyntaxHighlightingAppearanceObservable: SyntaxHighlightingServic
 
 public protocol EmbeddedImageProvider: Sendable {
     func image(for reference: EmbeddedImageRequest) -> UIImage?
+    func image(for reference: MarkdownImageRequest) -> UIImage?
     func fingerprint() -> AnyHashable
 }
 
 public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
     public init() {}
     public func image(for reference: EmbeddedImageRequest) -> UIImage? { nil }
+    public func image(for reference: MarkdownImageRequest) -> UIImage? { nil }
     public func fingerprint() -> AnyHashable { 0 }
+}
+
+public extension EmbeddedImageProvider {
+    func image(for reference: MarkdownImageRequest) -> UIImage? { nil }
 }
 
 public protocol LatexRenderer: Sendable {

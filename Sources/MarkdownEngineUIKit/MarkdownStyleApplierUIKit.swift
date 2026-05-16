@@ -164,6 +164,16 @@ public enum MarkdownStyleApplierUIKit {
                     baseFont: baseFont,
                     configuration: configuration
                 )
+            case .markdownImage(let request):
+                guard let image = configuration.services.images.image(for: request) else { continue }
+                applyImageAttachment(
+                    image,
+                    requestedWidth: nil,
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
             case .mermaidDiagram(let request):
                 guard let result = configuration.services.diagrams.render(
                     diagram: request,

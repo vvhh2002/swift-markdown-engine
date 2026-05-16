@@ -26,6 +26,7 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case boldItalic
     case bold
     case strikethrough
+    case image
     case link
     case wikiLink
     case heading
@@ -39,6 +40,7 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case taskListItem
     case footnoteDefinition
     case footnoteReference
+    case linkReferenceDefinition
     case blockLatex
     case inlineLatex
     case imageEmbed

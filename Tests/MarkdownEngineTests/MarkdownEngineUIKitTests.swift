@@ -950,6 +950,26 @@ struct MarkdownEngineUIKitTests {
         )
         #expect(imageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
+        let markdownImageAttributed = NSMutableAttributedString(string: "![Minion](https://octodex.github.com/images/minion.png)")
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: markdownImageAttributed.length),
+                    styles: [.imageAttachment(.markdownImage(MarkdownImageRequest(
+                        altText: "Minion",
+                        source: "https://octodex.github.com/images/minion.png"
+                    )))]
+                )
+            ],
+            to: markdownImageAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(images: FixedUIKitImageProvider())
+            )
+        )
+        #expect(markdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
         let latexAttributed = NSMutableAttributedString(string: "$x$")
         MarkdownStyleApplierUIKit.apply(
             plans: [
@@ -1000,6 +1020,13 @@ struct MarkdownEngineUIKitTests {
 
 private struct FixedUIKitImageProvider: EmbeddedImageProvider {
     func image(for reference: EmbeddedImageRequest) -> UIImage? {
+        UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { context in
+            UIColor.systemRed.setFill()
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+    }
+
+    func image(for reference: MarkdownImageRequest) -> UIImage? {
         UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { context in
             UIColor.systemRed.setFill()
             context.cgContext.fill(CGRect(x: 0, y: 0, width: 12, height: 12))

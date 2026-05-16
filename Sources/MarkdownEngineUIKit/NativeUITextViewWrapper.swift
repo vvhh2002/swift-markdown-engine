@@ -547,7 +547,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                           index >= 0,
                           index < tokens.count else { return true }
                     let kind = tokens[index].kind
-                    return kind != .imageEmbed && kind != .mermaidBlock && kind != .blockLatex && kind != .inlineLatex
+                    return kind != .image
+                        && kind != .imageEmbed
+                        && kind != .mermaidBlock
+                        && kind != .blockLatex
+                        && kind != .inlineLatex
                 })
             updateAutocorrectionSettings(nativeTextView, tokens: tokens)
             nativeTextView.restyleMarkdown(
@@ -888,7 +892,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
             let latexTokens = tokens.filter { $0.kind == .inlineLatex || $0.kind == .blockLatex }
             let inSuppressedInlineToken = tokens.contains { token in
-                guard token.kind == .wikiLink || token.kind == .link || token.kind == .imageEmbed else {
+                guard token.kind == .wikiLink || token.kind == .link || token.kind == .image || token.kind == .imageEmbed else {
                     return false
                 }
                 return NSLocationInRange(caretLocation, token.range)

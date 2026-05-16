@@ -22,6 +22,7 @@ public enum MarkdownEditingMode: Sendable, Equatable {
 public enum MarkdownDisplayAtomRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(EmbeddedImageRequest)
+    case markdownImage(MarkdownImageRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
@@ -326,6 +327,7 @@ public enum MarkdownDisplayService {
         tokens: [MarkdownToken]
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
+        let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         var operations: [DisplayOperation] = []
 
         for token in tokens {
@@ -339,6 +341,15 @@ public enum MarkdownDisplayService {
 
             case .wysiwyg:
                 switch token.kind {
+                case .image:
+                    if !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens),
+                       let request = MarkdownTokenizer.markdownImageRequest(from: token, in: storageText, tokens: tokens) {
+                        operations.append(DisplayOperation(
+                            storageRange: token.range,
+                            replacement: objectReplacementCharacter,
+                            kind: .atom(.markdownImage(request))
+                        ))
+                    }
                 case .imageEmbed:
                     if let reference = EmbeddedImageRequest(content: nsStorage.substring(with: token.contentRange)) {
                         operations.append(DisplayOperation(
@@ -387,6 +398,8 @@ public enum MarkdownDisplayService {
                     }
                 case .footnoteReference:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))
+                case .linkReferenceDefinition:
+                    operations.append(DisplayOperation(storageRange: token.range, replacement: "", kind: nil))
                 case .listItem:
                     if let item = MarkdownTokenizer.listItem(from: token, in: storageText),
                        item.orderedNumber == nil {

@@ -1179,6 +1179,37 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[0].attributes[.attachment] is NSTextAttachment)
     }
 
+    @Test func appKitStyleApplierMapsStandardMarkdownImageAttachment() {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let request = MarkdownImageRequest(
+            altText: "Minion",
+            source: "https://octodex.github.com/images/minion.png"
+        )
+        let configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(images: FixedAppKitImageProvider())
+        )
+
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: 12),
+                    styles: [.imageAttachment(.markdownImage(request))]
+                )
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: configuration
+        )
+
+        #expect(attrs.count == 2)
+        #expect(attrs[0].range == NSRange(location: 0, length: 1))
+        #expect(attrs[0].attributes[.attachment] is NSTextAttachment)
+        #expect(attrs[1].range == NSRange(location: 1, length: 11))
+        #expect(attrs[1].attributes[.foregroundColor] as? NSColor == NSColor.clear)
+    }
+
     @Test func appKitMermaidPlaceholderRendererProducesImage() throws {
         let renderer = AppKitMermaidPlaceholderRenderer()
         let result = try #require(renderer.render(
@@ -1236,6 +1267,18 @@ private struct FixedAppKitMermaidRenderer: MermaidDiagramRenderer {
         let size = CGSize(width: 48, height: 24)
         return MermaidRenderResult(image: NSImage(size: size), size: size)
     }
+}
+
+private struct FixedAppKitImageProvider: EmbeddedImageProvider {
+    func image(for reference: EmbeddedImageRequest) -> NSImage? {
+        NSImage(size: CGSize(width: 12, height: 12))
+    }
+
+    func image(for reference: MarkdownImageRequest) -> NSImage? {
+        NSImage(size: CGSize(width: 12, height: 12))
+    }
+
+    func fingerprint() -> AnyHashable { 1 }
 }
 
 private final class CountingAppKitMermaidRenderer: MermaidDiagramRenderer, @unchecked Sendable {

@@ -166,7 +166,7 @@ extension NativeTextViewCoordinator {
         }
         // Always restyle paragraphs containing rendered block tokens to avoid stale raw text.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
-        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens).compactMap {
+        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens + parsed.markdownImageTokens).compactMap {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { fullText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : fullText.paragraphRange(for: $0.range))
@@ -266,7 +266,7 @@ extension NativeTextViewCoordinator {
         }
         // Also restyle paragraphs containing rendered block tokens to refresh rendering.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
-        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens).compactMap {
+        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens + parsed.markdownImageTokens).compactMap {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { nsText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : nsText.paragraphRange(for: $0.range))
@@ -320,6 +320,7 @@ extension NativeTextViewCoordinator {
                 guard token.kind == .inlineLatex
                     || token.kind == .blockLatex
                     || token.kind == .mermaidBlock
+                    || token.kind == .image
                     || token.kind == .imageEmbed else {
                     continue
                 }

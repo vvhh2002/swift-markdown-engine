@@ -28,6 +28,10 @@ public protocol EmbeddedImageProvider: Sendable {
     /// is available.
     func image(for reference: EmbeddedImageRequest) -> NSImage?
 
+    /// Returns an image for a standard Markdown image reference
+    /// (`![alt](source)` or `![alt][id]`), or `nil` if unavailable.
+    func image(for reference: MarkdownImageRequest) -> NSImage?
+
     /// A coarse fingerprint of the provider's current state. Returning
     /// a different value invalidates the engine's image cache. Embedders
     /// typically combine the IDs of all known images.
@@ -38,7 +42,12 @@ public protocol EmbeddedImageProvider: Sendable {
 public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
     public init() {}
     public func image(for reference: EmbeddedImageRequest) -> NSImage? { nil }
+    public func image(for reference: MarkdownImageRequest) -> NSImage? { nil }
     public func fingerprint() -> AnyHashable { 0 }
+}
+
+public extension EmbeddedImageProvider {
+    func image(for reference: MarkdownImageRequest) -> NSImage? { nil }
 }
 
 // MARK: - Syntax Highlighting

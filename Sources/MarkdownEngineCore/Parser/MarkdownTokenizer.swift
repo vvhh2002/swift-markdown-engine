@@ -17,6 +17,12 @@ private extension MarkdownTokenizer {
     static let wikiLinkRegex = try! NSRegularExpression(
         pattern: "\\[\\[([^\\|\\]\\r\\n]*)\\|?([^\\]\\r\\n]*)\\]\\]"
     )
+    static let markdownImageInlineRegex = try! NSRegularExpression(
+        pattern: #"!\[([^\]\r\n]*)\]\(([^\r\n]*)\)"#
+    )
+    static let markdownImageReferenceRegex = try! NSRegularExpression(
+        pattern: #"!\[([^\]\r\n]*)\]\[([^\]\r\n]+)\]"#
+    )
     static let markdownLinkRegex = try! NSRegularExpression(
         pattern: "\\[([^\\]\\r\\n]+)\\]\\(([^\\)\\r\\n]+)\\)"
     )
@@ -38,6 +44,10 @@ private extension MarkdownTokenizer {
     )
     static let footnoteReferenceRegex = try! NSRegularExpression(
         pattern: #"\[\^([^\]\r\n]+)\]"#
+    )
+    static let linkReferenceDefinitionRegex = try! NSRegularExpression(
+        pattern: #"^\[([^\]\r\n]+)\]:[ \t]*(\S.*?)[ \t]*$"#,
+        options: [.anchorsMatchLines]
     )
     static let codeBlockRegex = try! NSRegularExpression(
         pattern: #"^```[ \t]*([A-Za-z0-9_+#.-]*?)[ \t]*\r?\n((?:(?!^```[^\r\n]*$)[\s\S])*?)^(```)[^\r\n]*$"#,
@@ -82,6 +92,46 @@ public enum MarkdownTokenizer {
             imageEmbedRanges.append(full)
         }
 
+        // Standard Markdown images must be parsed before Markdown links, because
+        // the link pattern would otherwise match the `[alt](url)` suffix.
+        var markdownImageRanges: [NSRange] = []
+        for match in markdownImageInlineRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let alt = match.range(at: 1)
+            let destination = match.range(at: 2)
+            guard full.length > 0, destination.location != NSNotFound else { continue }
+            let bangOpen = NSRange(location: full.location, length: 2)
+            let closeBracket = NSRange(location: NSMaxRange(alt), length: 1)
+            let openParen = NSRange(location: destination.location - 1, length: 1)
+            let closeParen = NSRange(location: NSMaxRange(destination), length: 1)
+            tokens.append(MarkdownToken(
+                kind: .image,
+                range: full,
+                contentRange: alt,
+                markerRanges: [bangOpen, closeBracket, openParen, closeParen]
+            ))
+            markdownImageRanges.append(full)
+        }
+        for match in markdownImageReferenceRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let alt = match.range(at: 1)
+            let label = match.range(at: 2)
+            guard full.length > 0, label.location != NSNotFound else { continue }
+            let overlapsInlineImage = markdownImageRanges.contains { NSIntersectionRange($0, full).length > 0 }
+            if overlapsInlineImage { continue }
+            let bangOpen = NSRange(location: full.location, length: 2)
+            let closeAltBracket = NSRange(location: NSMaxRange(alt), length: 1)
+            let openLabelBracket = NSRange(location: label.location - 1, length: 1)
+            let closeLabelBracket = NSRange(location: NSMaxRange(label), length: 1)
+            tokens.append(MarkdownToken(
+                kind: .image,
+                range: full,
+                contentRange: alt,
+                markerRanges: [bangOpen, closeAltBracket, openLabelBracket, closeLabelBracket]
+            ))
+            markdownImageRanges.append(full)
+        }
+
         // Node links [[Name]]
         for match in wikiLinkRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
@@ -100,6 +150,8 @@ public enum MarkdownTokenizer {
         // Markdown links [Text](URL)
         for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range
+            let overlapsImage = markdownImageRanges.contains { NSIntersectionRange($0, full).length > 0 }
+            if overlapsImage { continue }
             let textRange = match.range(at: 1)
             let urlRange = match.range(at: 2)
             let openBracket = NSRange(location: full.location, length: 1)
@@ -162,6 +214,7 @@ public enum MarkdownTokenizer {
         appendTaskListTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendListItemTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, existingTokens: tokens, to: &tokens)
         appendFootnoteDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
+        appendLinkReferenceDefinitionTokens(in: text, nsText: nsText, fullRange: fullRange, codeTokens: fencedCodeTokens, to: &tokens)
         appendTableTokens(nsText: nsText, codeTokens: fencedCodeTokens, to: &tokens)
         appendFootnoteReferenceTokens(in: text, fullRange: fullRange, codeTokens: fencedCodeTokens, existingTokens: tokens, to: &tokens)
         
@@ -260,6 +313,136 @@ public enum MarkdownTokenizer {
         let markers = nsText.substring(with: markerRange)
         let level = markers.reduce(0) { $1 == ">" ? $0 + 1 : $0 }
         return max(level, 1)
+    }
+
+    public static func markdownImageRequest(
+        from token: MarkdownToken,
+        in text: String,
+        tokens precomputedTokens: [MarkdownToken]? = nil
+    ) -> MarkdownImageRequest? {
+        guard token.kind == .image,
+              token.contentRange.location >= 0 else { return nil }
+        let nsText = text as NSString
+        guard token.range.location >= 0,
+              NSMaxRange(token.range) <= nsText.length,
+              NSMaxRange(token.contentRange) <= nsText.length else { return nil }
+
+        let raw = nsText.substring(with: token.range) as NSString
+        let altText = nsText.substring(with: token.contentRange)
+
+        let inlineRange = raw.range(of: #"\]\("#, options: .regularExpression)
+        if inlineRange.location != NSNotFound {
+            let destinationStart = inlineRange.location + inlineRange.length
+            let destinationLength = raw.length - destinationStart - 1
+            guard destinationLength >= 0 else { return nil }
+            let rawDestination = raw.substring(with: NSRange(location: destinationStart, length: destinationLength))
+            guard let destination = markdownDestinationAndTitle(from: rawDestination) else { return nil }
+            return MarkdownImageRequest(
+                altText: altText,
+                source: destination.source,
+                title: destination.title
+            )
+        }
+
+        guard let referenceID = markdownImageReferenceID(fromRawImage: raw as String) else { return nil }
+        let tokens = precomputedTokens ?? parseTokens(in: text)
+        let definitions = markdownReferenceDefinitions(from: tokens, in: text)
+        guard let definition = definitions[normalizedReferenceID(referenceID)] else { return nil }
+        return MarkdownImageRequest(
+            altText: altText,
+            source: definition.destination,
+            title: definition.title,
+            referenceID: referenceID
+        )
+    }
+
+    public static func linkReferenceDefinition(
+        from token: MarkdownToken,
+        in text: String
+    ) -> MarkdownLinkReferenceDefinition? {
+        guard token.kind == .linkReferenceDefinition,
+              let idRange = token.markerRanges.first else { return nil }
+        let nsText = text as NSString
+        guard idRange.location >= 0,
+              NSMaxRange(idRange) <= nsText.length,
+              token.contentRange.location >= 0,
+              NSMaxRange(token.contentRange) <= nsText.length else { return nil }
+        guard let destination = markdownDestinationAndTitle(from: nsText.substring(with: token.contentRange)) else {
+            return nil
+        }
+        return MarkdownLinkReferenceDefinition(
+            id: nsText.substring(with: idRange),
+            destination: destination.source,
+            title: destination.title
+        )
+    }
+
+    private static func markdownReferenceDefinitions(
+        from tokens: [MarkdownToken],
+        in text: String
+    ) -> [String: MarkdownLinkReferenceDefinition] {
+        var definitions: [String: MarkdownLinkReferenceDefinition] = [:]
+        for token in tokens where token.kind == .linkReferenceDefinition {
+            guard let definition = linkReferenceDefinition(from: token, in: text) else { continue }
+            let key = normalizedReferenceID(definition.id)
+            if definitions[key] == nil {
+                definitions[key] = definition
+            }
+        }
+        return definitions
+    }
+
+    private static func markdownImageReferenceID(fromRawImage raw: String) -> String? {
+        guard raw.hasPrefix("!["),
+              raw.hasSuffix("]"),
+              let separator = raw.range(of: "][", options: .backwards) else {
+            return nil
+        }
+        let id = raw[separator.upperBound..<raw.index(before: raw.endIndex)]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? nil : id
+    }
+
+    private static func markdownDestinationAndTitle(from raw: String) -> (source: String, title: String?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let source: String
+        let remainder: String
+        if trimmed.hasPrefix("<"), let close = trimmed.firstIndex(of: ">") {
+            source = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+            remainder = String(trimmed[trimmed.index(after: close)...])
+        } else {
+            let splitIndex = trimmed.firstIndex(where: { $0 == " " || $0 == "\t" })
+            if let splitIndex {
+                source = String(trimmed[..<splitIndex])
+                remainder = String(trimmed[splitIndex...])
+            } else {
+                source = trimmed
+                remainder = ""
+            }
+        }
+
+        let title = markdownOptionalTitle(from: remainder)
+        return source.isEmpty ? nil : (source, title)
+    }
+
+    private static func markdownOptionalTitle(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return nil }
+        let first = trimmed.first
+        let last = trimmed.last
+        let isQuoted = (first == "\"" && last == "\"")
+            || (first == "'" && last == "'")
+            || (first == "(" && last == ")")
+        guard isQuoted else { return nil }
+        return String(trimmed.dropFirst().dropLast())
+    }
+
+    private static func normalizedReferenceID(_ id: String) -> String {
+        id.split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
     }
 
     // MARK: - GFM Helpers
@@ -537,6 +720,32 @@ private extension MarkdownTokenizer {
                     NSRange(location: full.location, length: 2),
                     NSRange(location: NSMaxRange(full) - 1, length: 1)
                 ]
+            ))
+        }
+    }
+
+    static func appendLinkReferenceDefinitionTokens(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        for match in linkReferenceDefinitionRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            guard !MarkdownDetection.isInsideCodeBlock(range: full, codeTokens: codeTokens) else { continue }
+            let idRange = match.range(at: 1)
+            guard idRange.location >= 0,
+                  NSMaxRange(idRange) <= nsText.length,
+                  !nsText.substring(with: idRange).hasPrefix("^") else {
+                continue
+            }
+            let contentRange = match.range(at: 2)
+            tokens.append(MarkdownToken(
+                kind: .linkReferenceDefinition,
+                range: full,
+                contentRange: contentRange,
+                markerRanges: [idRange]
             ))
         }
     }

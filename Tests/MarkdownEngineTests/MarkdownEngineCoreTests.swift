@@ -47,6 +47,42 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.mermaidBlock))
     }
 
+    @Test func tokenizerParsesStandardMarkdownImagesAndReferenceDefinitions() throws {
+        let text = """
+        ![Minion](https://octodex.github.com/images/minion.png)
+        ![Stormtroopocat](https://octodex.github.com/images/stormtroopocat.jpg "The Stormtroopocat")
+        ![Alt text][id]
+
+        [id]: https://octodex.github.com/images/dojocat.jpg  "The Dojocat"
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let images = tokens.filter { $0.kind == .image }
+        let definitions = tokens.filter { $0.kind == .linkReferenceDefinition }
+
+        #expect(images.count == 3)
+        #expect(tokens.filter { $0.kind == .link }.isEmpty)
+        #expect(definitions.count == 1)
+
+        let inline = try #require(images.first)
+        let inlineRequest = try #require(MarkdownTokenizer.markdownImageRequest(from: inline, in: text, tokens: tokens))
+        #expect(inlineRequest.altText == "Minion")
+        #expect(inlineRequest.source == "https://octodex.github.com/images/minion.png")
+        #expect(inlineRequest.title == nil)
+
+        let titled = try #require(images.dropFirst().first)
+        let titledRequest = try #require(MarkdownTokenizer.markdownImageRequest(from: titled, in: text, tokens: tokens))
+        #expect(titledRequest.altText == "Stormtroopocat")
+        #expect(titledRequest.source == "https://octodex.github.com/images/stormtroopocat.jpg")
+        #expect(titledRequest.title == "The Stormtroopocat")
+
+        let referenced = try #require(images.last)
+        let referencedRequest = try #require(MarkdownTokenizer.markdownImageRequest(from: referenced, in: text, tokens: tokens))
+        #expect(referencedRequest.altText == "Alt text")
+        #expect(referencedRequest.source == "https://octodex.github.com/images/dojocat.jpg")
+        #expect(referencedRequest.title == "The Dojocat")
+        #expect(referencedRequest.referenceID == "id")
+    }
+
     @Test func tokenizerParsesAsteriskUnderscoreEmphasisAndStrikethrough() throws {
         let text = """
         **This is bold text**
@@ -534,6 +570,65 @@ struct MarkdownEngineCoreTests {
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 2)
                 && $0.styles.contains(.mutedText)
+        })
+    }
+
+    @Test func wysiwygDisplayStateUsesAtomsForStandardMarkdownImagesAndHidesDefinitions() {
+        let text = """
+        ![Minion](https://octodex.github.com/images/minion.png)
+        ![Alt text][id]
+
+        [id]: https://octodex.github.com/images/dojocat.jpg "The Dojocat"
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let atoms = state.segments.compactMap { segment -> MarkdownDisplayAtomRole? in
+            if case .atom(let role) = segment.kind { return role }
+            return nil
+        }
+
+        #expect(atoms.count == 2)
+        #expect(!state.display.contains("[id]:"))
+        #expect(atoms.contains {
+            if case .markdownImage(let request) = $0 {
+                return request.altText == "Minion"
+                    && request.source == "https://octodex.github.com/images/minion.png"
+            }
+            return false
+        })
+        #expect(atoms.contains {
+            if case .markdownImage(let request) = $0 {
+                return request.altText == "Alt text"
+                    && request.source == "https://octodex.github.com/images/dojocat.jpg"
+                    && request.title == "The Dojocat"
+            }
+            return false
+        })
+    }
+
+    @Test func stylePlannerEmitsStandardMarkdownImageAttachments() {
+        let text = """
+        ![Minion](https://octodex.github.com/images/minion.png)
+        ![Alt text][id]
+
+        [id]: https://octodex.github.com/images/dojocat.jpg "The Dojocat"
+        """
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let imageStyles = plans.flatMap(\.styles).compactMap { style -> MarkdownImageRequest? in
+            if case .imageAttachment(.markdownImage(let request)) = style {
+                return request
+            }
+            return nil
+        }
+
+        #expect(imageStyles.count == 2)
+        #expect(imageStyles.contains {
+            $0.altText == "Minion"
+                && $0.source == "https://octodex.github.com/images/minion.png"
+        })
+        #expect(imageStyles.contains {
+            $0.altText == "Alt text"
+                && $0.source == "https://octodex.github.com/images/dojocat.jpg"
+                && $0.title == "The Dojocat"
         })
     }
 

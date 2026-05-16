@@ -29,6 +29,7 @@ public enum ParagraphRole: Sendable, Equatable {
 public enum ImageRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(reference: EmbeddedImageRequest)
+    case markdownImage(MarkdownImageRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
@@ -177,6 +178,14 @@ public enum MarkdownStylePlanner {
             scope: scope,
             resolver: wikiLinkResolver,
             idProvider: wikiLinkIDProvider,
+            to: &plan
+        )
+        appendMarkdownImages(
+            text: text,
+            tokens: tokens,
+            codeTokens: codeTokens,
+            activeTokenIndices: activeTokenIndices,
+            scope: scope,
             to: &plan
         )
         appendMarkdownLinks(
@@ -620,6 +629,43 @@ public enum MarkdownStylePlanner {
                     range: token.range,
                     styles: [.imageAttachment(.embeddedImage(reference: reference))]
                 ))
+            }
+        }
+    }
+
+    private static func appendMarkdownImages(
+        text: String,
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() where token.kind == .image {
+            if !scope.includes(token.range) { continue }
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: text, tokens: tokens) else {
+                continue
+            }
+
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+            if activeTokenIndices.contains(index) {
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            } else {
+                plan.append(StyledRangePlan(
+                    range: token.range,
+                    styles: [.imageAttachment(.markdownImage(request))]
+                ))
+            }
+        }
+
+        for token in tokens where token.kind == .linkReferenceDefinition {
+            if !scope.includes(token.range) { continue }
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
             }
         }
     }

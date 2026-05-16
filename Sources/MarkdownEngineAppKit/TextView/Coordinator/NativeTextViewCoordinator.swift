@@ -79,6 +79,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         let mermaidTokens: [MarkdownToken]
         let wikiLinkTokens: [MarkdownToken]
         let imageEmbedTokens: [MarkdownToken]
+        let markdownImageTokens: [MarkdownToken]
     }
 
     enum InlineTokenContext {

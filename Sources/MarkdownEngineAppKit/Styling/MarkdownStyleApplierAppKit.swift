@@ -40,7 +40,7 @@ public enum MarkdownStyleApplierAppKit {
         layoutBridge: LayoutBridge?,
         configuration: MarkdownEditorConfiguration
     ) -> [StyledRange] {
-        plans.compactMap { plan in
+        plans.flatMap { plan -> [StyledRange] in
             let attrs = attributes(
                 for: plan.styles,
                 range: plan.range,
@@ -51,7 +51,28 @@ public enum MarkdownStyleApplierAppKit {
                 layoutBridge: layoutBridge,
                 configuration: configuration
             )
-            return attrs.isEmpty ? nil : (plan.range, attrs)
+            if let attachment = imageAttachmentAttributes(
+                for: plan.styles,
+                range: plan.range,
+                baseFont: baseFont,
+                configuration: configuration
+            ) {
+                var firstAttributes = attrs
+                firstAttributes.merge(attachment) { _, new in new }
+                let firstRange = NSRange(location: plan.range.location, length: 1)
+                guard plan.range.length > 1 else {
+                    return firstAttributes.isEmpty ? [] : [(firstRange, firstAttributes)]
+                }
+                let hiddenRange = NSRange(location: plan.range.location + 1, length: plan.range.length - 1)
+                return [
+                    (firstRange, firstAttributes),
+                    (hiddenRange, [
+                        .foregroundColor: NSColor.clear,
+                        .font: NSFont.systemFont(ofSize: 0.1)
+                    ])
+                ]
+            }
+            return attrs.isEmpty ? [] : [(plan.range, attrs)]
         }
     }
 
@@ -122,16 +143,6 @@ public enum MarkdownStyleApplierAppKit {
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
-                } else if case .mermaidDiagram(let request) = role,
-                          range.length == 1,
-                          let result = configuration.services.diagrams.render(
-                            diagram: request,
-                            theme: configuration.theme
-                          ) {
-                    let attachment = NSTextAttachment()
-                    attachment.image = result.image
-                    attachment.bounds = CGRect(origin: .zero, size: result.size)
-                    attrs[.attachment] = attachment
                 }
             case .table(let role):
                 attrs[.markdownTable] = true
@@ -176,6 +187,88 @@ public enum MarkdownStyleApplierAppKit {
         }
 
         return attrs
+    }
+
+    private static func imageAttachmentAttributes(
+        for styles: [MarkdownStyleValue],
+        range: NSRange,
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> [NSAttributedString.Key: Any]? {
+        guard range.length > 0 else { return nil }
+
+        for style in styles {
+            guard case .imageAttachment(let role) = style else { continue }
+            switch role {
+            case .taskCheckbox, .latexInline, .latexBlock:
+                continue
+            case .embeddedImage(let reference):
+                guard range.length == 1,
+                      let image = configuration.services.images.image(for: reference) else {
+                    continue
+                }
+                return attachmentAttributes(
+                    image: image,
+                    requestedWidth: reference.requestedWidth,
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
+            case .markdownImage(let request):
+                guard let image = configuration.services.images.image(for: request) else { continue }
+                return attachmentAttributes(
+                    image: image,
+                    requestedWidth: nil,
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
+            case .mermaidDiagram(let request):
+                guard range.length == 1,
+                      let result = configuration.services.diagrams.render(
+                        diagram: request,
+                        theme: configuration.theme
+                      ) else {
+                    continue
+                }
+                return attachmentAttributes(image: result.image, bounds: CGRect(origin: .zero, size: result.size))
+            }
+        }
+
+        return nil
+    }
+
+    private static func attachmentAttributes(
+        image: NSImage,
+        requestedWidth: CGFloat?,
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> [NSAttributedString.Key: Any]? {
+        let originalSize = image.size
+        guard originalSize.width > 0, originalSize.height > 0 else { return nil }
+
+        let targetWidth: CGFloat
+        if let requestedWidth, requestedWidth > 0 {
+            targetWidth = max(configuration.imageEmbed.minimumWidth, requestedWidth)
+        } else {
+            targetWidth = min(originalSize.width, configuration.imageEmbed.fallbackMaxWidth)
+        }
+        let scale = targetWidth / originalSize.width
+        return attachmentAttributes(
+            image: image,
+            bounds: CGRect(x: 0, y: baseFont.descender, width: originalSize.width * scale, height: originalSize.height * scale)
+        )
+    }
+
+    private static func attachmentAttributes(
+        image: NSImage,
+        bounds: CGRect
+    ) -> [NSAttributedString.Key: Any] {
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = bounds
+        return [
+            .attachment: attachment,
+            .foregroundColor: NSColor.clear
+        ]
     }
 
     private static func font(
