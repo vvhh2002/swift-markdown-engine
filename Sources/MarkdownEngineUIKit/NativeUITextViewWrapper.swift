@@ -209,13 +209,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     queue: .main
                 ) { [weak self, weak textView] _ in
                     guard let self, let textView else { return }
-                    self.applyFormattingEdit(
-                        MarkdownFormattingRules.toggleBold(
-                            text: textView.text ?? "",
-                            selectedRange: textView.selectedRange
-                        ),
-                        to: textView
-                    )
+                    self.applyFormattingRule(MarkdownFormattingRules.toggleBold, to: textView)
                 }
                 busObserverTokens.append(token)
             }
@@ -227,13 +221,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     queue: .main
                 ) { [weak self, weak textView] _ in
                     guard let self, let textView else { return }
-                    self.applyFormattingEdit(
-                        MarkdownFormattingRules.toggleItalic(
-                            text: textView.text ?? "",
-                            selectedRange: textView.selectedRange
-                        ),
-                        to: textView
-                    )
+                    self.applyFormattingRule(MarkdownFormattingRules.toggleItalic, to: textView)
                 }
                 busObserverTokens.append(token)
             }
@@ -246,14 +234,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 ) { [weak self, weak textView] notification in
                     guard let self, let textView,
                           let level = notification.userInfo?["level"] as? Int else { return }
-                    self.applyFormattingEdit(
-                        MarkdownFormattingRules.applyHeading(
-                            level: level,
-                            text: textView.text ?? "",
-                            selectedRange: textView.selectedRange
-                        ),
-                        to: textView
-                    )
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownFormattingRules.applyHeading(level: level, text: text, selectedRange: selection)
+                    }, to: textView)
                 }
                 busObserverTokens.append(token)
             }
@@ -866,12 +849,61 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) {
             guard let edit else { return }
+            if let currentState = displayState, currentState.mode == .wysiwyg {
+                let nextStorage = (currentState.storage as NSString).replacingCharacters(
+                    in: edit.range,
+                    with: edit.replacement
+                )
+                let nextState = MarkdownDisplayService.makeDisplayState(
+                    from: nextStorage,
+                    mode: .wysiwyg
+                )
+                let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
+                let displayLength = (nextState.display as NSString).length
+                let selectionLocation = min(displaySelection.location, displayLength)
+                let safeSelection = NSRange(
+                    location: selectionLocation,
+                    length: min(displaySelection.length, max(0, displayLength - selectionLocation))
+                )
+
+                displayState = nextState
+                wikiLinkMetadata = nextState.wikiLinkMetadata
+                lastSyncedText = nextState.storage
+                isApplyingText = true
+                text = nextState.storage
+                textView.text = nextState.display
+                textView.selectedRange = safeSelection
+                isApplyingText = false
+
+                restyle(textView)
+                postSelectionStates(from: textView)
+                updateInlineSelectionState(in: textView)
+                updateCodeBlockSelections(in: textView)
+                return
+            }
             apply(edit, to: textView)
         }
 
+        private func applyFormattingRule(
+            _ makeEdit: (String, NSRange) -> MarkdownTextEdit?,
+            to textView: NativeUITextView
+        ) {
+            let input = formattingInput(for: textView)
+            applyFormattingEdit(makeEdit(input.text, input.selection), to: textView)
+        }
+
+        private func formattingInput(for textView: NativeUITextView) -> (text: String, selection: NSRange) {
+            if let displayState, displayState.mode == .wysiwyg {
+                return (
+                    displayState.storage,
+                    displayState.storageRange(forDisplayRange: textView.selectedRange)
+                )
+            }
+            return (textView.text ?? "", textView.selectedRange)
+        }
+
         private func markdownEditMenuActions(for textView: NativeUITextView) -> [UIMenuElement] {
-            let text = textView.text ?? ""
-            let selection = textView.selectedRange
+            let formatting = formattingInput(for: textView)
 
             let bold = UIAction(
                 title: "Bold",
@@ -879,13 +911,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 identifier: nil,
                 discoverabilityTitle: nil,
                 attributes: [],
-                state: MarkdownFormattingRules.isSelectionBold(text: text, selectedRange: selection) ? .on : .off
+                state: MarkdownFormattingRules.isSelectionBold(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                ) ? .on : .off
             ) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
-                self.applyFormattingEdit(
-                    MarkdownFormattingRules.toggleBold(text: textView.text ?? "", selectedRange: textView.selectedRange),
-                    to: textView
-                )
+                self.applyFormattingRule(MarkdownFormattingRules.toggleBold, to: textView)
             }
 
             let italic = UIAction(
@@ -894,13 +926,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 identifier: nil,
                 discoverabilityTitle: nil,
                 attributes: [],
-                state: MarkdownFormattingRules.isSelectionItalic(text: text, selectedRange: selection) ? .on : .off
+                state: MarkdownFormattingRules.isSelectionItalic(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                ) ? .on : .off
             ) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
-                self.applyFormattingEdit(
-                    MarkdownFormattingRules.toggleItalic(text: textView.text ?? "", selectedRange: textView.selectedRange),
-                    to: textView
-                )
+                self.applyFormattingRule(MarkdownFormattingRules.toggleItalic, to: textView)
             }
 
             let formatMenu = UIMenu(title: "Format", children: [bold, italic])
@@ -912,19 +944,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                         identifier: UIAction.Identifier("markdown.heading.\(level)"),
                         state: MarkdownFormattingRules.isSelectionHeading(
                             level: level,
-                            text: text,
-                            selectedRange: selection
+                            text: formatting.text,
+                            selectedRange: formatting.selection
                         ) ? .on : .off
                     ) { [weak self, weak textView] _ in
                         guard let self, let textView else { return }
-                        self.applyFormattingEdit(
-                            MarkdownFormattingRules.applyHeading(
-                                level: level,
-                                text: textView.text ?? "",
-                                selectedRange: textView.selectedRange
-                            ),
-                            to: textView
-                        )
+                        self.applyFormattingRule({ text, selection in
+                            MarkdownFormattingRules.applyHeading(level: level, text: text, selectedRange: selection)
+                        }, to: textView)
                     }
                 }
             )
@@ -934,26 +961,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 image: UIImage(systemName: "list.bullet")
             ) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
-                self.applyFormattingEdit(
-                    MarkdownFormattingRules.applyUnorderedList(
-                        text: textView.text ?? "",
-                        selectedRange: textView.selectedRange
-                    ),
-                    to: textView
-                )
+                self.applyFormattingRule(MarkdownFormattingRules.applyUnorderedList, to: textView)
             }
             let numbered = UIAction(
                 title: "Numbered",
                 image: UIImage(systemName: "list.number")
             ) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
-                self.applyFormattingEdit(
-                    MarkdownFormattingRules.applyOrderedList(
-                        text: textView.text ?? "",
-                        selectedRange: textView.selectedRange
-                    ),
-                    to: textView
-                )
+                self.applyFormattingRule(MarkdownFormattingRules.applyOrderedList, to: textView)
             }
             let listMenu = UIMenu(
                 title: "Lists",
@@ -966,15 +981,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private func postSelectionStates(from textView: NativeUITextView) {
             let bus = textView.markdownConfiguration.services.bus
             let center = NotificationCenter.default
-            let text = textView.text ?? ""
-            let selection = textView.selectedRange
+            let formatting = formattingInput(for: textView)
 
             if let name = bus.selectionBoldDidChange {
                 center.post(
                     name: name,
                     object: nil,
                     userInfo: [
-                        "isBold": MarkdownFormattingRules.isSelectionBold(text: text, selectedRange: selection)
+                        "isBold": MarkdownFormattingRules.isSelectionBold(
+                            text: formatting.text,
+                            selectedRange: formatting.selection
+                        )
                     ]
                 )
             }
@@ -983,7 +1000,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     name: name,
                     object: nil,
                     userInfo: [
-                        "isItalic": MarkdownFormattingRules.isSelectionItalic(text: text, selectedRange: selection)
+                        "isItalic": MarkdownFormattingRules.isSelectionItalic(
+                            text: formatting.text,
+                            selectedRange: formatting.selection
+                        )
                     ]
                 )
             }

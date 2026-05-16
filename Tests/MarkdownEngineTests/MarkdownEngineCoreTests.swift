@@ -178,6 +178,27 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func wysiwygFormattingEditsProjectStorageSelectionBackToDisplay() throws {
+        let initial = MarkdownDisplayService.makeDisplayState(
+            from: "**bold**",
+            mode: .wysiwyg
+        )
+        let storageSelection = initial.storageRange(forDisplayRange: NSRange(location: 0, length: 4))
+        let edit = try #require(MarkdownFormattingRules.toggleBold(
+            text: initial.storage,
+            selectedRange: storageSelection
+        ))
+        let nextStorage = (initial.storage as NSString).replacingCharacters(
+            in: edit.range,
+            with: edit.replacement
+        )
+        let next = MarkdownDisplayService.makeDisplayState(from: nextStorage, mode: .wysiwyg)
+
+        #expect(next.storage == "bold")
+        #expect(next.display == "bold")
+        #expect(next.displayRange(forStorageRange: edit.selectedRange) == NSRange(location: 0, length: 4))
+    }
+
     @Test func listRulesComputeIndentAndContinuation() {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")

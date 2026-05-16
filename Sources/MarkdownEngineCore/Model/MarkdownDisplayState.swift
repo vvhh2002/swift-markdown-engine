@@ -117,6 +117,48 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         return NSRange(location: min(start, end), length: abs(end - start))
     }
 
+    public func displayLocation(forStorageLocation location: Int, edge: MarkdownRangeEdge) -> Int {
+        let storageLength = (storage as NSString).length
+        let clamped = max(0, min(location, storageLength))
+        guard !segments.isEmpty else {
+            return max(0, min(clamped, (display as NSString).length))
+        }
+
+        if clamped <= segments[0].storageRange.location {
+            return segments[0].displayRange.location
+        }
+
+        for segment in segments {
+            let storageStart = segment.storageRange.location
+            let storageEnd = NSMaxRange(segment.storageRange)
+
+            if clamped < storageStart {
+                return segment.displayRange.location
+            }
+
+            if clamped >= storageStart && clamped <= storageEnd {
+                switch segment.kind {
+                case .text:
+                    let offset = clamped - storageStart
+                    return segment.displayRange.location + min(offset, segment.displayRange.length)
+                case .atom:
+                    if clamped == storageStart {
+                        return edge == .start ? segment.displayRange.location : NSMaxRange(segment.displayRange)
+                    }
+                    return NSMaxRange(segment.displayRange)
+                }
+            }
+        }
+
+        return segments.last.map { NSMaxRange($0.displayRange) } ?? (display as NSString).length
+    }
+
+    public func displayRange(forStorageRange storageRange: NSRange) -> NSRange {
+        let start = displayLocation(forStorageLocation: storageRange.location, edge: .start)
+        let end = displayLocation(forStorageLocation: NSMaxRange(storageRange), edge: .end)
+        return NSRange(location: min(start, end), length: abs(end - start))
+    }
+
     public func displayRanges(intersectingStorageRange storageRange: NSRange) -> [NSRange] {
         guard storageRange.location != NSNotFound else { return [] }
         var ranges: [NSRange] = []

@@ -75,11 +75,13 @@ extension NativeTextViewWrapper.Coordinator {
     }
 
     func isSelectionBold(in nsText: NSString, range: NSRange) -> Bool {
-        return enclosingBoldToken(for: range, in: nsText as String) != nil
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return enclosingBoldToken(for: source.selection, in: source.text) != nil
     }
 
     func isSelectionItalic(in nsText: NSString, range: NSRange) -> Bool {
-        return enclosingItalicToken(for: range, in: nsText as String) != nil
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return enclosingItalicToken(for: source.selection, in: source.text) != nil
     }
 
     private func tokenEncloses(_ token: MarkdownToken, selection: NSRange) -> Bool {
@@ -103,20 +105,30 @@ extension NativeTextViewWrapper.Coordinator {
     }
 
     func isSelectionHeading(level: Int, in nsText: NSString, range: NSRange) -> Bool {
-        let lineRange = nsText.lineRange(for: range)
-        let line = nsText.substring(with: lineRange)
-        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedLine.hasPrefix(String(repeating: "#", count: level) + " ")
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.isSelectionHeading(
+            level: level,
+            text: source.text,
+            selectedRange: source.selection
+        )
     }
 
     func isSelectionList(in nsText: NSString, range: NSRange) -> Bool {
-        let lineRange = nsText.lineRange(for: range)
-        let line = nsText.substring(with: lineRange)
-        return line.hasPrefix("\t• ") || line.hasPrefix("1. ")
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.isSelectionList(
+            text: source.text,
+            selectedRange: source.selection
+        )
     }
 
     private func applyHeading(level: Int) {
         guard let tv = textView else { return }
+        if applyWYSIWYGFormattingRule({ text, selection in
+            MarkdownFormattingRules.applyHeading(level: level, text: text, selectedRange: selection)
+        }, to: tv) {
+            return
+        }
+
         let nsText = tv.string as NSString
         let range = tv.selectedRange()
         let lineRange = nsText.lineRange(for: range)
@@ -141,6 +153,12 @@ extension NativeTextViewWrapper.Coordinator {
 
     private func applyList(prefix: String) {
         guard let tv = textView else { return }
+        if applyWYSIWYGFormattingRule({ text, selection in
+            MarkdownFormattingRules.applyList(prefix: prefix, text: text, selectedRange: selection)
+        }, to: tv) {
+            return
+        }
+
         let nsText = tv.string as NSString
         let selRange = tv.selectedRange()
         let startLine = nsText.lineRange(for: selRange)
@@ -172,6 +190,9 @@ extension NativeTextViewWrapper.Coordinator {
 
     @objc func didMarkdownBold(_ sender: Any?) {
         guard let tv = textView else { return }
+        if applyWYSIWYGFormattingRule(MarkdownFormattingRules.toggleBold, to: tv) {
+            return
+        }
         let range = tv.selectedRange()
 
         if let token = enclosingBoldToken(for: range, in: tv.string) {
@@ -191,6 +212,9 @@ extension NativeTextViewWrapper.Coordinator {
 
     @objc func didMarkdownItalic(_ sender: Any?) {
         guard let tv = textView else { return }
+        if applyWYSIWYGFormattingRule(MarkdownFormattingRules.toggleItalic, to: tv) {
+            return
+        }
         let range = tv.selectedRange()
 
         if let token = enclosingItalicToken(for: range, in: tv.string) {
@@ -241,6 +265,70 @@ extension NativeTextViewWrapper.Coordinator {
             DispatchQueue.main.async { self.text = tv.string }
         }
     }
+
+    private func formattingSourceAndSelection(
+        fallbackText: String,
+        fallbackSelection: NSRange
+    ) -> (text: String, selection: NSRange) {
+        guard configuration.editingMode == .wysiwyg,
+              let displayState else {
+            return (fallbackText, fallbackSelection)
+        }
+        return (
+            displayState.storage,
+            displayState.storageRange(forDisplayRange: fallbackSelection)
+        )
+    }
+
+    private func applyWYSIWYGFormattingRule(
+        _ makeEdit: (String, NSRange) -> MarkdownTextEdit?,
+        to textView: NSTextView
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg else {
+            return false
+        }
+
+        let storageSelection = currentState.storageRange(forDisplayRange: textView.selectedRange())
+        guard let edit = makeEdit(currentState.storage, storageSelection) else {
+            return true
+        }
+
+        let nextStorage = (currentState.storage as NSString).replacingCharacters(
+            in: edit.range,
+            with: edit.replacement
+        )
+        let nextState = makeDisplayState(fromStorageText: nextStorage)
+        let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
+        let displayLength = (nextState.display as NSString).length
+        let clampedSelection = NSRange(
+            location: min(displaySelection.location, displayLength),
+            length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
+        )
+        let fullDisplayRange = NSRange(location: 0, length: (textView.string as NSString).length)
+
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+
+        guard textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) else {
+            return true
+        }
+
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        text = nextState.storage
+        textView.textStorage?.replaceCharacters(in: fullDisplayRange, with: nextState.display)
+        textView.didChangeText()
+        textView.setSelectedRange(clampedSelection)
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: displayLength)],
+            tokens: parsedDocument(for: nextState.storage).tokens
+        )
+        return true
+    }
 }
 
 // MARK: - Menu Item Validation
@@ -251,10 +339,10 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         let range = tv.selectedRange()
         switch menuItem.action {
         case #selector(didMarkdownBold(_:)):
-            menuItem.state = enclosingBoldToken(for: range, in: tv.string) != nil ? .on : .off
+            menuItem.state = isSelectionBold(in: nsText, range: range) ? .on : .off
             return true
         case #selector(didMarkdownItalic(_:)):
-            menuItem.state = enclosingItalicToken(for: range, in: tv.string) != nil ? .on : .off
+            menuItem.state = isSelectionItalic(in: nsText, range: range) ? .on : .off
             return true
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)
