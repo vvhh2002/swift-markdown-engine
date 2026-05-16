@@ -661,6 +661,27 @@ struct MarkdownEngineCoreTests {
         ) == nil)
     }
 
+    @Test func taskEditingRulesToggleOrderedTaskCheckboxesThroughMarkupTree() throws {
+        let text = "1. [ ] todo\n2. plain"
+        let nsText = text as NSString
+
+        let edit = try #require(MarkdownTaskEditingRules.toggleCheckboxEdit(
+            for: text,
+            selectedRange: nsText.range(of: "todo")
+        ))
+
+        #expect(edit.range == nsText.range(of: "[ ]"))
+        #expect(edit.replacement == "[x]")
+        #expect(MarkdownTaskEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "todo")
+        ) == MarkdownTaskCheckboxAvailability(canToggle: true, isChecked: false))
+        #expect(MarkdownTaskEditingRules.toggleCheckboxEdit(
+            for: text,
+            selectedRange: nsText.range(of: "plain")
+        ) == nil)
+    }
+
     @Test func wysiwygDisplayStateHidesFootnoteReferenceMarkers() {
         let initial = MarkdownDisplayService.makeDisplayState(
             from: "See [^note].\n\n[^note]: Footnote body",

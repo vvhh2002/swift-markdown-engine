@@ -65,13 +65,22 @@ public enum MarkdownTaskEditingRules {
             return nil
         }
 
-        let tokens = MarkdownTokenizer.parseTokens(in: text)
-        for token in tokens where token.kind == .taskListItem {
-            guard let item = MarkdownTokenizer.taskListItem(from: token, in: text),
-                  selection(selectedRange, isInside: item.range) else {
+        let document = MarkdownMarkupParser.parse(text)
+        for node in document.descendants(includingSelf: true) {
+            guard case .listItem(_, _, let indentLevel, let checked) = node.kind,
+                  let checked,
+                  let checkboxRange = node.markerRanges.last,
+                  let contentRange = node.contentRange,
+                  selection(selectedRange, isInside: node.range) else {
                 continue
             }
-            return item
+            return MarkdownTaskListItem(
+                range: node.range,
+                checkboxRange: checkboxRange,
+                contentRange: contentRange,
+                checked: checked,
+                indentLevel: indentLevel
+            )
         }
         return nil
     }
