@@ -1,0 +1,166 @@
+//
+//  MarkdownFormattingRules.swift
+//  MarkdownEngineCore
+//
+//  Platform-neutral edit rules for host-driven formatting commands.
+//
+
+import Foundation
+
+public enum MarkdownFormattingRules {
+    public static func toggleBold(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        toggleEmphasis(
+            text: text,
+            selectedRange: selectedRange,
+            marker: "**",
+            matchingKinds: [.bold, .boldItalic],
+            replacementForToken: { token in
+                token.kind == .boldItalic ? ("*", "*") : ("", "")
+            }
+        )
+    }
+
+    public static func toggleItalic(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        toggleEmphasis(
+            text: text,
+            selectedRange: selectedRange,
+            marker: "*",
+            matchingKinds: [.italic, .boldItalic],
+            replacementForToken: { token in
+                token.kind == .boldItalic ? ("**", "**") : ("", "")
+            }
+        )
+    }
+
+    public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
+        let clampedLevel = max(1, min(level, 6))
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length else { return nil }
+
+        let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
+        let originalLine = nsText.substring(with: lineRange)
+        let lineNSString = originalLine as NSString
+        let hasNewline = lineNSString.length > 0
+            && lineNSString.substring(with: NSRange(location: lineNSString.length - 1, length: 1)) == "\n"
+        let bodyRange = NSRange(location: 0, length: lineNSString.length - (hasNewline ? 1 : 0))
+        let rawBody = lineNSString.substring(with: bodyRange).trimmingCharacters(in: .whitespaces)
+        var content = rawBody
+        while content.hasPrefix("#") {
+            content.removeFirst()
+        }
+        content = content.trimmingCharacters(in: .whitespaces)
+
+        let prefix = String(repeating: "#", count: clampedLevel) + " "
+        let replacement = prefix + content + (hasNewline ? "\n" : "")
+        return MarkdownTextEdit(
+            range: lineRange,
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: lineRange.location + prefix.utf16.count,
+                length: (content as NSString).length
+            )
+        )
+    }
+
+    public static func isSelectionBold(text: String, selectedRange: NSRange) -> Bool {
+        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.bold, .boldItalic]) != nil
+    }
+
+    public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
+        enclosingToken(text: text, selectedRange: selectedRange, kinds: [.italic, .boldItalic]) != nil
+    }
+
+    private static func toggleEmphasis(
+        text: String,
+        selectedRange: NSRange,
+        marker: String,
+        matchingKinds: [MarkdownTokenKind],
+        replacementForToken: (MarkdownToken) -> (left: String, right: String)
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: matchingKinds) {
+            let replacements = replacementForToken(token)
+            let content = nsText.substring(with: token.contentRange)
+            let replacement = replacements.left + content + replacements.right
+            return MarkdownTextEdit(
+                range: token.range,
+                replacement: replacement,
+                selectedRange: NSRange(
+                    location: token.range.location + (replacements.left as NSString).length,
+                    length: (content as NSString).length
+                )
+            )
+        }
+
+        if selectedRange.length == 0 {
+            let insertion = marker + marker
+            return MarkdownTextEdit(
+                range: selectedRange,
+                replacement: insertion,
+                selectedRange: NSRange(location: selectedRange.location + (marker as NSString).length, length: 0)
+            )
+        }
+
+        return wrapSelection(in: nsText, selectedRange: selectedRange, marker: marker)
+    }
+
+    private static func wrapSelection(in text: NSString, selectedRange: NSRange, marker: String) -> MarkdownTextEdit? {
+        let original = text.substring(with: selectedRange) as NSString
+        let leadingWhitespaceLength = leadingWhitespaceLength(in: original)
+        let trailingWhitespaceLength = trailingWhitespaceLength(in: original, after: leadingWhitespaceLength)
+        let coreLength = max(0, original.length - leadingWhitespaceLength - trailingWhitespaceLength)
+        let leading = original.substring(with: NSRange(location: 0, length: leadingWhitespaceLength))
+        let core = original.substring(with: NSRange(location: leadingWhitespaceLength, length: coreLength))
+        let trailing = original.substring(
+            with: NSRange(location: leadingWhitespaceLength + coreLength, length: trailingWhitespaceLength)
+        )
+        let replacement = leading + marker + core + marker + trailing
+        return MarkdownTextEdit(
+            range: selectedRange,
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: selectedRange.location + leadingWhitespaceLength + (marker as NSString).length,
+                length: coreLength
+            )
+        )
+    }
+
+    private static func enclosingToken(
+        text: String,
+        selectedRange: NSRange,
+        kinds: [MarkdownTokenKind]
+    ) -> MarkdownToken? {
+        MarkdownTokenizer.parseTokens(in: text).first { token in
+            kinds.contains(token.kind)
+                && selectedRange.location >= token.range.location
+                && selectedRange.location + selectedRange.length <= token.range.location + token.range.length
+        }
+    }
+
+    private static func leadingWhitespaceLength(in text: NSString) -> Int {
+        var length = 0
+        while length < text.length, isWhitespace(text.character(at: length)) {
+            length += 1
+        }
+        return length
+    }
+
+    private static func trailingWhitespaceLength(in text: NSString, after leadingLength: Int) -> Int {
+        var length = 0
+        while length < text.length - leadingLength,
+              isWhitespace(text.character(at: text.length - length - 1)) {
+            length += 1
+        }
+        return length
+    }
+
+    private static func isWhitespace(_ value: unichar) -> Bool {
+        guard let scalar = UnicodeScalar(Int(value)) else { return false }
+        return CharacterSet.whitespacesAndNewlines.contains(scalar)
+    }
+}

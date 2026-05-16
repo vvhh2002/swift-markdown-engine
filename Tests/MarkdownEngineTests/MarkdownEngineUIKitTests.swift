@@ -40,6 +40,28 @@ struct MarkdownEngineUIKitTests {
         #expect(UIKitMarkdownLink.wikiLinkID(from: url) == "node 1")
     }
 
+    @Test func uiKitServicesExposeFindBusAndHighlightTheme() {
+        let scrollName = Notification.Name("find.scroll")
+        let clearName = Notification.Name("find.clear")
+        let boldName = Notification.Name("format.bold")
+        let bus = MarkdownEditorBus(
+            applyBoldRequest: boldName,
+            findScrollToRange: scrollName,
+            findClearHighlights: clearName
+        )
+        let theme = UIKitTheme(
+            findMatchHighlight: .systemGreen,
+            findCurrentMatchHighlight: .systemOrange
+        )
+        let services = MarkdownEditorServices(bus: bus)
+
+        #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.findScrollToRange == scrollName)
+        #expect(services.bus.findClearHighlights == clearName)
+        #expect(theme.findMatchHighlight.isEqual(UIColor.systemGreen))
+        #expect(theme.findCurrentMatchHighlight.isEqual(UIColor.systemOrange))
+    }
+
     @MainActor
     @Test func nativeTextViewRestylesBasicMarkdown() {
         let textView = NativeUITextView()

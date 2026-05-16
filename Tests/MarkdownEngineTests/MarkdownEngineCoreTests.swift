@@ -120,6 +120,54 @@ struct MarkdownEngineCoreTests {
         ))
     }
 
+    @Test func formattingRulesMirrorHostDrivenCommands() throws {
+        #expect(try #require(MarkdownFormattingRules.toggleBold(
+            text: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 5),
+            replacement: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        ))
+
+        #expect(try #require(MarkdownFormattingRules.toggleBold(
+            text: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 9),
+            replacement: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        ))
+
+        #expect(try #require(MarkdownFormattingRules.toggleItalic(
+            text: "***hello***",
+            selectedRange: NSRange(location: 3, length: 5)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 11),
+            replacement: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        ))
+
+        #expect(try #require(MarkdownFormattingRules.applyHeading(
+            level: 2,
+            text: "# Old\nnext",
+            selectedRange: NSRange(location: 2, length: 3)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 6),
+            replacement: "## Old\n",
+            selectedRange: NSRange(location: 3, length: 3)
+        ))
+
+        #expect(MarkdownFormattingRules.isSelectionBold(
+            text: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        ))
+        #expect(MarkdownFormattingRules.isSelectionItalic(
+            text: "*hello*",
+            selectedRange: NSRange(location: 1, length: 5)
+        ))
+    }
+
     @Test func stylePlannerEmitsSemanticStylesWithoutPlatformTypes() {
         let resolver = FixedWikiLinkResolver()
         let highlighter = FixedSyntaxHighlighter()

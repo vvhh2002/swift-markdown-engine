@@ -45,11 +45,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         )
         textView.markdownConfiguration = configuration
         textView.baseMarkdownFont = font
+        context.coordinator.configure(configuration: configuration, textView: textView)
         let displayState = WikiLinkService.makeDisplayState(from: text)
         context.coordinator.wikiLinkMetadata = displayState.metadata
         context.coordinator.lastSyncedText = text
         textView.text = displayState.display
-        textView.restyleMarkdown(wikiLinkIDProvider: context.coordinator.wikiLinkID(for:))
+        context.coordinator.restyle(textView)
         return textView
     }
 
@@ -58,6 +59,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         uiView.baseMarkdownFont = font
         uiView.isEditable = isEditable
         context.coordinator.onLinkClick = onLinkClick
+        context.coordinator.configure(configuration: configuration, textView: uiView)
         uiView.textContainerInset = UIEdgeInsets(
             top: configuration.core.textInsets.vertical,
             left: configuration.core.textInsets.horizontal,
@@ -72,7 +74,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             context.coordinator.lastSyncedText = text
             uiView.text = displayState.display
         }
-        uiView.restyleMarkdown(wikiLinkIDProvider: context.coordinator.wikiLinkID(for:))
+        context.coordinator.restyle(uiView)
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -85,10 +87,103 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var lastSyncedText: String = ""
         var isApplyingText = false
         var onLinkClick: ((String) -> Void)?
+        private var busObserverTokens: [NSObjectProtocol] = []
+        private var findHighlightRanges: [NSRange] = []
+        private var currentFindHighlightIndex: Int?
 
         init(text: Binding<String>, onLinkClick: ((String) -> Void)?) {
             self._text = text
             self.onLinkClick = onLinkClick
+        }
+
+        deinit {
+            unsubscribeFromBusNotifications()
+        }
+
+        func configure(configuration: MarkdownEditorConfiguration, textView: NativeUITextView) {
+            unsubscribeFromBusNotifications()
+            let center = NotificationCenter.default
+            let bus = configuration.services.bus
+
+            if let name = bus.applyBoldRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.applyFormattingEdit(
+                        MarkdownFormattingRules.toggleBold(
+                            text: textView.text ?? "",
+                            selectedRange: textView.selectedRange
+                        ),
+                        to: textView
+                    )
+                }
+                busObserverTokens.append(token)
+            }
+
+            if let name = bus.applyItalicRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.applyFormattingEdit(
+                        MarkdownFormattingRules.toggleItalic(
+                            text: textView.text ?? "",
+                            selectedRange: textView.selectedRange
+                        ),
+                        to: textView
+                    )
+                }
+                busObserverTokens.append(token)
+            }
+
+            if let name = bus.applyHeadingRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView,
+                          let level = notification.userInfo?["level"] as? Int else { return }
+                    self.applyFormattingEdit(
+                        MarkdownFormattingRules.applyHeading(
+                            level: level,
+                            text: textView.text ?? "",
+                            selectedRange: textView.selectedRange
+                        ),
+                        to: textView
+                    )
+                }
+                busObserverTokens.append(token)
+            }
+
+            if let name = bus.findScrollToRange {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    self.handleFindScrollToRange(notification, in: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
+            if let name = bus.findClearHighlights {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.handleFindClearHighlights(in: textView)
+                }
+                busObserverTokens.append(token)
+            }
         }
 
         func wikiLinkID(for range: NSRange) -> String? {
@@ -100,12 +195,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard !nativeTextView.isRestylingMarkdown else { return }
             syncStorageState(from: nativeTextView)
             restyle(nativeTextView)
+            postSelectionStates(from: nativeTextView)
         }
 
         public func textViewDidChangeSelection(_ textView: UITextView) {
             guard let nativeTextView = textView as? NativeUITextView else { return }
             guard !nativeTextView.isRestylingMarkdown else { return }
             restyle(nativeTextView)
+            postSelectionStates(from: nativeTextView)
         }
 
         public func textView(
@@ -177,7 +274,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             restyle(textView)
         }
 
-        private func restyle(_ nativeTextView: NativeUITextView) {
+        func restyle(_ nativeTextView: NativeUITextView) {
             let nsText = (nativeTextView.text ?? "") as NSString
             let tokens = MarkdownTokenizer.parseTokens(in: nativeTextView.text ?? "")
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
@@ -189,6 +286,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:)
             )
+            applyFindHighlights(to: nativeTextView)
         }
 
         private func syncStorageState(from textView: NativeUITextView) {
@@ -213,6 +311,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             textView.selectedRange = edit.selectedRange
             syncStorageState(from: textView)
             restyle(textView)
+            postSelectionStates(from: textView)
         }
 
         private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
@@ -223,6 +322,84 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let hyphenWidth = ("-" as NSString).size(withAttributes: [.font: textView.baseMarkdownFont]).width
             guard hyphenWidth > 0 else { return nil }
             return Int(availableWidth / hyphenWidth)
+        }
+
+        private func handleFindScrollToRange(_ notification: Notification, in textView: NativeUITextView) {
+            guard let info = notification.userInfo,
+                  let range = info["range"] as? NSRange,
+                  let currentIndex = info["currentIndex"] as? Int,
+                  let allRanges = info["allRanges"] as? [NSRange] else { return }
+
+            findHighlightRanges = allRanges
+            currentFindHighlightIndex = currentIndex
+            restyle(textView)
+
+            let fullLength = ((textView.text ?? "") as NSString).length
+            if range.location >= 0,
+               range.location + range.length <= fullLength {
+                textView.scrollRangeToVisible(range)
+            }
+        }
+
+        private func handleFindClearHighlights(in textView: NativeUITextView) {
+            findHighlightRanges = []
+            currentFindHighlightIndex = nil
+            restyle(textView)
+        }
+
+        private func applyFindHighlights(to textView: NativeUITextView) {
+            guard !findHighlightRanges.isEmpty else { return }
+            let fullLength = ((textView.text ?? "") as NSString).length
+            let fullRange = NSRange(location: 0, length: fullLength)
+            let theme = textView.markdownConfiguration.theme
+            let matchColor = theme.findMatchHighlight.withAlphaComponent(
+                textView.markdownConfiguration.core.markers.findMatchHighlightAlpha
+            )
+            let currentColor = theme.findCurrentMatchHighlight
+
+            for (index, range) in findHighlightRanges.enumerated() {
+                let clipped = NSIntersectionRange(range, fullRange)
+                guard clipped.length > 0 else { continue }
+                let color = index == currentFindHighlightIndex ? currentColor : matchColor
+                textView.textStorage.addAttribute(.backgroundColor, value: color, range: clipped)
+            }
+        }
+
+        private func unsubscribeFromBusNotifications() {
+            let center = NotificationCenter.default
+            busObserverTokens.forEach(center.removeObserver(_:))
+            busObserverTokens.removeAll()
+        }
+
+        private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) {
+            guard let edit else { return }
+            apply(edit, to: textView)
+        }
+
+        private func postSelectionStates(from textView: NativeUITextView) {
+            let bus = textView.markdownConfiguration.services.bus
+            let center = NotificationCenter.default
+            let text = textView.text ?? ""
+            let selection = textView.selectedRange
+
+            if let name = bus.selectionBoldDidChange {
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: [
+                        "isBold": MarkdownFormattingRules.isSelectionBold(text: text, selectedRange: selection)
+                    ]
+                )
+            }
+            if let name = bus.selectionItalicDidChange {
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: [
+                        "isItalic": MarkdownFormattingRules.isSelectionItalic(text: text, selectedRange: selection)
+                    ]
+                )
+            }
         }
     }
 }

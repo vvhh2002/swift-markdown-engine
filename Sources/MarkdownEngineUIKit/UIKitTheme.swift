@@ -9,6 +9,8 @@ public struct UIKitTheme {
     public var headingMarker: UIColor
     public var link: UIColor
     public var codeBlockBackground: UIColor
+    public var findMatchHighlight: UIColor
+    public var findCurrentMatchHighlight: UIColor
     public var syntaxTokenColors: [String: UIColor]
 
     public init(
@@ -18,6 +20,8 @@ public struct UIKitTheme {
         headingMarker: UIColor = .systemGray,
         link: UIColor = .link,
         codeBlockBackground: UIColor = .secondarySystemBackground,
+        findMatchHighlight: UIColor = .systemYellow,
+        findCurrentMatchHighlight: UIColor = .systemYellow,
         syntaxTokenColors: [String: UIColor] = [:]
     ) {
         self.bodyText = bodyText
@@ -26,22 +30,57 @@ public struct UIKitTheme {
         self.headingMarker = headingMarker
         self.link = link
         self.codeBlockBackground = codeBlockBackground
+        self.findMatchHighlight = findMatchHighlight
+        self.findCurrentMatchHighlight = findCurrentMatchHighlight
         self.syntaxTokenColors = syntaxTokenColors
     }
 
     public static let `default` = UIKitTheme()
 }
 
+public struct MarkdownEditorBus: Sendable {
+    public var applyBoldRequest: Notification.Name?
+    public var applyItalicRequest: Notification.Name?
+    public var applyHeadingRequest: Notification.Name?
+    public var selectionBoldDidChange: Notification.Name?
+    public var selectionItalicDidChange: Notification.Name?
+    public var findScrollToRange: Notification.Name?
+    public var findClearHighlights: Notification.Name?
+
+    public init(
+        applyBoldRequest: Notification.Name? = nil,
+        applyItalicRequest: Notification.Name? = nil,
+        applyHeadingRequest: Notification.Name? = nil,
+        selectionBoldDidChange: Notification.Name? = nil,
+        selectionItalicDidChange: Notification.Name? = nil,
+        findScrollToRange: Notification.Name? = nil,
+        findClearHighlights: Notification.Name? = nil
+    ) {
+        self.applyBoldRequest = applyBoldRequest
+        self.applyItalicRequest = applyItalicRequest
+        self.applyHeadingRequest = applyHeadingRequest
+        self.selectionBoldDidChange = selectionBoldDidChange
+        self.selectionItalicDidChange = selectionItalicDidChange
+        self.findScrollToRange = findScrollToRange
+        self.findClearHighlights = findClearHighlights
+    }
+
+    public static let `default` = MarkdownEditorBus()
+}
+
 public struct MarkdownEditorServices {
     public var wikiLinks: any WikiLinkResolver
     public var syntaxHighlighter: any SyntaxHighlightingService
+    public var bus: MarkdownEditorBus
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
-        syntaxHighlighter: any SyntaxHighlightingService = NoOpSyntaxHighlightingService()
+        syntaxHighlighter: any SyntaxHighlightingService = NoOpSyntaxHighlightingService(),
+        bus: MarkdownEditorBus = .default
     ) {
         self.wikiLinks = wikiLinks
         self.syntaxHighlighter = syntaxHighlighter
+        self.bus = bus
     }
 
     public static let `default` = MarkdownEditorServices()
