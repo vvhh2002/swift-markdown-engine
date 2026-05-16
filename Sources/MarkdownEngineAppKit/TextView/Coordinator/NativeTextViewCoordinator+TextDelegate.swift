@@ -569,6 +569,25 @@ extension NativeTextViewCoordinator {
             }
             center.post(name: name, object: nil, userInfo: userInfo)
         }
+        if let name = bus.selectionWikiLinkDidChange {
+            let sourceText = styleSourceText(for: tv.string)
+            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
+            let state = MarkdownFormattingRules.wikiLinkSelectionState(
+                text: sourceText,
+                selectedRange: sourceSelection
+            )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownWikiLinkSelectionState.notificationUserInfoKey: state,
+                MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey: state.isWikiLink
+            ]
+            if let displayName = state.displayName {
+                userInfo[MarkdownWikiLinkSelectionState.displayNameUserInfoKey] = displayName
+            }
+            if let id = state.id {
+                userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] = id
+            }
+            center.post(name: name, object: nil, userInfo: userInfo)
+        }
         if let name = bus.selectionHeadingDidChange {
             let sourceText = styleSourceText(for: tv.string)
             let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)

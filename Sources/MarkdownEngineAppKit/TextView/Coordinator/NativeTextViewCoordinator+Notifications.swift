@@ -40,6 +40,11 @@ extension NativeTextViewCoordinator {
         applyLink(command: command, actionName: command.removesLink ? "Remove Link" : "Apply Link")
     }
 
+    @objc func handleWikiLinkNotification(_ notification: Notification) {
+        let command = MarkdownWikiLinkEditCommand(userInfo: notification.userInfo)
+        applyWikiLink(command: command, actionName: command.removesWikiLink ? "Remove Wiki Link" : "Apply Wiki Link")
+    }
+
     @objc func handleHeadingNotification(_ notification: Notification) {
         guard let command = MarkdownHeadingEditCommand(
             userInfoValue: notification.userInfo?[MarkdownHeadingEditCommand.notificationUserInfoKey]

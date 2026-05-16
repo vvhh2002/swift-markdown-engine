@@ -163,6 +163,10 @@ public struct MarkdownEditorBus: Sendable {
     /// Expected `userInfo["url"] as? String` for applying a link, or
     /// `userInfo["link"] == "remove"` / ``MarkdownLinkEditCommand.remove`` for unlinking.
     public var applyLinkRequest: Notification.Name?
+    /// Posted by the host UI to request the engine apply or remove wiki-link styling.
+    /// Optional `userInfo["displayName"] as? String` and `userInfo["id"] as? String`
+    /// customize the storage fragment. `userInfo["wikiLink"] == "remove"` unlinks.
+    public var applyWikiLinkRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply a heading command.
     /// Expected `userInfo["heading"]` as either ``MarkdownHeadingEditCommand``,
     /// `Int`, `"body"`, or `"h1"`...`"h6"`. Legacy `userInfo["level"] as? Int`
@@ -199,6 +203,14 @@ public struct MarkdownEditorBus: Sendable {
     /// - `MarkdownLinkSelectionState.urlUserInfoKey` as `String`
     /// - `MarkdownLinkSelectionState.textUserInfoKey` as `String`
     public var selectionLinkDidChange: Notification.Name?
+    /// Posted by the engine after every selection change with wiki-link state.
+    /// User info includes:
+    /// - `MarkdownWikiLinkSelectionState.notificationUserInfoKey` as
+    ///   ``MarkdownWikiLinkSelectionState``
+    /// - `MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey` as `Bool`
+    /// - `MarkdownWikiLinkSelectionState.displayNameUserInfoKey` as `String`
+    /// - `MarkdownWikiLinkSelectionState.idUserInfoKey` as `String`
+    public var selectionWikiLinkDidChange: Notification.Name?
     /// Posted by the engine after every selection change with heading state
     /// for the current selection.
     /// User info includes:
@@ -245,6 +257,7 @@ public struct MarkdownEditorBus: Sendable {
         applyInlineCodeRequest: Notification.Name? = nil,
         applyCodeBlockRequest: Notification.Name? = nil,
         applyLinkRequest: Notification.Name? = nil,
+        applyWikiLinkRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
@@ -254,6 +267,7 @@ public struct MarkdownEditorBus: Sendable {
         selectionInlineCodeDidChange: Notification.Name? = nil,
         selectionCodeBlockDidChange: Notification.Name? = nil,
         selectionLinkDidChange: Notification.Name? = nil,
+        selectionWikiLinkDidChange: Notification.Name? = nil,
         selectionHeadingDidChange: Notification.Name? = nil,
         selectionListDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
@@ -266,6 +280,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyInlineCodeRequest = applyInlineCodeRequest
         self.applyCodeBlockRequest = applyCodeBlockRequest
         self.applyLinkRequest = applyLinkRequest
+        self.applyWikiLinkRequest = applyWikiLinkRequest
         self.applyHeadingRequest = applyHeadingRequest
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
@@ -275,6 +290,7 @@ public struct MarkdownEditorBus: Sendable {
         self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
         self.selectionCodeBlockDidChange = selectionCodeBlockDidChange
         self.selectionLinkDidChange = selectionLinkDidChange
+        self.selectionWikiLinkDidChange = selectionWikiLinkDidChange
         self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionListDidChange = selectionListDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange

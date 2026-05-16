@@ -91,6 +91,8 @@ struct MarkdownEngineAppKitTests {
         #expect(formatActions.contains("Code Block"))
         #expect(formatActions.contains("Link"))
         #expect(formatActions.contains("Remove Link"))
+        #expect(formatActions.contains("Wiki Link"))
+        #expect(formatActions.contains("Remove Wiki Link"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
@@ -328,6 +330,50 @@ struct MarkdownEngineAppKitTests {
 
         #expect(storageText == "OpenAI")
         #expect(textView.string == "OpenAI")
+    }
+
+    @MainActor
+    @Test func appKitWikiLinkNotificationAppliesCommandInWysiwyg() throws {
+        var storageText = "Node"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Node"))
+        coordinator.textView = textView
+
+        coordinator.handleWikiLinkNotification(Notification(
+            name: Notification.Name("wiki-link.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownWikiLinkEditCommand.idUserInfoKey: "node-id"
+            ]
+        ))
+
+        #expect(storageText == "[[Node|node-id]]")
+        #expect(textView.string == "Node")
+
+        coordinator.handleWikiLinkNotification(Notification(
+            name: Notification.Name("wiki-link.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownWikiLinkEditCommand.notificationUserInfoKey: MarkdownWikiLinkEditCommand.removeRawValue
+            ]
+        ))
+
+        #expect(storageText == "Node")
+        #expect(textView.string == "Node")
     }
 
     @MainActor
@@ -664,6 +710,53 @@ struct MarkdownEngineAppKitTests {
         #expect(userInfo[MarkdownLinkSelectionState.isLinkUserInfoKey] as? Bool == true)
         #expect(userInfo[MarkdownLinkSelectionState.urlUserInfoKey] as? String == "https://openai.com")
         #expect(userInfo[MarkdownLinkSelectionState.textUserInfoKey] as? String == "OpenAI")
+    }
+
+    @MainActor
+    @Test func appKitSelectionPostsWikiLinkStateInWysiwyg() throws {
+        let stateName = Notification.Name("wiki-link.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "[[Node|node-id]]"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionWikiLinkDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Node"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let wikiLinkState = try #require(
+            userInfo[MarkdownWikiLinkSelectionState.notificationUserInfoKey] as? MarkdownWikiLinkSelectionState
+        )
+        #expect(wikiLinkState == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: "node-id"))
+        #expect(userInfo[MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownWikiLinkSelectionState.displayNameUserInfoKey] as? String == "Node")
+        #expect(userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] as? String == "node-id")
     }
 
     @MainActor

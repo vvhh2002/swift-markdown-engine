@@ -40,6 +40,12 @@ extension NativeTextViewWrapper.Coordinator {
             let removeLinkItem = NSMenuItem(title: "Remove Link", action: #selector(didMarkdownRemoveLink(_:)), keyEquivalent: "")
             removeLinkItem.target = self
             formatSubmenu.addItem(removeLinkItem)
+            let wikiLinkItem = NSMenuItem(title: "Wiki Link", action: #selector(didMarkdownWikiLink(_:)), keyEquivalent: "")
+            wikiLinkItem.target = self
+            formatSubmenu.addItem(wikiLinkItem)
+            let removeWikiLinkItem = NSMenuItem(title: "Remove Wiki Link", action: #selector(didMarkdownRemoveWikiLink(_:)), keyEquivalent: "")
+            removeWikiLinkItem.target = self
+            formatSubmenu.addItem(removeWikiLinkItem)
             formatItem.submenu = formatSubmenu
             customMenu.insertItem(formatItem, at: fontIndex)
 
@@ -163,6 +169,14 @@ extension NativeTextViewWrapper.Coordinator {
     func linkSelectionState(in nsText: NSString, range: NSRange) -> MarkdownLinkSelectionState {
         let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
         return MarkdownFormattingRules.linkSelectionState(
+            text: source.text,
+            selectedRange: source.selection
+        )
+    }
+
+    func wikiLinkSelectionState(in nsText: NSString, range: NSRange) -> MarkdownWikiLinkSelectionState {
+        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
+        return MarkdownFormattingRules.wikiLinkSelectionState(
             text: source.text,
             selectedRange: source.selection
         )
@@ -356,6 +370,27 @@ extension NativeTextViewWrapper.Coordinator {
         applyLink(command: .remove, actionName: "Remove Link")
     }
 
+    func applyWikiLink(command: MarkdownWikiLinkEditCommand, actionName: String) {
+        guard let tv = textView else { return }
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownFormattingRules.applyWikiLink(command: command, text: text, selectedRange: selection)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
+            return
+        }
+
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else { return }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
+    }
+
+    @objc func didMarkdownWikiLink(_ sender: Any?) {
+        applyWikiLink(command: MarkdownWikiLinkEditCommand(), actionName: "Apply Wiki Link")
+    }
+
+    @objc func didMarkdownRemoveWikiLink(_ sender: Any?) {
+        applyWikiLink(command: .remove, actionName: "Remove Wiki Link")
+    }
+
     @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
         applyTableEdit(.insertRowAbove, actionName: "Insert Table Row")
     }
@@ -504,6 +539,11 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return true
         case #selector(didMarkdownRemoveLink(_:)):
             return linkSelectionState(in: nsText, range: range).isLink
+        case #selector(didMarkdownWikiLink(_:)):
+            menuItem.state = wikiLinkSelectionState(in: nsText, range: range).isWikiLink ? .on : .off
+            return true
+        case #selector(didMarkdownRemoveWikiLink(_:)):
+            return wikiLinkSelectionState(in: nsText, range: range).isWikiLink
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)
         case #selector(didMarkdownBody(_:)):

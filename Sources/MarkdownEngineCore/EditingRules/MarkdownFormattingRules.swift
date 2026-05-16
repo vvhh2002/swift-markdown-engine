@@ -209,6 +209,83 @@ public struct MarkdownLinkSelectionState: Sendable, Equatable {
     public static let none = MarkdownLinkSelectionState(isLink: false)
 }
 
+public struct MarkdownWikiLinkEditCommand: Sendable, Equatable, Hashable {
+    public static let notificationUserInfoKey = "wikiLink"
+    public static let displayNameUserInfoKey = "displayName"
+    public static let idUserInfoKey = "id"
+    public static let removeRawValue = "remove"
+
+    public let displayName: String?
+    public let id: String?
+    public let removesWikiLink: Bool
+
+    public init(displayName: String? = nil, id: String? = nil) {
+        self.displayName = Self.normalized(displayName)
+        self.id = Self.normalized(id)
+        self.removesWikiLink = false
+    }
+
+    private init(displayName: String?, id: String?, removesWikiLink: Bool) {
+        self.displayName = Self.normalized(displayName)
+        self.id = Self.normalized(id)
+        self.removesWikiLink = removesWikiLink
+    }
+
+    public static let remove = MarkdownWikiLinkEditCommand(displayName: nil, id: nil, removesWikiLink: true)
+
+    public init(userInfo: [AnyHashable: Any]?) {
+        if let value = userInfo?[Self.notificationUserInfoKey],
+           let command = MarkdownWikiLinkEditCommand(userInfoValue: value) {
+            self = command
+            return
+        }
+        self.init(
+            displayName: userInfo?[Self.displayNameUserInfoKey] as? String,
+            id: userInfo?[Self.idUserInfoKey] as? String
+        )
+    }
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownWikiLinkEditCommand {
+            self = command
+            return
+        }
+        guard let rawValue = value as? String else { return nil }
+        if rawValue.lowercased() == Self.removeRawValue {
+            self = .remove
+            return
+        }
+        self.init(displayName: rawValue)
+    }
+
+    private static func normalized(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+public struct MarkdownWikiLinkSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "wikiLinkSelectionState"
+    public static let isWikiLinkUserInfoKey = "isWikiLink"
+    public static let displayNameUserInfoKey = "wikiLinkDisplayName"
+    public static let idUserInfoKey = "wikiLinkID"
+
+    public let isWikiLink: Bool
+    public let displayName: String?
+    public let id: String?
+
+    public init(isWikiLink: Bool, displayName: String? = nil, id: String? = nil) {
+        self.isWikiLink = isWikiLink
+        self.displayName = isWikiLink ? displayName : nil
+        self.id = isWikiLink ? id : nil
+    }
+
+    public static let none = MarkdownWikiLinkSelectionState(isWikiLink: false)
+}
+
 public enum MarkdownListSelectionKind: String, Sendable, Equatable {
     case unordered
     case ordered
@@ -429,6 +506,73 @@ public enum MarkdownFormattingRules {
         )
     }
 
+    public static func applyWikiLink(
+        command: MarkdownWikiLinkEditCommand = MarkdownWikiLinkEditCommand(),
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location <= nsText.length,
+              selectedRange.location + selectedRange.length <= nsText.length else {
+            return nil
+        }
+
+        if let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.wikiLink]),
+           let parts = wikiLinkParts(from: token, in: nsText) {
+            if command.removesWikiLink {
+                return MarkdownTextEdit(
+                    range: token.range,
+                    replacement: parts.displayName,
+                    selectedRange: NSRange(location: token.range.location, length: (parts.displayName as NSString).length)
+                )
+            }
+            let displayName = command.displayName ?? parts.displayName
+            let id = command.id ?? parts.id
+            let replacement = wikiLinkStorageFragment(displayName: displayName, id: id)
+            return MarkdownTextEdit(
+                range: token.range,
+                replacement: replacement,
+                selectedRange: NSRange(location: token.range.location + 2, length: (displayName as NSString).length)
+            )
+        }
+
+        guard !command.removesWikiLink else { return nil }
+
+        if selectedRange.length > 0,
+           nsText.substring(with: selectedRange).rangeOfCharacter(from: .newlines) != nil {
+            return nil
+        }
+
+        if selectedRange.length == 0 {
+            let displayName = command.displayName ?? "Link"
+            let replacement = wikiLinkStorageFragment(displayName: displayName, id: command.id)
+            return MarkdownTextEdit(
+                range: selectedRange,
+                replacement: replacement,
+                selectedRange: NSRange(location: selectedRange.location + 2, length: (displayName as NSString).length)
+            )
+        }
+
+        let original = nsText.substring(with: selectedRange) as NSString
+        let leadingWhitespaceLength = leadingWhitespaceLength(in: original)
+        let trailingWhitespaceLength = trailingWhitespaceLength(in: original, after: leadingWhitespaceLength)
+        let coreLength = max(0, original.length - leadingWhitespaceLength - trailingWhitespaceLength)
+        guard coreLength > 0 else { return nil }
+
+        let leading = original.substring(with: NSRange(location: 0, length: leadingWhitespaceLength))
+        let selectedName = original.substring(with: NSRange(location: leadingWhitespaceLength, length: coreLength))
+        let trailing = original.substring(
+            with: NSRange(location: leadingWhitespaceLength + coreLength, length: trailingWhitespaceLength)
+        )
+        let displayName = command.displayName ?? selectedName
+        let replacement = leading + wikiLinkStorageFragment(displayName: displayName, id: command.id) + trailing
+        return MarkdownTextEdit(
+            range: selectedRange,
+            replacement: replacement,
+            selectedRange: NSRange(location: selectedRange.location + leadingWhitespaceLength + 2, length: (displayName as NSString).length)
+        )
+    }
+
     public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         applyHeading(command: .heading(level), text: text, selectedRange: selectedRange)
     }
@@ -564,6 +708,26 @@ public enum MarkdownFormattingRules {
             isLink: true,
             url: url,
             text: nsText.substring(with: token.contentRange)
+        )
+    }
+
+    public static func isSelectionWikiLink(text: String, selectedRange: NSRange) -> Bool {
+        wikiLinkSelectionState(text: text, selectedRange: selectedRange).isWikiLink
+    }
+
+    public static func wikiLinkSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownWikiLinkSelectionState {
+        let nsText = text as NSString
+        guard let token = enclosingToken(text: text, selectedRange: selectedRange, kinds: [.wikiLink]),
+              let parts = wikiLinkParts(from: token, in: nsText) else {
+            return .none
+        }
+        return MarkdownWikiLinkSelectionState(
+            isWikiLink: true,
+            displayName: parts.displayName,
+            id: parts.id
         )
     }
 
@@ -731,6 +895,38 @@ public enum MarkdownFormattingRules {
             return nil
         }
         return text.substring(with: urlRange)
+    }
+
+    private static func wikiLinkStorageFragment(displayName: String, id: String?) -> String {
+        if let id, !id.isEmpty {
+            return "[[\(displayName)|\(id)]]"
+        }
+        return "[[\(displayName)]]"
+    }
+
+    private static func wikiLinkParts(
+        from token: MarkdownToken,
+        in text: NSString
+    ) -> (displayName: String, id: String?)? {
+        guard token.kind == .wikiLink,
+              token.contentRange.location >= 0,
+              NSMaxRange(token.contentRange) <= text.length,
+              let closingMarker = token.markerRanges.last else {
+            return nil
+        }
+        let displayName = text.substring(with: token.contentRange)
+        let idStart = NSMaxRange(token.contentRange)
+        guard idStart < closingMarker.location else {
+            return (displayName, nil)
+        }
+        let tailRange = NSRange(location: idStart, length: closingMarker.location - idStart)
+        guard tailRange.length > 1,
+              text.substring(with: NSRange(location: tailRange.location, length: 1)) == "|" else {
+            return (displayName, nil)
+        }
+        let idRange = NSRange(location: tailRange.location + 1, length: tailRange.length - 1)
+        let id = text.substring(with: idRange)
+        return (displayName, id.isEmpty ? nil : id)
     }
 
     private static func leadingWhitespaceLength(in text: NSString) -> Int {

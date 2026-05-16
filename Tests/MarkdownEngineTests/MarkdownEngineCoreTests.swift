@@ -1257,6 +1257,42 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownLinkEditCommand(userInfo: [
             MarkdownLinkEditCommand.urlUserInfoKey: " https://example.com "
         ]) == MarkdownLinkEditCommand(url: "https://example.com"))
+        #expect(try #require(MarkdownFormattingRules.applyWikiLink(
+            text: "Node",
+            selectedRange: NSRange(location: 0, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 4),
+            replacement: "[[Node]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        ))
+        #expect(try #require(MarkdownFormattingRules.applyWikiLink(
+            command: MarkdownWikiLinkEditCommand(displayName: "Renamed", id: "node-id"),
+            text: "[[Node]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 8),
+            replacement: "[[Renamed|node-id]]",
+            selectedRange: NSRange(location: 2, length: 7)
+        ))
+        #expect(try #require(MarkdownFormattingRules.applyWikiLink(
+            command: .remove,
+            text: "[[Node|node-id]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 16),
+            replacement: "Node",
+            selectedRange: NSRange(location: 0, length: 4)
+        ))
+        #expect(MarkdownFormattingRules.applyWikiLink(
+            text: "a\nb",
+            selectedRange: NSRange(location: 0, length: 3)
+        ) == nil)
+        #expect(MarkdownWikiLinkEditCommand(userInfoValue: "Node") == MarkdownWikiLinkEditCommand(displayName: "Node"))
+        #expect(MarkdownWikiLinkEditCommand(userInfoValue: MarkdownWikiLinkEditCommand.removeRawValue) == .remove)
+        #expect(MarkdownWikiLinkEditCommand(userInfo: [
+            MarkdownWikiLinkEditCommand.displayNameUserInfoKey: " Node ",
+            MarkdownWikiLinkEditCommand.idUserInfoKey: " id "
+        ]) == MarkdownWikiLinkEditCommand(displayName: "Node", id: "id"))
 
         #expect(try #require(MarkdownFormattingRules.applyHeading(
             level: 2,
@@ -1337,6 +1373,14 @@ struct MarkdownEngineCoreTests {
             selectedRange: NSRange(location: 1, length: 5)
         ) == MarkdownLinkSelectionState(isLink: true, url: "https://example.com", text: "hello"))
         #expect(MarkdownFormattingRules.linkSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .none)
+        #expect(MarkdownFormattingRules.wikiLinkSelectionState(
+            text: "[[Node|node-id]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        ) == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: "node-id"))
+        #expect(MarkdownFormattingRules.wikiLinkSelectionState(
             text: "plain",
             selectedRange: NSRange(location: 0, length: 0)
         ) == .none)

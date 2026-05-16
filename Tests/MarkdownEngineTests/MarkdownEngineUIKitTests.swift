@@ -91,6 +91,8 @@ struct MarkdownEngineUIKitTests {
         let codeBlockStateName = Notification.Name("format.code-block.state")
         let linkName = Notification.Name("format.link")
         let linkStateName = Notification.Name("format.link.state")
+        let wikiLinkName = Notification.Name("format.wiki-link")
+        let wikiLinkStateName = Notification.Name("format.wiki-link.state")
         let applyHeadingName = Notification.Name("format.heading.apply")
         let headingName = Notification.Name("format.heading.state")
         let applyListName = Notification.Name("format.list.apply")
@@ -104,6 +106,7 @@ struct MarkdownEngineUIKitTests {
             applyInlineCodeRequest: inlineCodeName,
             applyCodeBlockRequest: codeBlockName,
             applyLinkRequest: linkName,
+            applyWikiLinkRequest: wikiLinkName,
             applyHeadingRequest: applyHeadingName,
             applyListRequest: applyListName,
             applyTaskCheckboxToggleRequest: taskName,
@@ -111,6 +114,7 @@ struct MarkdownEngineUIKitTests {
             selectionInlineCodeDidChange: inlineCodeStateName,
             selectionCodeBlockDidChange: codeBlockStateName,
             selectionLinkDidChange: linkStateName,
+            selectionWikiLinkDidChange: wikiLinkStateName,
             selectionHeadingDidChange: headingName,
             selectionListDidChange: listName,
             selectionTaskCheckboxAvailabilityDidChange: taskAvailabilityName,
@@ -128,6 +132,7 @@ struct MarkdownEngineUIKitTests {
         #expect(services.bus.applyInlineCodeRequest == inlineCodeName)
         #expect(services.bus.applyCodeBlockRequest == codeBlockName)
         #expect(services.bus.applyLinkRequest == linkName)
+        #expect(services.bus.applyWikiLinkRequest == wikiLinkName)
         #expect(services.bus.applyHeadingRequest == applyHeadingName)
         #expect(services.bus.applyListRequest == applyListName)
         #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
@@ -135,6 +140,7 @@ struct MarkdownEngineUIKitTests {
         #expect(services.bus.selectionInlineCodeDidChange == inlineCodeStateName)
         #expect(services.bus.selectionCodeBlockDidChange == codeBlockStateName)
         #expect(services.bus.selectionLinkDidChange == linkStateName)
+        #expect(services.bus.selectionWikiLinkDidChange == wikiLinkStateName)
         #expect(services.bus.selectionHeadingDidChange == headingName)
         #expect(services.bus.selectionListDidChange == listName)
         #expect(services.bus.selectionTaskCheckboxAvailabilityDidChange == taskAvailabilityName)
@@ -328,6 +334,53 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitSelectionPostsWikiLinkStateInWysiwyg() throws {
+        let stateName = Notification.Name("wiki-link.state.\(UUID().uuidString)")
+        let capture = UIKitNotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "[[Node|node-id]]"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = displayState
+
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "Node")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(selectionWikiLinkDidChange: stateName)
+            ),
+            editingMode: .wysiwyg
+        )
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        coordinator.textViewDidChangeSelection(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let wikiLinkState = try #require(
+            userInfo[MarkdownWikiLinkSelectionState.notificationUserInfoKey] as? MarkdownWikiLinkSelectionState
+        )
+        #expect(wikiLinkState == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: "node-id"))
+        #expect(userInfo[MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownWikiLinkSelectionState.displayNameUserInfoKey] as? String == "Node")
+        #expect(userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] as? String == "node-id")
+    }
+
+    @MainActor
     @Test func uiKitExposesCodeBlockButtonOverlay() {
         let selection = CodeBlockSelection(
             id: 1,
@@ -467,6 +520,8 @@ struct MarkdownEngineUIKitTests {
         #expect(formatActions.contains("Code Block"))
         #expect(formatActions.contains("Link"))
         #expect(formatActions.contains("Remove Link"))
+        #expect(formatActions.contains("Wiki Link"))
+        #expect(formatActions.contains("Remove Wiki Link"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
     }
@@ -571,6 +626,42 @@ struct MarkdownEngineUIKitTests {
 
         #expect(storageText == "[OpenAI](https://openai.com)")
         #expect(textView.text == "OpenAI")
+    }
+
+    @MainActor
+    @Test func uiKitWikiLinkBusAppliesWysiwygStorageEdit() async throws {
+        let notificationName = Notification.Name("wiki-link.edit.\(UUID().uuidString)")
+        var storageText = "Node"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = storageText
+        textView.selectedRange = NSRange(location: 0, length: (storageText as NSString).length)
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(applyWikiLinkRequest: notificationName)
+            ),
+            editingMode: .wysiwyg
+        )
+        coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        NotificationCenter.default.post(
+            name: notificationName,
+            object: nil,
+            userInfo: [
+                MarkdownWikiLinkEditCommand.idUserInfoKey: "node-id"
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(storageText == "[[Node|node-id]]")
+        #expect(textView.text == "Node")
     }
 
     @MainActor

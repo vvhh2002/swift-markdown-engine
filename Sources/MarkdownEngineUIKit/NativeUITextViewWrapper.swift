@@ -278,6 +278,25 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyWikiLinkRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    let command = MarkdownWikiLinkEditCommand(userInfo: notification.userInfo)
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownFormattingRules.applyWikiLink(
+                            command: command,
+                            text: text,
+                            selectedRange: selection
+                        )
+                    }, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyHeadingRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -1222,7 +1241,41 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }, to: textView)
             }
 
-            let formatMenu = UIMenu(title: "Format", children: [bold, italic, inlineCode, codeBlock, link, removeLink])
+            let wikiLinkState = MarkdownFormattingRules.wikiLinkSelectionState(
+                text: formatting.text,
+                selectedRange: formatting.selection
+            )
+            let wikiLink = UIAction(
+                title: "Wiki Link",
+                image: UIImage(systemName: "text.badge.checkmark"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: [],
+                state: wikiLinkState.isWikiLink ? .on : .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyWikiLink(text: text, selectedRange: selection)
+                }, to: textView)
+            }
+            let removeWikiLink = UIAction(
+                title: "Remove Wiki Link",
+                image: UIImage(systemName: "text.badge.xmark"),
+                identifier: nil,
+                discoverabilityTitle: nil,
+                attributes: wikiLinkState.isWikiLink ? [] : [.disabled],
+                state: .off
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyWikiLink(command: .remove, text: text, selectedRange: selection)
+                }, to: textView)
+            }
+
+            let formatMenu = UIMenu(
+                title: "Format",
+                children: [bold, italic, inlineCode, codeBlock, link, removeLink, wikiLink, removeWikiLink]
+            )
             let body = UIAction(
                 title: "Body",
                 identifier: UIAction.Identifier("markdown.heading.body"),
@@ -1431,6 +1484,27 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
                 if let text = state.text {
                     userInfo[MarkdownLinkSelectionState.textUserInfoKey] = text
+                }
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: userInfo
+                )
+            }
+            if let name = bus.selectionWikiLinkDidChange {
+                let state = MarkdownFormattingRules.wikiLinkSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
+                var userInfo: [AnyHashable: Any] = [
+                    MarkdownWikiLinkSelectionState.notificationUserInfoKey: state,
+                    MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey: state.isWikiLink
+                ]
+                if let displayName = state.displayName {
+                    userInfo[MarkdownWikiLinkSelectionState.displayNameUserInfoKey] = displayName
+                }
+                if let id = state.id {
+                    userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] = id
                 }
                 center.post(
                     name: name,
