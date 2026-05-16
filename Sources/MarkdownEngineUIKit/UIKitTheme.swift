@@ -1,6 +1,6 @@
 #if canImport(UIKit)
 import UIKit
-import MarkdownEngineCore
+@_exported import MarkdownEngineCore
 
 public struct UIKitTheme {
     public var bodyText: UIColor
@@ -36,81 +36,6 @@ public struct UIKitTheme {
     }
 
     public static let `default` = UIKitTheme()
-}
-
-public struct MarkdownEditorBus: Sendable {
-    public var applyBoldRequest: Notification.Name?
-    public var applyItalicRequest: Notification.Name?
-    public var applyInlineCodeRequest: Notification.Name?
-    public var applyCodeBlockRequest: Notification.Name?
-    public var applyLinkRequest: Notification.Name?
-    public var applyWikiLinkRequest: Notification.Name?
-    public var applyHeadingRequest: Notification.Name?
-    public var applyListRequest: Notification.Name?
-    public var applyTaskCheckboxToggleRequest: Notification.Name?
-    public var applyTableEditRequest: Notification.Name?
-    public var selectionBoldDidChange: Notification.Name?
-    public var selectionItalicDidChange: Notification.Name?
-    public var selectionInlineCodeDidChange: Notification.Name?
-    public var selectionCodeBlockDidChange: Notification.Name?
-    public var selectionLinkDidChange: Notification.Name?
-    public var selectionWikiLinkDidChange: Notification.Name?
-    public var selectionHeadingDidChange: Notification.Name?
-    public var selectionListDidChange: Notification.Name?
-    public var selectionTaskCheckboxAvailabilityDidChange: Notification.Name?
-    public var selectionTableEditAvailabilityDidChange: Notification.Name?
-    public var findScrollToRange: Notification.Name?
-    public var findClearHighlights: Notification.Name?
-
-    public init(
-        applyBoldRequest: Notification.Name? = nil,
-        applyItalicRequest: Notification.Name? = nil,
-        applyInlineCodeRequest: Notification.Name? = nil,
-        applyCodeBlockRequest: Notification.Name? = nil,
-        applyLinkRequest: Notification.Name? = nil,
-        applyWikiLinkRequest: Notification.Name? = nil,
-        applyHeadingRequest: Notification.Name? = nil,
-        applyListRequest: Notification.Name? = nil,
-        applyTaskCheckboxToggleRequest: Notification.Name? = nil,
-        applyTableEditRequest: Notification.Name? = nil,
-        selectionBoldDidChange: Notification.Name? = nil,
-        selectionItalicDidChange: Notification.Name? = nil,
-        selectionInlineCodeDidChange: Notification.Name? = nil,
-        selectionCodeBlockDidChange: Notification.Name? = nil,
-        selectionLinkDidChange: Notification.Name? = nil,
-        selectionWikiLinkDidChange: Notification.Name? = nil,
-        selectionHeadingDidChange: Notification.Name? = nil,
-        selectionListDidChange: Notification.Name? = nil,
-        selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
-        selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
-        findScrollToRange: Notification.Name? = nil,
-        findClearHighlights: Notification.Name? = nil
-    ) {
-        self.applyBoldRequest = applyBoldRequest
-        self.applyItalicRequest = applyItalicRequest
-        self.applyInlineCodeRequest = applyInlineCodeRequest
-        self.applyCodeBlockRequest = applyCodeBlockRequest
-        self.applyLinkRequest = applyLinkRequest
-        self.applyWikiLinkRequest = applyWikiLinkRequest
-        self.applyHeadingRequest = applyHeadingRequest
-        self.applyListRequest = applyListRequest
-        self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
-        self.applyTableEditRequest = applyTableEditRequest
-        self.selectionBoldDidChange = selectionBoldDidChange
-        self.selectionItalicDidChange = selectionItalicDidChange
-        self.selectionInlineCodeDidChange = selectionInlineCodeDidChange
-        self.selectionCodeBlockDidChange = selectionCodeBlockDidChange
-        self.selectionLinkDidChange = selectionLinkDidChange
-        self.selectionWikiLinkDidChange = selectionWikiLinkDidChange
-        self.selectionHeadingDidChange = selectionHeadingDidChange
-        self.selectionListDidChange = selectionListDidChange
-        self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange
-        self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
-        self.findScrollToRange = findScrollToRange
-        self.findClearHighlights = findClearHighlights
-    }
-
-    public static let `default` = MarkdownEditorBus()
 }
 
 /// Optional UIKit-side hook for syntax highlighters that need the host view's
