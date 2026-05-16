@@ -236,6 +236,171 @@ public enum MarkdownDisplayService {
         let kind: MarkdownDisplaySegmentKind?
     }
 
+    private struct DisplayOperationCollector: MarkdownMarkupVisitor {
+        let mode: MarkdownEditingMode
+        let sourceText: String
+        let nsStorage: NSString
+        let tokens: [MarkdownToken]
+        let listMarkerReplacements: [String: String]
+        var operations: [DisplayOperation] = []
+
+        mutating func defaultVisit(_ node: MarkdownMarkupNode) {
+            for child in node.children {
+                visit(child)
+            }
+        }
+
+        mutating func visitHeading(_ node: MarkdownMarkupNode) {
+            appendMarkerHiding(for: node)
+            defaultVisit(node)
+        }
+
+        mutating func visitBlockQuote(_ node: MarkdownMarkupNode) {
+            appendMarkerHiding(for: node)
+            defaultVisit(node)
+        }
+
+        mutating func visitThematicBreak(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg else { return }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.horizontalRule)
+            ))
+        }
+
+        mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
+            appendMarkerHiding(for: node)
+            defaultVisit(node)
+        }
+
+        mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg else { return }
+            let token = token(from: node, kind: .mermaidBlock)
+            guard let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: sourceText) else { return }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.mermaidDiagram(request))
+            ))
+        }
+
+        mutating func visitListItem(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg,
+                  case .listItem(_, _, _, let checked) = node.kind else {
+                defaultVisit(node)
+                return
+            }
+
+            if let checked, let checkboxRange = node.markerRanges.last {
+                operations.append(DisplayOperation(
+                    storageRange: checkboxRange,
+                    replacement: checked ? checkedTaskCharacter : uncheckedTaskCharacter,
+                    kind: .atom(.taskCheckbox(checked: checked))
+                ))
+            } else if let markerRange = node.markerRanges.first,
+                      let replacement = listMarkerReplacements[rangeKey(markerRange)] {
+                operations.append(DisplayOperation(
+                    storageRange: markerRange,
+                    replacement: replacement,
+                    kind: nil
+                ))
+            }
+            defaultVisit(node)
+        }
+
+        mutating func visitTable(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg else {
+                defaultVisit(node)
+                return
+            }
+
+            let token = token(from: node, kind: .table)
+            if let structure = MarkdownTokenizer.tableStructure(from: token, in: sourceText) {
+                operations.append(contentsOf: tableDisplayOperations(for: structure, in: nsStorage))
+            }
+            defaultVisit(node)
+        }
+
+        mutating func visitInline(_ node: MarkdownMarkupNode) {
+            switch mode {
+            case .source:
+                if node.kind == .wikiLink,
+                   let idTail = wikiLinkIdentifierTailRange(for: node) {
+                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
+                }
+
+            case .wysiwyg:
+                switch node.kind {
+                case .image:
+                    appendMarkdownImage(for: node)
+                case .imageEmbed:
+                    appendImageEmbed(for: node)
+                case .latexBlock:
+                    operations.append(DisplayOperation(
+                        storageRange: node.range,
+                        replacement: objectReplacementCharacter,
+                        kind: .atom(.latexBlock)
+                    ))
+                case .latexInline:
+                    operations.append(DisplayOperation(
+                        storageRange: node.range,
+                        replacement: objectReplacementCharacter,
+                        kind: .atom(.latexInline)
+                    ))
+                case .link, .wikiLink, .footnoteReference:
+                    operations.append(contentsOf: hiddenRangesAroundContent(for: node))
+                case .emphasis, .strong, .strongEmphasis, .strikethrough, .inlineCode:
+                    appendMarkerHiding(for: node)
+                case .linkReferenceDefinition:
+                    operations.append(DisplayOperation(storageRange: node.range, replacement: "", kind: nil))
+                default:
+                    break
+                }
+            }
+        }
+
+        private mutating func appendMarkdownImage(for node: MarkdownMarkupNode) {
+            let token = token(from: node, kind: .image)
+            guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: sourceText, tokens: tokens) else {
+                return
+            }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.markdownImage(request))
+            ))
+        }
+
+        private mutating func appendImageEmbed(for node: MarkdownMarkupNode) {
+            guard let contentRange = node.contentRange,
+                  let reference = EmbeddedImageRequest(content: nsStorage.substring(with: contentRange)) else {
+                return
+            }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.embeddedImage(reference))
+            ))
+        }
+
+        private mutating func appendMarkerHiding(for node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg else { return }
+            for markerRange in node.markerRanges {
+                operations.append(DisplayOperation(storageRange: markerRange, replacement: "", kind: nil))
+            }
+        }
+
+        private func token(from node: MarkdownMarkupNode, kind: MarkdownTokenKind) -> MarkdownToken {
+            MarkdownToken(
+                kind: kind,
+                range: node.range,
+                contentRange: node.contentRange ?? node.range,
+                markerRanges: node.markerRanges
+            )
+        }
+    }
+
     public static func makeDisplayState(
         from storageText: String,
         mode: MarkdownEditingMode = .source
@@ -333,105 +498,17 @@ public enum MarkdownDisplayService {
         tokens: [MarkdownToken]
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
-        let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, tokens: tokens)
-        var operations: [DisplayOperation] = []
-
-        for token in tokens {
-            guard isValid(token.range, in: nsStorage) else { continue }
-
-            switch mode {
-            case .source:
-                if token.kind == .wikiLink, let idTail = wikiLinkIdentifierTailRange(for: token) {
-                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
-                }
-
-            case .wysiwyg:
-                switch token.kind {
-                case .image:
-                    if !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens),
-                       let request = MarkdownTokenizer.markdownImageRequest(from: token, in: storageText, tokens: tokens) {
-                        operations.append(DisplayOperation(
-                            storageRange: token.range,
-                            replacement: objectReplacementCharacter,
-                            kind: .atom(.markdownImage(request))
-                        ))
-                    }
-                case .imageEmbed:
-                    if let reference = EmbeddedImageRequest(content: nsStorage.substring(with: token.contentRange)) {
-                        operations.append(DisplayOperation(
-                            storageRange: token.range,
-                            replacement: objectReplacementCharacter,
-                            kind: .atom(.embeddedImage(reference))
-                        ))
-                    }
-                case .mermaidBlock:
-                    if let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: storageText) {
-                        operations.append(DisplayOperation(
-                            storageRange: token.range,
-                            replacement: objectReplacementCharacter,
-                            kind: .atom(.mermaidDiagram(request))
-                        ))
-                    }
-                case .blockLatex:
-                    operations.append(DisplayOperation(
-                        storageRange: token.range,
-                        replacement: objectReplacementCharacter,
-                        kind: .atom(.latexBlock)
-                    ))
-                case .inlineLatex:
-                    operations.append(DisplayOperation(
-                        storageRange: token.range,
-                        replacement: objectReplacementCharacter,
-                        kind: .atom(.latexInline)
-                    ))
-                case .horizontalRule:
-                    operations.append(DisplayOperation(
-                        storageRange: token.range,
-                        replacement: objectReplacementCharacter,
-                        kind: .atom(.horizontalRule)
-                    ))
-                case .link:
-                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
-                case .wikiLink:
-                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
-                case .heading, .bold, .boldItalic, .strikethrough, .italic, .codeBlock, .blockQuote, .inlineCode:
-                    operations.append(contentsOf: token.markerRanges.map {
-                        DisplayOperation(storageRange: $0, replacement: "", kind: nil)
-                    })
-                case .table:
-                    if let structure = MarkdownTokenizer.tableStructure(from: token, in: storageText) {
-                        operations.append(contentsOf: tableDisplayOperations(for: structure, in: nsStorage))
-                    }
-                case .footnoteReference:
-                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
-                case .linkReferenceDefinition:
-                    operations.append(DisplayOperation(storageRange: token.range, replacement: "", kind: nil))
-                case .listItem:
-                    if let item = MarkdownTokenizer.listItem(from: token, in: storageText),
-                       let replacement = listMarkerReplacements[rangeKey(item.markerRange)] {
-                        operations.append(DisplayOperation(
-                            storageRange: item.markerRange,
-                            replacement: replacement,
-                            kind: nil
-                        ))
-                    }
-                case .taskListItem, .footnoteDefinition:
-                    break
-                }
-            }
-        }
-
-        if mode == .wysiwyg {
-            for token in tokens where token.kind == .taskListItem {
-                guard let item = MarkdownTokenizer.taskListItem(from: token, in: storageText) else { continue }
-                operations.append(DisplayOperation(
-                    storageRange: item.checkboxRange,
-                    replacement: item.checked ? checkedTaskCharacter : uncheckedTaskCharacter,
-                    kind: .atom(.taskCheckbox(checked: item.checked))
-                ))
-            }
-        }
+        let markup = MarkdownMarkupParser.parse(storageText, tokens: tokens)
+        var collector = DisplayOperationCollector(
+            mode: mode,
+            sourceText: storageText,
+            nsStorage: nsStorage,
+            tokens: tokens,
+            listMarkerReplacements: listMarkerReplacements
+        )
+        collector.visit(markup)
+        let operations = collector.operations
 
         return applyOperations(operations, to: storageText, mode: mode)
     }
@@ -642,13 +719,25 @@ public enum MarkdownDisplayService {
     }
 
     private static func hiddenRangesAroundContent(for token: MarkdownToken) -> [DisplayOperation] {
-        let beforeLength = token.contentRange.location - token.range.location
-        let afterStart = NSMaxRange(token.contentRange)
-        let afterLength = NSMaxRange(token.range) - afterStart
+        hiddenRangesAroundContent(
+            range: token.range,
+            contentRange: token.contentRange
+        )
+    }
+
+    private static func hiddenRangesAroundContent(for node: MarkdownMarkupNode) -> [DisplayOperation] {
+        guard let contentRange = node.contentRange else { return [] }
+        return hiddenRangesAroundContent(range: node.range, contentRange: contentRange)
+    }
+
+    private static func hiddenRangesAroundContent(range: NSRange, contentRange: NSRange) -> [DisplayOperation] {
+        let beforeLength = contentRange.location - range.location
+        let afterStart = NSMaxRange(contentRange)
+        let afterLength = NSMaxRange(range) - afterStart
         var operations: [DisplayOperation] = []
         if beforeLength > 0 {
             operations.append(DisplayOperation(
-                storageRange: NSRange(location: token.range.location, length: beforeLength),
+                storageRange: NSRange(location: range.location, length: beforeLength),
                 replacement: "",
                 kind: nil
             ))
@@ -667,6 +756,15 @@ public enum MarkdownDisplayService {
         guard token.kind == .wikiLink,
               let closingMarker = token.markerRanges.last else { return nil }
         let tailStart = NSMaxRange(token.contentRange)
+        guard tailStart < closingMarker.location else { return nil }
+        return NSRange(location: tailStart, length: closingMarker.location - tailStart)
+    }
+
+    private static func wikiLinkIdentifierTailRange(for node: MarkdownMarkupNode) -> NSRange? {
+        guard node.kind == .wikiLink,
+              let contentRange = node.contentRange,
+              let closingMarker = node.markerRanges.last else { return nil }
+        let tailStart = NSMaxRange(contentRange)
         guard tailStart < closingMarker.location else { return nil }
         return NSRange(location: tailStart, length: closingMarker.location - tailStart)
     }
