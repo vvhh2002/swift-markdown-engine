@@ -4,7 +4,7 @@
 //
 //  Created by Luca Chen on 05.05.26.
 //
-//  Stack-based parser for `*`-delimited bold/italic/bold+italic that handles arbitrary nesting on a single line.
+//  Stack-based parser for `*`/`_` delimited bold/italic/bold+italic that handles arbitrary nesting on a single line.
 //
 
 import Foundation
@@ -15,7 +15,7 @@ extension MarkdownTokenizer {
         let len = nsText.length
         guard len > 0 else { return [] }
 
-        let runs = collectAsteriskRuns(in: nsText, length: len)
+        let runs = collectDelimiterRuns(in: nsText, length: len)
         guard !runs.isEmpty else { return [] }
 
         var workingRuns = runs
@@ -36,9 +36,41 @@ extension MarkdownTokenizer {
         return tokens
     }
 
-    private struct AsteriskRun {
+    static func appendStrikethroughTokens(
+        in text: String,
+        fullRange: NSRange,
+        codeTokens: [MarkdownToken],
+        to tokens: inout [MarkdownToken]
+    ) {
+        let nsText = text as NSString
+        for match in strikethroughRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let content = match.range(at: 1)
+            guard content.length > 0,
+                  !nsText.substring(with: content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !MarkdownDetection.isInsideCodeBlock(range: full, codeTokens: codeTokens) else {
+                continue
+            }
+            tokens.append(MarkdownToken(
+                kind: .strikethrough,
+                range: full,
+                contentRange: content,
+                markerRanges: [
+                    NSRange(location: full.location, length: 2),
+                    NSRange(location: NSMaxRange(full) - 2, length: 2)
+                ]
+            ))
+        }
+    }
+
+    private static let strikethroughRegex = try! NSRegularExpression(
+        pattern: #"~~([^\r\n]+?)~~"#
+    )
+
+    private struct DelimiterRun {
         let originalStart: Int
         let originalLength: Int
+        let marker: unichar
         var leftEdge: Int
         var rightEdge: Int
         let openable: Bool
@@ -48,8 +80,8 @@ extension MarkdownTokenizer {
         var remaining: Int { rightEdge - leftEdge }
     }
 
-    private static func collectAsteriskRuns(in nsText: NSString, length len: Int) -> [AsteriskRun] {
-        var result: [AsteriskRun] = []
+    private static func collectDelimiterRuns(in nsText: NSString, length len: Int) -> [DelimiterRun] {
+        var result: [DelimiterRun] = []
         var lineIdx = 0
         var i = 0
         while i < len {
@@ -59,12 +91,12 @@ extension MarkdownTokenizer {
                 i += 1
                 continue
             }
-            if c != 0x2A {
+            if c != 0x2A && c != 0x5F {
                 i += 1
                 continue
             }
             var j = i
-            while j < len, nsText.character(at: j) == 0x2A {
+            while j < len, nsText.character(at: j) == c {
                 j += 1
             }
             let beforeCharIdx = i - 1
@@ -75,13 +107,23 @@ extension MarkdownTokenizer {
             let afterPunct = isAsciiPunctuation(at: afterCharIdx, in: nsText, length: len)
             let leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
             let rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
-            result.append(AsteriskRun(
+            let openable: Bool
+            let closeable: Bool
+            if c == 0x5F {
+                openable = leftFlanking && (!rightFlanking || beforePunct)
+                closeable = rightFlanking && (!leftFlanking || afterPunct)
+            } else {
+                openable = leftFlanking
+                closeable = rightFlanking
+            }
+            result.append(DelimiterRun(
                 originalStart: i,
                 originalLength: j - i,
+                marker: c,
                 leftEdge: i,
                 rightEdge: j,
-                openable: leftFlanking,
-                closeable: rightFlanking,
+                openable: openable,
+                closeable: closeable,
                 lineIdx: lineIdx
             ))
             i = j
@@ -91,13 +133,17 @@ extension MarkdownTokenizer {
 
     private static func tryClose(
         closerIdx: Int,
-        runs: inout [AsteriskRun],
+        runs: inout [DelimiterRun],
         stack: inout [Int],
         tokens: inout [MarkdownToken]
     ) {
         var sp = stack.count - 1
         while sp >= 0 && runs[closerIdx].remaining > 0 {
             let openerIdx = stack[sp]
+            if runs[openerIdx].marker != runs[closerIdx].marker {
+                sp -= 1
+                continue
+            }
             if runs[openerIdx].lineIdx != runs[closerIdx].lineIdx {
                 stack.remove(at: sp)
                 sp -= 1

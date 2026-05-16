@@ -144,6 +144,9 @@ public enum MarkdownStyleApplierAppKit {
                     layoutBridge: layoutBridge,
                     configuration: configuration
                 )
+            case .strikethrough:
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.strikethroughColor] = configuration.theme.strikethroughColor
             case .spellingSuppressed:
                 attrs[.spellingState] = 0
             case .syntaxToken:

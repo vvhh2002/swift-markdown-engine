@@ -93,6 +93,9 @@ public enum MarkdownStyleApplierUIKit {
                     baseFont: baseFont,
                     configuration: configuration
                 )
+            case .strikethrough:
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.strikethroughColor] = configuration.theme.strikethroughColor
             case .spellingSuppressed:
                 break
             case .syntaxToken(let kind):

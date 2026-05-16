@@ -11,6 +11,7 @@ public struct UIKitTheme {
     public var codeBlockBackground: UIColor
     public var findMatchHighlight: UIColor
     public var findCurrentMatchHighlight: UIColor
+    public var strikethroughColor: UIColor
     public var syntaxTokenColors: [String: UIColor]
 
     public init(
@@ -22,6 +23,7 @@ public struct UIKitTheme {
         codeBlockBackground: UIColor = .secondarySystemBackground,
         findMatchHighlight: UIColor = .systemYellow,
         findCurrentMatchHighlight: UIColor = .systemYellow,
+        strikethroughColor: UIColor = .label,
         syntaxTokenColors: [String: UIColor] = [:]
     ) {
         self.bodyText = bodyText
@@ -32,6 +34,7 @@ public struct UIKitTheme {
         self.codeBlockBackground = codeBlockBackground
         self.findMatchHighlight = findMatchHighlight
         self.findCurrentMatchHighlight = findCurrentMatchHighlight
+        self.strikethroughColor = strikethroughColor
         self.syntaxTokenColors = syntaxTokenColors
     }
 

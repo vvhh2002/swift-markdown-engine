@@ -47,6 +47,41 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.mermaidBlock))
     }
 
+    @Test func tokenizerParsesAsteriskUnderscoreEmphasisAndStrikethrough() throws {
+        let text = """
+        **This is bold text**
+
+        __This is bold text__
+
+        *This is italic text*
+
+        _This is italic text_
+
+        ~~Strikethrough~~
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let nsText = text as NSString
+
+        let boldTokens = tokens.filter { $0.kind == .bold }
+        let italicTokens = tokens.filter { $0.kind == .italic }
+        let strikeTokens = tokens.filter { $0.kind == .strikethrough }
+
+        #expect(boldTokens.count == 2)
+        #expect(italicTokens.count == 2)
+        #expect(strikeTokens.count == 1)
+        #expect(boldTokens.allSatisfy { nsText.substring(with: $0.contentRange) == "This is bold text" })
+        #expect(italicTokens.allSatisfy { nsText.substring(with: $0.contentRange) == "This is italic text" })
+        let strike = try #require(strikeTokens.first)
+        #expect(nsText.substring(with: strike.contentRange) == "Strikethrough")
+        #expect(strike.markerRanges.map(\.length) == [2, 2])
+    }
+
+    @Test func tokenizerDoesNotParseIntrawordUnderscoreEmphasis() {
+        let tokens = MarkdownTokenizer.parseTokens(in: "foo_bar_baz")
+
+        #expect(!tokens.contains { $0.kind == .italic || $0.kind == .bold })
+    }
+
     @Test func tokenizerParsesHorizontalRulesAtDocumentStart() throws {
         let text = """
         ---
@@ -238,6 +273,16 @@ struct MarkdownEngineCoreTests {
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
     }
 
+    @Test func wysiwygDisplayStateHidesStrikethroughMarkers() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "~~Strikethrough~~",
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == "Strikethrough")
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 13)) == NSRange(location: 2, length: 13))
+    }
+
     @Test func wysiwygDisplayStateHidesBlockQuoteMarkers() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "> Quote\n> second",
@@ -426,6 +471,24 @@ struct MarkdownEngineCoreTests {
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 2)
                 && $0.styles.contains(.mutedText)
+        })
+    }
+
+    @Test func stylePlannerEmitsUnderscoreEmphasisAndStrikethroughStyles() {
+        let text = "__bold__ _italic_ ~~strike~~"
+        let plans = MarkdownStylePlanner.makePlan(text: text)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 2, length: 4)
+                && $0.styles.contains(.font(.bold))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 10, length: 6)
+                && $0.styles.contains(.font(.italic))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 20, length: 6)
+                && $0.styles.contains(.strikethrough)
         })
     }
 

@@ -45,6 +45,15 @@ struct MarkdownEngineUIKitTests {
         #expect(ruleAttrs[.horizontalRule] as? Bool == true)
         #expect(ruleAttrs[.horizontalRuleColor] is UIColor)
         #expect(ruleAttrs[.paragraphStyle] is NSParagraphStyle)
+
+        let strikeAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.strikethrough],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect(strikeAttrs[.strikethroughStyle] as? Int == NSUnderlineStyle.single.rawValue)
+        #expect(strikeAttrs[.strikethroughColor] is UIColor)
     }
 
     @Test func uiKitStyleApplierDecodesHighlighterBridgeTokenColors() {

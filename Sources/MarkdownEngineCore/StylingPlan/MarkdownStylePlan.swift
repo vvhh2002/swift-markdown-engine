@@ -56,6 +56,7 @@ public enum MarkdownStyleValue: Sendable, Equatable {
     case imageAttachment(ImageRole)
     case table(MarkdownTableRole)
     case horizontalRule
+    case strikethrough
     case spellingSuppressed
     case syntaxToken(kind: String)
 }
@@ -309,6 +310,8 @@ public enum MarkdownStylePlanner {
                 plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.italic)]))
             case .boldItalic:
                 plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.boldItalic)]))
+            case .strikethrough:
+                plan.append(StyledRangePlan(range: token.contentRange, styles: [.strikethrough]))
             default:
                 continue
             }

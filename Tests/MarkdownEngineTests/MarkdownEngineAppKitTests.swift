@@ -26,6 +26,9 @@ struct MarkdownEngineAppKitTests {
             ]),
             StyledRangePlan(range: NSRange(location: 18, length: 3), styles: [
                 .horizontalRule
+            ]),
+            StyledRangePlan(range: NSRange(location: 22, length: 6), styles: [
+                .strikethrough
             ])
         ]
 
@@ -38,7 +41,7 @@ struct MarkdownEngineAppKitTests {
             configuration: .default
         )
 
-        #expect(attrs.count == 4)
+        #expect(attrs.count == 5)
         #expect(attrs[0].attributes[.font] is NSFont)
         #expect(attrs[0].attributes[.foregroundColor] is NSColor)
         #expect(attrs[1].attributes[.font] as? NSFont == codeFont)
@@ -50,6 +53,8 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[3].attributes[.horizontalRule] as? Bool == true)
         #expect(attrs[3].attributes[.horizontalRuleColor] is NSColor)
         #expect(attrs[3].attributes[.paragraphStyle] is NSParagraphStyle)
+        #expect(attrs[4].attributes[.strikethroughStyle] as? Int == NSUnderlineStyle.single.rawValue)
+        #expect(attrs[4].attributes[.strikethroughColor] is NSColor)
     }
 
     @Test func appKitConfigurationExposesCoreConfiguration() {

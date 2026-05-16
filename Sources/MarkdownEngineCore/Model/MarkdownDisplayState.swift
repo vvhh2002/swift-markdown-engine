@@ -370,7 +370,7 @@ public enum MarkdownDisplayService {
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))
                 case .wikiLink:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: token))
-                case .heading, .bold, .boldItalic, .italic, .codeBlock, .blockQuote, .inlineCode:
+                case .heading, .bold, .boldItalic, .strikethrough, .italic, .codeBlock, .blockQuote, .inlineCode:
                     operations.append(contentsOf: token.markerRanges.map {
                         DisplayOperation(storageRange: $0, replacement: "", kind: nil)
                     })
