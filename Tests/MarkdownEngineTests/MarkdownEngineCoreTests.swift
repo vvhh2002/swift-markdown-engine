@@ -772,16 +772,16 @@ struct MarkdownEngineCoreTests {
         """
         let initial = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
 
-        #expect(initial.display == "Name\tCount\nA\t1")
-        #expect(initial.storageRange(forDisplayRange: NSRange(location: 5, length: 5)) == NSRange(location: 9, length: 5))
+        #expect(initial.display == "\tName\tCount\n\tA\t1")
+        #expect(initial.storageRange(forDisplayRange: NSRange(location: 6, length: 5)) == NSRange(location: 9, length: 5))
 
         let edited = MarkdownDisplayService.makeStorageState(
-            from: "Name\tTotal\nA\t1",
+            from: "\tName\tTotal\n\tA\t1",
             previousState: initial
         )
 
         #expect(edited.storage.contains("| Name | Total |"))
-        #expect(edited.display == "Name\tTotal\nA\t1")
+        #expect(edited.display == "\tName\tTotal\n\tA\t1")
     }
 
     @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
@@ -1025,29 +1025,33 @@ struct MarkdownEngineCoreTests {
         )
         let plans = MarkdownStylePlanner.makePlan(displayState: state)
 
-        #expect(state.display == "Name\tCount\nA\t1")
+        #expect(state.display == "\tName\tCount\n\tA\t1")
+        #expect(plans.flatMap(\.styles).contains(.table(.columnLayout(columns: [
+            MarkdownTableColumn(index: 0, alignment: .left),
+            MarkdownTableColumn(index: 1, alignment: .right)
+        ]))))
         #expect(plans.contains {
-            $0.range == NSRange(location: 0, length: 4)
+            $0.range == NSRange(location: 1, length: 4)
                 && $0.styles.contains(.table(.table))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 0, length: 4)
+            $0.range == NSRange(location: 1, length: 4)
                 && $0.styles.contains(.table(.headerCell(column: 0, alignment: .left)))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 5, length: 5)
+            $0.range == NSRange(location: 6, length: 5)
                 && $0.styles.contains(.table(.table))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 5, length: 5)
+            $0.range == NSRange(location: 6, length: 5)
                 && $0.styles.contains(.table(.headerCell(column: 1, alignment: .right)))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 11, length: 1)
+            $0.range == NSRange(location: 13, length: 1)
                 && $0.styles.contains(.table(.bodyCell(row: 1, column: 0, alignment: .left)))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 13, length: 1)
+            $0.range == NSRange(location: 15, length: 1)
                 && $0.styles.contains(.table(.bodyCell(row: 1, column: 1, alignment: .right)))
         })
         #expect(!plans.flatMap(\.styles).contains(.font(.code)))
@@ -1380,7 +1384,7 @@ struct MarkdownEngineCoreTests {
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
         let placeholder = MarkdownDisplayService.emptyTableCellPlaceholder
 
-        #expect(state.display == "Name\tCount\n\(placeholder)\t\(placeholder)")
+        #expect(state.display == "\tName\tCount\n\t\(placeholder)\t\(placeholder)")
 
         let firstPlaceholderRange = (state.display as NSString).range(of: placeholder)
         #expect(state.storageRange(forDisplayRange: firstPlaceholderRange).length == 0)
@@ -1395,7 +1399,7 @@ struct MarkdownEngineCoreTests {
         )
 
         #expect(edited.storage.contains("A"))
-        #expect(edited.display == "Name\tCount\nA\t\(placeholder)")
+        #expect(edited.display == "\tName\tCount\n\tA\t\(placeholder)")
     }
 
     @Test func typingRulesRouteWysiwygTableTabNavigationThroughStorage() throws {
@@ -1455,13 +1459,13 @@ struct MarkdownEngineCoreTests {
             ),
             mode: .wysiwyg
         )
-        let insertedDisplayRow = "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)"
+        let insertedDisplayRow = "\n\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)"
         let insertedDisplayRange = (appendedState.display as NSString).range(of: insertedDisplayRow)
 
         #expect(appendedEdit.replacement == "\n|  |  |")
         #expect(appendedState.display.hasSuffix(insertedDisplayRow))
         #expect(appendedState.displayRange(forStorageRange: appendedEdit.selectedRange) == NSRange(
-            location: insertedDisplayRange.location + 1,
+            location: insertedDisplayRange.location + 2,
             length: 0
         ))
     }
@@ -1488,13 +1492,13 @@ struct MarkdownEngineCoreTests {
             from: (state.storage as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
             mode: .wysiwyg
         )
-        let insertedDisplayRow = "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\nB\t2"
+        let insertedDisplayRow = "\n\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\n\tB\t2"
         let insertedDisplayRange = (nextState.display as NSString).range(of: insertedDisplayRow)
 
         #expect(edit.replacement == "\n|  |  |")
         #expect(nextState.display.contains(insertedDisplayRow))
         #expect(nextState.displayRange(forStorageRange: edit.selectedRange) == NSRange(
-            location: insertedDisplayRange.location + 3,
+            location: insertedDisplayRange.location + 4,
             length: 0
         ))
 
@@ -1511,8 +1515,8 @@ struct MarkdownEngineCoreTests {
             mode: .wysiwyg
         )
         let display = state.display as NSString
-        let emptyRowDisplayRange = display.range(of: "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t")
-        let emptyCellDisplayRange = NSRange(location: emptyRowDisplayRange.location + 1, length: 1)
+        let emptyRowDisplayRange = display.range(of: "\n\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t")
+        let emptyCellDisplayRange = NSRange(location: emptyRowDisplayRange.location + 2, length: 1)
         let emptyCellStorageRange = state.storageRange(forDisplayRange: emptyCellDisplayRange)
 
         var configuration = MarkdownCoreConfiguration.default
@@ -1530,7 +1534,7 @@ struct MarkdownEngineCoreTests {
         )
         let bDisplayRange = (nextState.display as NSString).range(of: "B")
 
-        #expect(nextState.display == "Name\tCount\nA\t1\nB\t2")
+        #expect(nextState.display == "\tName\tCount\n\tA\t1\n\tB\t2")
         #expect(nextState.displayRange(forStorageRange: edit.selectedRange) == bDisplayRange)
 
         #expect(MarkdownTypingRules.edit(
@@ -1557,11 +1561,11 @@ struct MarkdownEngineCoreTests {
             mode: .wysiwyg
         )
         let insertedDisplaySelection = insertedState.displayRange(forStorageRange: insertAbove.selectedRange)
-        let emptyRowDisplay = "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\nB\t2"
+        let emptyRowDisplay = "\n\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\n\tB\t2"
         let emptyRowRange = (insertedState.display as NSString).range(of: emptyRowDisplay)
 
         #expect(insertedState.display.contains(emptyRowDisplay))
-        #expect(insertedDisplaySelection == NSRange(location: emptyRowRange.location + 3, length: 0))
+        #expect(insertedDisplaySelection == NSRange(location: emptyRowRange.location + 4, length: 0))
 
         let oneStorageRange = state.storageRange(forDisplayRange: display.range(of: "1"))
         let deleteRow = try #require(MarkdownTableEditingRules.deleteRowEdit(
@@ -1573,7 +1577,7 @@ struct MarkdownEngineCoreTests {
             mode: .wysiwyg
         )
 
-        #expect(deletedState.display == "Name\tCount\nB\t2")
+        #expect(deletedState.display == "\tName\tCount\n\tB\t2")
         #expect(deletedState.displayRange(forStorageRange: deleteRow.selectedRange) == (deletedState.display as NSString).range(of: "2"))
     }
 
@@ -1596,7 +1600,7 @@ struct MarkdownEngineCoreTests {
         let insertedDisplaySelection = insertedState.displayRange(forStorageRange: edit.selectedRange)
         let insertedDisplay = insertedState.display as NSString
 
-        #expect(insertedState.display == "Name\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\tCount\nA\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t1")
+        #expect(insertedState.display == "\tName\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\tCount\n\tA\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t1")
         #expect(insertedDisplaySelection.length == 0)
         #expect(insertedDisplay.substring(with: NSRange(
             location: insertedDisplaySelection.location,

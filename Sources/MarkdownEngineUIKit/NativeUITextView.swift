@@ -334,7 +334,7 @@ public final class NativeUITextView: UITextView {
                     path.lineWidth = self.tableStrokeWidth()
                     path.stroke()
 
-                    for x in self.tableSeparatorXPositions(in: lineCharacterRange) {
+                    for x in self.tableSeparatorXPositions(in: lineCharacterRange, rowRect: rowRect) {
                         let separator = UIBezierPath()
                         separator.move(to: CGPoint(x: x, y: rowRect.minY))
                         separator.addLine(to: CGPoint(x: x, y: rowRect.maxY))
@@ -357,31 +357,35 @@ public final class NativeUITextView: UITextView {
         ).integral
     }
 
-    private func tableSeparatorXPositions(in characterRange: NSRange) -> [CGFloat] {
+    private func tableSeparatorXPositions(in characterRange: NSRange, rowRect: CGRect) -> [CGFloat] {
         let nsString = textStorage.string as NSString
         guard NSMaxRange(characterRange) <= nsString.length else { return [] }
         var positions: [CGFloat] = []
+        var tabOrdinal = 0
+        let tabInterval = tableTabInterval(at: characterRange.location)
 
         for offset in 0..<characterRange.length {
             let location = characterRange.location + offset
             guard nsString.character(at: location) == 9 else { continue }
 
-            let nextCellLocation = location + 1
-            guard nextCellLocation < NSMaxRange(characterRange) else { continue }
-            let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: NSRange(location: nextCellLocation, length: 1),
-                actualCharacterRange: nil
-            )
-            guard glyphRange.length > 0 else { continue }
-            let glyphLocation = layoutManager.location(forGlyphAt: glyphRange.location)
-            positions.append(textContainerInset.left + glyphLocation.x - tableCellHorizontalPadding())
+            if tabOrdinal > 0 {
+                positions.append(rowRect.minX + CGFloat(tabOrdinal) * tabInterval)
+            }
+            tabOrdinal += 1
         }
 
         return positions
     }
 
-    private func tableCellHorizontalPadding() -> CGFloat {
-        12
+    private func tableTabInterval(at location: Int) -> CGFloat {
+        if let paragraphStyle = textStorage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle,
+           paragraphStyle.defaultTabInterval > 0 {
+            return paragraphStyle.defaultTabInterval
+        }
+        if let font = textStorage.attribute(.font, at: location, effectiveRange: nil) as? UIFont {
+            return max(128, ceil(font.pointSize * 10))
+        }
+        return 128
     }
 
     private func tableRangeContainsHeader(_ range: NSRange) -> Bool {

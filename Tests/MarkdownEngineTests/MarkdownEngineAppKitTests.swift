@@ -193,6 +193,37 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[1].attributes[.font] is NSFont)
     }
 
+    @Test func appKitStyleApplierMapsTableColumnAlignmentToTabStops() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 20), styles: [
+                    .table(.columnLayout(columns: [
+                        MarkdownTableColumn(index: 0, alignment: .left),
+                        MarkdownTableColumn(index: 1, alignment: .center),
+                        MarkdownTableColumn(index: 2, alignment: .right)
+                    ]))
+                ])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: .default
+        )
+        let paragraph = try #require(attrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let tabStops = paragraph.tabStops
+        let tabInterval = paragraph.defaultTabInterval
+
+        #expect(tabStops.count >= 3)
+        #expect(tabStops[0].alignment == .left)
+        #expect(tabStops[1].alignment == .center)
+        #expect(tabStops[2].alignment == .right)
+        #expect(abs(tabStops[0].location - 6) < 0.5)
+        #expect(abs(tabStops[1].location - (tabInterval * 1.5 - 6)) < 0.5)
+        #expect(abs(tabStops[2].location - (tabInterval * 3 - 18)) < 0.5)
+    }
+
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])

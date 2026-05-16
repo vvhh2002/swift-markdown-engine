@@ -86,16 +86,21 @@ public enum MarkdownStyleApplierUIKit {
             case .table(let role):
                 attrs[.markdownTable] = true
                 attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
-                attrs[.paragraphStyle] = tableParagraphStyle(baseFont: baseFont, configuration: configuration)
                 switch role {
+                case .table:
+                    attrs[.paragraphStyle] = tableParagraphStyle(baseFont: baseFont, configuration: configuration)
+                case .columnLayout(let columns):
+                    attrs[.paragraphStyle] = tableParagraphStyle(
+                        baseFont: baseFont,
+                        configuration: configuration,
+                        columns: columns
+                    )
                 case .headerRow, .headerCell:
                     attrs[.markdownTableHeader] = true
                     attrs[.font] = baseFont.withSymbolicTraits(.traitBold)
                 case .delimiterRow:
                     attrs[.foregroundColor] = configuration.theme.mutedText
                     attrs[.font] = codeFont
-                case .table:
-                    break
                 case .bodyRow, .bodyCell:
                     break
                 }
@@ -393,7 +398,8 @@ public enum MarkdownStyleApplierUIKit {
 
     private static func tableParagraphStyle(
         baseFont: UIFont,
-        configuration: MarkdownEditorConfiguration
+        configuration: MarkdownEditorConfiguration,
+        columns: [MarkdownTableColumn] = []
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         let lineHeight = ceil(baseFont.lineHeight) + configuration.core.paragraph.lineHeightExtraSpacing
@@ -402,10 +408,44 @@ public enum MarkdownStyleApplierUIKit {
         style.maximumLineHeight = lineHeight + 4
         style.paragraphSpacing = 0
         style.defaultTabInterval = tabInterval
-        style.tabStops = (1...12).map {
-            NSTextTab(textAlignment: .left, location: CGFloat($0) * tabInterval)
+        let alignmentByColumn = Dictionary(uniqueKeysWithValues: columns.map { ($0.index, $0.alignment) })
+        let columnCount = max(12, (columns.map(\.index).max() ?? 11) + 1)
+        style.tabStops = (0..<columnCount).map { column in
+            let alignment = alignmentByColumn[column] ?? .none
+            return NSTextTab(
+                textAlignment: textAlignment(for: alignment),
+                location: tableTabLocation(column: column, alignment: alignment, tabInterval: tabInterval)
+            )
         }
         return style
+    }
+
+    private static func textAlignment(for tableAlignment: MarkdownTableAlignment) -> NSTextAlignment {
+        switch tableAlignment {
+        case .right:
+            return .right
+        case .center:
+            return .center
+        case .none, .left:
+            return .left
+        }
+    }
+
+    private static func tableTabLocation(
+        column: Int,
+        alignment: MarkdownTableAlignment,
+        tabInterval: CGFloat
+    ) -> CGFloat {
+        let left = CGFloat(column) * tabInterval + 6
+        let right = CGFloat(column + 1) * tabInterval - 18
+        switch alignment {
+        case .right:
+            return right
+        case .center:
+            return (left + right) / 2
+        case .none, .left:
+            return left
+        }
     }
 }
 

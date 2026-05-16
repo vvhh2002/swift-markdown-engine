@@ -719,12 +719,12 @@ public enum MarkdownDisplayService {
         var operations: [DisplayOperation] = []
         var cursor = row.range.location
 
-        for (index, cell) in row.cells.enumerated() {
+        for cell in row.cells {
             let gapRange = NSRange(location: cursor, length: max(0, cell.contentRange.location - cursor))
             if gapRange.length > 0 {
                 operations.append(DisplayOperation(
                     storageRange: gapRange,
-                    replacement: index == 0 ? "" : "\t",
+                    replacement: "\t",
                     kind: nil
                 ))
             }
@@ -756,13 +756,13 @@ public enum MarkdownDisplayService {
             }
             .sorted { $0.range.location < $1.range.location }
 
-        for (index, cell) in cells.enumerated() {
+        for cell in cells {
             guard let contentRange = cell.contentRange else { continue }
             let gapRange = NSRange(location: cursor, length: max(0, contentRange.location - cursor))
             if gapRange.length > 0 {
                 operations.append(DisplayOperation(
                     storageRange: gapRange,
-                    replacement: index == 0 ? "" : "\t",
+                    replacement: "\t",
                     kind: nil
                 ))
             }

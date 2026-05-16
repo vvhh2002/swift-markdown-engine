@@ -247,10 +247,10 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
             """
         case .table:
             return """
-            | Option | Description |
-            | ------ | ----------- |
-            | data | Inserted table data |
-            | engine | Inserted table engine |
+            | Left | Center | Right |
+            | :--- | :----: | ----: |
+            | data | Inserted table data | 42 |
+            | engine | Inserted table engine | 108 |
             """
         case .image:
             return "![Inserted image](https://example.com/image.png \"Inserted image\")"

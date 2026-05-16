@@ -307,7 +307,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                     path.lineWidth = tableStrokeWidth()
                     path.stroke()
 
-                    for x in tableSeparatorXPositions(in: documentLineRange, at: point) {
+                    for x in tableSeparatorXPositions(in: documentLineRange, rowRect: rect) {
                         let separator = NSBezierPath()
                         separator.move(to: CGPoint(x: x, y: rect.minY))
                         separator.line(to: CGPoint(x: x, y: rect.maxY))
@@ -337,11 +337,13 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return padded.integral
     }
 
-    private func tableSeparatorXPositions(in documentLineRange: NSRange, at point: CGPoint) -> [CGFloat] {
+    private func tableSeparatorXPositions(in documentLineRange: NSRange, rowRect: CGRect) -> [CGFloat] {
         guard let ts = textStorage else { return [] }
         let nsString = ts.string as NSString
         guard NSMaxRange(documentLineRange) <= nsString.length else { return [] }
         var positions: [CGFloat] = []
+        var tabOrdinal = 0
+        let tabInterval = tableTabInterval(at: documentLineRange.location, textStorage: ts)
 
         for offset in 0..<documentLineRange.length {
             let location = documentLineRange.location + offset
@@ -349,19 +351,24 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 continue
             }
 
-            let nextCellLocation = location + 1
-            guard nextCellLocation < NSMaxRange(documentLineRange),
-                  let position = drawPosition(forDocumentCharAt: nextCellLocation, point: point) else {
-                continue
+            if tabOrdinal > 0 {
+                positions.append(rowRect.minX + CGFloat(tabOrdinal) * tabInterval)
             }
-            positions.append(position.x - tableCellHorizontalPadding())
+            tabOrdinal += 1
         }
 
         return positions
     }
 
-    private func tableCellHorizontalPadding() -> CGFloat {
-        12
+    private func tableTabInterval(at location: Int, textStorage: NSTextStorage) -> CGFloat {
+        if let paragraphStyle = textStorage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle,
+           paragraphStyle.defaultTabInterval > 0 {
+            return paragraphStyle.defaultTabInterval
+        }
+        if let font = textStorage.attribute(.font, at: location, effectiveRange: nil) as? NSFont {
+            return max(128, ceil(font.pointSize * 10))
+        }
+        return 128
     }
 
     private func tableRangeContainsHeader(_ range: NSRange, textStorage: NSTextStorage) -> Bool {
@@ -549,8 +556,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
         let selectionRanges: [NSRange] = {
             guard let tv = textLayoutManager?.textContainer?.textView else { return [] }
-            let values = tv.selectedRanges as? [NSValue] ?? []
-            return values.map { $0.rangeValue }.filter { $0.length > 0 }
+            return tv.selectedRanges.map { $0.rangeValue }.filter { $0.length > 0 }
         }()
 
         NSGraphicsContext.saveGraphicsState()

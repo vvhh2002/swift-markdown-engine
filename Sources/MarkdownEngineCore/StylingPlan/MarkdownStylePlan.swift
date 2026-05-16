@@ -37,6 +37,7 @@ public enum ImageRole: Sendable, Equatable {
 
 public enum MarkdownTableRole: Sendable, Equatable {
     case table
+    case columnLayout(columns: [MarkdownTableColumn])
     case headerRow
     case delimiterRow
     case bodyRow(row: Int)
@@ -244,9 +245,15 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     mutating func visitTable(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
+        let columns: [MarkdownTableColumn]
+        if case .table(let tableColumns) = node.kind {
+            columns = tableColumns
+        } else {
+            columns = []
+        }
         plan.append(StyledRangePlan(
             range: node.range,
-            styles: [.table(.table), .spellingSuppressed]
+            styles: [.table(.table), .table(.columnLayout(columns: columns)), .spellingSuppressed]
         ))
         for markerRange in node.markerRanges {
             plan.append(StyledRangePlan(range: markerRange, styles: [.table(.delimiterRow), .mutedText, .font(.code)]))

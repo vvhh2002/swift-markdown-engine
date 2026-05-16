@@ -126,6 +126,31 @@ struct MarkdownEngineUIKitTests {
         #expect(headerAttrs[.font] is UIFont)
     }
 
+    @Test func uiKitStyleApplierMapsTableColumnAlignmentToTabStops() throws {
+        let baseFont = UIFont.systemFont(ofSize: 16)
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.table(.columnLayout(columns: [
+                MarkdownTableColumn(index: 0, alignment: .left),
+                MarkdownTableColumn(index: 1, alignment: .center),
+                MarkdownTableColumn(index: 2, alignment: .right)
+            ]))],
+            baseFont: baseFont,
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: .default
+        )
+        let paragraph = try #require(attrs[.paragraphStyle] as? NSParagraphStyle)
+        let tabStops = paragraph.tabStops
+        let tabInterval = paragraph.defaultTabInterval
+
+        #expect(tabStops.count >= 3)
+        #expect(tabStops[0].alignment == .left)
+        #expect(tabStops[1].alignment == .center)
+        #expect(tabStops[2].alignment == .right)
+        #expect(abs(tabStops[0].location - 6) < 0.5)
+        #expect(abs(tabStops[1].location - (tabInterval * 1.5 - 6)) < 0.5)
+        #expect(abs(tabStops[2].location - (tabInterval * 3 - 18)) < 0.5)
+    }
+
     @Test func uiKitHighlighterBridgeAcceptsAppearanceUpdates() {
         let highlighter = UIKitHighlighterSwiftBridge(
             lightTheme: "atom-one-light",
