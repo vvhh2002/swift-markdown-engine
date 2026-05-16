@@ -64,10 +64,10 @@ let package = Package(
         .testTarget(
             name: "MarkdownEngineTests",
             dependencies: [
-                "MarkdownEngine",
                 "MarkdownEngineCore",
-                "MarkdownEngineAppKit",
-                "MarkdownEngineUIKit",
+                .target(name: "MarkdownEngine", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
             ]
         )
     ]

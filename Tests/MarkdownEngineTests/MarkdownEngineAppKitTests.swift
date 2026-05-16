@@ -1,8 +1,4 @@
-//
-//  MarkdownEngineAppKitTests.swift
-//  MarkdownEngineTests
-//
-
+#if canImport(AppKit)
 import AppKit
 import Foundation
 import Testing
@@ -51,3 +47,4 @@ struct MarkdownEngineAppKitTests {
         #expect(config.coreConfiguration.textInsets.vertical == 8)
     }
 }
+#endif

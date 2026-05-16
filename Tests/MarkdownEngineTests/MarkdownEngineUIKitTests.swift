@@ -24,6 +24,22 @@ struct MarkdownEngineUIKitTests {
         #expect(attrs[.foregroundColor] is UIColor)
     }
 
+    @Test func uiKitWikiLinkUsesURLSchemeAndIgnoresSpellingSuppression() throws {
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [
+                .wikiLink(id: "node 1", exists: true, active: false),
+                .spellingSuppressed
+            ],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: .default
+        )
+
+        let url = try #require(attrs[.link] as? URL)
+        #expect(url.scheme == UIKitMarkdownLink.wikiLinkScheme)
+        #expect(UIKitMarkdownLink.wikiLinkID(from: url) == "node 1")
+    }
+
     @MainActor
     @Test func nativeTextViewRestylesBasicMarkdown() {
         let textView = NativeUITextView()

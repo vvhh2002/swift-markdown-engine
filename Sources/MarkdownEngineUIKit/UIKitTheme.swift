@@ -64,4 +64,20 @@ public struct MarkdownEditorConfiguration {
 
     public static let `default` = MarkdownEditorConfiguration()
 }
+
+public enum UIKitMarkdownLink {
+    public static let wikiLinkScheme = "markdownengine-wikilink"
+
+    static func wikiLinkURL(id: String) -> URL? {
+        guard let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) else {
+            return nil
+        }
+        return URL(string: "\(wikiLinkScheme)://\(encodedID)")
+    }
+
+    static func wikiLinkID(from url: URL) -> String? {
+        guard url.scheme == wikiLinkScheme else { return nil }
+        return url.host?.removingPercentEncoding
+    }
+}
 #endif

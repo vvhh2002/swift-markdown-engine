@@ -1,13 +1,4 @@
-//
-//  MarkdownEngineDecouplingTests.swift
-//  MarkdownEngineTests
-//
-//  Smoke tests guarding the engine's decoupling boundary. Each test
-//  exercises a protocol-default-implementation path so we catch
-//  regressions where engine code accidentally re-introduces a
-//  dependency on a concrete app type or singleton.
-//
-
+#if canImport(AppKit)
 import Testing
 import Foundation
 import AppKit
@@ -107,3 +98,4 @@ struct MarkdownEngineDecouplingTests {
         #expect(!ranges.isEmpty)
     }
 }
+#endif

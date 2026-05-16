@@ -5,11 +5,15 @@ import MarkdownEngineCore
 public final class NativeUITextView: UITextView {
     public var markdownConfiguration: MarkdownEditorConfiguration = .default
     public var baseMarkdownFont: UIFont = .preferredFont(forTextStyle: .body)
+    public var isRestylingMarkdown = false
 
     public func restyleMarkdown(
         activeTokenIndices: Set<Int> = [],
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil }
     ) {
+        isRestylingMarkdown = true
+        defer { isRestylingMarkdown = false }
+
         let text = self.text ?? ""
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)

@@ -51,8 +51,9 @@ public enum MarkdownStyleApplierUIKit {
                     attrs[.wikiLinkID] = id
                 }
                 if !active {
-                    if exists {
-                        attrs[.link] = id ?? true
+                    if exists, let id, let url = UIKitMarkdownLink.wikiLinkURL(id: id) {
+                        attrs[.link] = url
+                        attrs[.foregroundColor] = configuration.theme.link
                     } else {
                         attrs[.foregroundColor] = configuration.theme.disabledText
                     }
@@ -71,7 +72,7 @@ public enum MarkdownStyleApplierUIKit {
                     attrs[.taskCheckbox] = checked
                 }
             case .spellingSuppressed:
-                attrs[.spellingState] = 0
+                break
             case .syntaxToken(let kind):
                 if let color = configuration.theme.syntaxTokenColors[kind] {
                     attrs[.foregroundColor] = color
