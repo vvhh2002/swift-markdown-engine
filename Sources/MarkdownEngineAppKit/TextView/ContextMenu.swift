@@ -33,6 +33,9 @@ extension NativeTextViewWrapper.Coordinator {
 
             let headingItem = NSMenuItem(title: "Heading", action: nil, keyEquivalent: "")
             let headingSubmenu = NSMenu(title: "Heading")
+            let bodyItem = NSMenuItem(title: "Body", action: #selector(didMarkdownBody(_:)), keyEquivalent: "")
+            bodyItem.target = self
+            headingSubmenu.addItem(bodyItem)
             for level in 1...3 {
                 let item = NSMenuItem(title: "H\(level)", action: #selector(didMarkdownHeading(_:)), keyEquivalent: "")
                 item.target = self
@@ -150,9 +153,12 @@ extension NativeTextViewWrapper.Coordinator {
     }
 
     func isSelectionHeading(level: Int, in nsText: NSString, range: NSRange) -> Bool {
+        headingSelectionState(in: nsText, range: range).level == max(1, min(level, 6))
+    }
+
+    func headingSelectionState(in nsText: NSString, range: NSRange) -> MarkdownHeadingSelectionState {
         let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.isSelectionHeading(
-            level: level,
+        return MarkdownFormattingRules.headingSelectionState(
             text: source.text,
             selectedRange: source.selection
         )
@@ -166,34 +172,25 @@ extension NativeTextViewWrapper.Coordinator {
         )
     }
 
-    private func applyHeading(level: Int) {
+    func applyHeading(command: MarkdownHeadingEditCommand, actionName: String) {
         guard let tv = textView else { return }
-        if applyWYSIWYGFormattingRule({ text, selection in
-            MarkdownFormattingRules.applyHeading(level: level, text: text, selectedRange: selection)
-        }, to: tv) {
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownFormattingRules.applyHeading(command: command, text: text, selectedRange: selection)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
             return
         }
 
-        let nsText = tv.string as NSString
-        let range = tv.selectedRange()
-        let lineRange = nsText.lineRange(for: range)
-        let rawLine = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-        var content = rawLine
-        while content.hasPrefix("#") { content.removeFirst() }
-        content = content.trimmingCharacters(in: .whitespaces)
-        let prefix = String(repeating: "#", count: level) + " "
-        let newLine = prefix + content
-        if tv.shouldChangeText(in: lineRange, replacementString: newLine) {
-            tv.replaceCharacters(in: lineRange, with: newLine)
-            tv.didChangeText()
-            let newSel = NSRange(location: lineRange.location + prefix.count, length: content.count)
-            tv.setSelectedRange(newSel)
-            DispatchQueue.main.async { self.text = tv.string }
-        }
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else { return }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
+    }
+
+    @objc func didMarkdownBody(_ sender: Any?) {
+        applyHeading(command: .body, actionName: "Apply Body Text")
     }
 
     @objc func didMarkdownHeading(_ sender: NSMenuItem) {
-        applyHeading(level: sender.tag)
+        applyHeading(command: .heading(sender.tag), actionName: "Apply Heading")
     }
 
     func applyList(command: MarkdownListEditCommand, actionName: String) {
@@ -409,6 +406,10 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return true
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)
+        case #selector(didMarkdownBody(_:)):
+            let state = headingSelectionState(in: nsText, range: range)
+            menuItem.state = state.isHeading ? .off : .on
+            return state.isHeading
         case #selector(didMarkdownUnorderedList(_:)),
              #selector(didMarkdownOrderedList(_:)),
              #selector(didMarkdownTaskList(_:)):

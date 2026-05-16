@@ -85,6 +85,7 @@ struct MarkdownEngineUIKitTests {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
+        let applyHeadingName = Notification.Name("format.heading.apply")
         let headingName = Notification.Name("format.heading.state")
         let applyListName = Notification.Name("format.list.apply")
         let listName = Notification.Name("format.list.state")
@@ -94,6 +95,7 @@ struct MarkdownEngineUIKitTests {
         let tableAvailabilityName = Notification.Name("format.table.availability")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyHeadingRequest: applyHeadingName,
             applyListRequest: applyListName,
             applyTaskCheckboxToggleRequest: taskName,
             applyTableEditRequest: tableName,
@@ -111,6 +113,7 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyHeadingRequest == applyHeadingName)
         #expect(services.bus.applyListRequest == applyListName)
         #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
         #expect(services.bus.applyTableEditRequest == tableName)
@@ -338,6 +341,8 @@ struct MarkdownEngineUIKitTests {
             suggestedActions: []
         ))
         let menuTitles = menu.children.compactMap { ($0 as? UIMenu)?.title }
+        let headingMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Heading" })
+        let headingActions = headingMenu.children.compactMap { ($0 as? UIAction)?.title }
         let listMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Lists" })
         let listActions = listMenu.children.compactMap { ($0 as? UIAction)?.title }
 
@@ -345,6 +350,7 @@ struct MarkdownEngineUIKitTests {
         #expect(menuTitles.contains("Heading"))
         #expect(menuTitles.contains("Lists"))
         #expect(menuTitles.contains("Table"))
+        #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
     }
 

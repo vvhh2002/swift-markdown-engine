@@ -78,11 +78,14 @@ struct MarkdownEngineAppKitTests {
         ))
 
         let customMenu = try #require(coordinator.textView(textView, menu: menu, for: event, at: 0))
+        let headingMenu = try #require(customMenu.items.first { $0.title == "Heading" }?.submenu)
+        let headingActions = headingMenu.items.map(\.title)
         let tableMenu = try #require(customMenu.items.first { $0.title == "Table" }?.submenu)
         let tableActions = tableMenu.items.map(\.title)
         let listMenu = try #require(customMenu.items.first { $0.title == "Lists" }?.submenu)
         let listActions = listMenu.items.map(\.title)
 
+        #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
         #expect(tableActions.contains("Insert Row Above"))
@@ -182,6 +185,39 @@ struct MarkdownEngineAppKitTests {
 
         #expect(storageText == "- [ ] todo")
         #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+    }
+
+    @MainActor
+    @Test func appKitHeadingNotificationAppliesBodyCommandInWysiwyg() throws {
+        var storageText = "## Title"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Title"))
+        coordinator.textView = textView
+
+        coordinator.handleHeadingNotification(Notification(
+            name: Notification.Name("heading.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownHeadingEditCommand.notificationUserInfoKey: MarkdownHeadingEditCommand.bodyRawValue
+            ]
+        ))
+
+        #expect(storageText == "Title")
+        #expect(textView.string == "Title")
     }
 
     @MainActor

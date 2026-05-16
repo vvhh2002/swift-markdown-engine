@@ -154,8 +154,10 @@ public struct MarkdownEditorBus: Sendable {
     public var applyBoldRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply italic styling.
     public var applyItalicRequest: Notification.Name?
-    /// Posted by the host UI to request the engine apply a heading level.
-    /// Expected `userInfo["level"] as? Int`.
+    /// Posted by the host UI to request the engine apply a heading command.
+    /// Expected `userInfo["heading"]` as either ``MarkdownHeadingEditCommand``,
+    /// `Int`, `"body"`, or `"h1"`...`"h6"`. Legacy `userInfo["level"] as? Int`
+    /// remains supported.
     public var applyHeadingRequest: Notification.Name?
     /// Posted by the host UI to request a list formatting command.
     /// Expected `userInfo["command"]` as either ``MarkdownListEditCommand``

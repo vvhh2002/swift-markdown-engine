@@ -23,10 +23,13 @@ extension NativeTextViewCoordinator {
     }
 
     @objc func handleHeadingNotification(_ notification: Notification) {
-        guard let level = notification.userInfo?["level"] as? Int else { return }
-        let item = NSMenuItem()
-        item.tag = level
-        didMarkdownHeading(item)
+        guard let command = MarkdownHeadingEditCommand(
+            userInfoValue: notification.userInfo?[MarkdownHeadingEditCommand.notificationUserInfoKey]
+                ?? notification.userInfo?[MarkdownHeadingEditCommand.legacyLevelUserInfoKey]
+        ) else {
+            return
+        }
+        applyHeading(command: command, actionName: actionName(for: command))
     }
 
     @objc func handleListNotification(_ notification: Notification) {
@@ -75,6 +78,10 @@ extension NativeTextViewCoordinator {
         case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
             return "Set Table Column Alignment"
         }
+    }
+
+    private func actionName(for command: MarkdownHeadingEditCommand) -> String {
+        command.level == nil ? "Apply Body Text" : "Apply Heading"
     }
 
     private func actionName(for command: MarkdownListEditCommand) -> String {

@@ -29,6 +29,55 @@ public struct MarkdownHeadingSelectionState: Sendable, Equatable {
     public static let body = MarkdownHeadingSelectionState(level: nil)
 }
 
+public struct MarkdownHeadingEditCommand: Sendable, Equatable, Hashable {
+    public static let notificationUserInfoKey = "heading"
+    public static let legacyLevelUserInfoKey = "level"
+    public static let bodyRawValue = "body"
+
+    public let level: Int?
+
+    public init(level: Int?) {
+        if let level {
+            self.level = max(1, min(level, 6))
+        } else {
+            self.level = nil
+        }
+    }
+
+    public static let body = MarkdownHeadingEditCommand(level: nil)
+
+    public static func heading(_ level: Int) -> MarkdownHeadingEditCommand {
+        MarkdownHeadingEditCommand(level: level)
+    }
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownHeadingEditCommand {
+            self = command
+            return
+        }
+        if let level = value as? Int {
+            self = .heading(level)
+            return
+        }
+        guard let rawValue = value as? String else { return nil }
+        let lowercased = rawValue.lowercased()
+        if lowercased == Self.bodyRawValue {
+            self = .body
+            return
+        }
+        if lowercased.hasPrefix("h"),
+           let parsed = Int(lowercased.dropFirst()) {
+            self = .heading(parsed)
+            return
+        }
+        if let parsed = Int(lowercased) {
+            self = .heading(parsed)
+            return
+        }
+        return nil
+    }
+}
+
 public enum MarkdownListSelectionKind: String, Sendable, Equatable {
     case unordered
     case ordered
@@ -107,7 +156,14 @@ public enum MarkdownFormattingRules {
     }
 
     public static func applyHeading(level: Int, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
-        let clampedLevel = max(1, min(level, 6))
+        applyHeading(command: .heading(level), text: text, selectedRange: selectedRange)
+    }
+
+    public static func applyHeading(
+        command: MarkdownHeadingEditCommand,
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
         let nsText = text as NSString
         guard selectedRange.location <= nsText.length else { return nil }
 
@@ -124,7 +180,7 @@ public enum MarkdownFormattingRules {
         }
         content = content.trimmingCharacters(in: .whitespaces)
 
-        let prefix = String(repeating: "#", count: clampedLevel) + " "
+        let prefix = command.level.map { String(repeating: "#", count: $0) + " " } ?? ""
         let replacement = prefix + content + (hasNewline ? "\n" : "")
         return MarkdownTextEdit(
             range: lineRange,

@@ -1173,6 +1173,20 @@ struct MarkdownEngineCoreTests {
             replacement: "## Old\n",
             selectedRange: NSRange(location: 3, length: 3)
         ))
+        #expect(try #require(MarkdownFormattingRules.applyHeading(
+            command: .body,
+            text: "## Old\nnext",
+            selectedRange: NSRange(location: 3, length: 3)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 7),
+            replacement: "Old\n",
+            selectedRange: NSRange(location: 0, length: 3)
+        ))
+        #expect(MarkdownHeadingEditCommand(userInfoValue: MarkdownHeadingEditCommand.body) == .body)
+        #expect(MarkdownHeadingEditCommand(userInfoValue: "body") == .body)
+        #expect(MarkdownHeadingEditCommand(userInfoValue: "h3") == .heading(3))
+        #expect(MarkdownHeadingEditCommand(userInfoValue: 2) == .heading(2))
+        #expect(MarkdownHeadingEditCommand(userInfoValue: "missing") == nil)
 
         #expect(try #require(MarkdownFormattingRules.applyUnorderedList(
             text: "item\nnext",

@@ -233,9 +233,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     queue: .main
                 ) { [weak self, weak textView] notification in
                     guard let self, let textView,
-                          let level = notification.userInfo?["level"] as? Int else { return }
+                          let command = MarkdownHeadingEditCommand(
+                            userInfoValue: notification.userInfo?[MarkdownHeadingEditCommand.notificationUserInfoKey]
+                                ?? notification.userInfo?[MarkdownHeadingEditCommand.legacyLevelUserInfoKey]
+                          ) else { return }
                     self.applyFormattingRule({ text, selection in
-                        MarkdownFormattingRules.applyHeading(level: level, text: text, selectedRange: selection)
+                        MarkdownFormattingRules.applyHeading(command: command, text: text, selectedRange: selection)
                     }, to: textView)
                 }
                 busObserverTokens.append(token)
@@ -1101,9 +1104,22 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             let formatMenu = UIMenu(title: "Format", children: [bold, italic])
+            let body = UIAction(
+                title: "Body",
+                identifier: UIAction.Identifier("markdown.heading.body"),
+                state: MarkdownFormattingRules.headingSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                ).isHeading ? .off : .on
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyHeading(command: .body, text: text, selectedRange: selection)
+                }, to: textView)
+            }
             let headingMenu = UIMenu(
                 title: "Heading",
-                children: (1...3).map { level in
+                children: [body] + (1...3).map { level in
                     UIAction(
                         title: "H\(level)",
                         identifier: UIAction.Identifier("markdown.heading.\(level)"),
