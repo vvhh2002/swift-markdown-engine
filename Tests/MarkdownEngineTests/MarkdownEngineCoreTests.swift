@@ -382,6 +382,37 @@ struct MarkdownEngineCoreTests {
         #expect(appendEdit.selectedRange == NSRange(location: NSMaxRange(bodyRowRange) + 4, length: 0))
     }
 
+    @Test func tableEditingRulesInsertRowsBelowCurrentCell() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        | B    |     2 |
+        """
+        let nsText = text as NSString
+        let oneRange = nsText.range(of: "1")
+        let firstBodyRowRange = nsText.range(of: "| A    |     1 |")
+
+        let edit = try #require(MarkdownTableEditingRules.insertRowBelowEdit(
+            for: text,
+            selectedRange: oneRange
+        ))
+
+        #expect(edit.range == NSRange(location: NSMaxRange(firstBodyRowRange), length: 0))
+        #expect(edit.replacement == "\n|  |  |")
+        #expect(edit.selectedRange == NSRange(location: NSMaxRange(firstBodyRowRange) + 7, length: 0))
+
+        let headerRange = nsText.range(of: "Name")
+        let headerEdit = try #require(MarkdownTableEditingRules.insertRowBelowEdit(
+            for: text,
+            selectedRange: headerRange
+        ))
+        let delimiterRange = nsText.range(of: "| :--- | ----: |")
+
+        #expect(headerEdit.range == NSRange(location: NSMaxRange(delimiterRange), length: 0))
+        #expect(headerEdit.selectedRange == NSRange(location: NSMaxRange(delimiterRange) + 4, length: 0))
+    }
+
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {
         let source = "| Name | Count |\n| --- | --- |\n|  |  |"
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
@@ -471,6 +502,45 @@ struct MarkdownEngineCoreTests {
             location: insertedDisplayRange.location + 1,
             length: 0
         ))
+    }
+
+    @Test func typingRulesRouteWysiwygTableEnterInsertionThroughStorage() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| --- | --- |\n| A | 1 |\n| B | 2 |",
+            mode: .wysiwyg
+        )
+        let display = state.display as NSString
+        let oneDisplayRange = display.range(of: "1")
+        let oneStorageRange = state.storageRange(forDisplayRange: oneDisplayRange)
+
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.editingMode = .wysiwyg
+
+        let edit = try #require(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: oneStorageRange,
+            replacement: "\n",
+            configuration: configuration
+        ))
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+            mode: .wysiwyg
+        )
+        let insertedDisplayRow = "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\nB\t2"
+        let insertedDisplayRange = (nextState.display as NSString).range(of: insertedDisplayRow)
+
+        #expect(edit.replacement == "\n|  |  |")
+        #expect(nextState.display.contains(insertedDisplayRow))
+        #expect(nextState.displayRange(forStorageRange: edit.selectedRange) == NSRange(
+            location: insertedDisplayRange.location + 3,
+            length: 0
+        ))
+
+        #expect(MarkdownTypingRules.edit(
+            for: state.storage,
+            affectedRange: oneStorageRange,
+            replacement: "\n"
+        ) == nil)
     }
 
     @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {

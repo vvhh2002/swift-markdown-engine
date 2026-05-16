@@ -96,6 +96,10 @@ public enum MarkdownTypingRules {
         }
 
         if replacement == "\n" {
+            if configuration.editingMode == .wysiwyg,
+               let tableEdit = MarkdownTableEditingRules.insertRowBelowEdit(for: text, selectedRange: safeRange) {
+                return tableEdit
+            }
             return newlineEdit(
                 in: nsText,
                 affectedRange: safeRange,

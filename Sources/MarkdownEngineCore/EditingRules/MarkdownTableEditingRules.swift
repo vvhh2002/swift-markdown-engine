@@ -22,12 +22,37 @@ public enum MarkdownTableEditingRules {
         cellNavigationEdit(for: text, selectedRange: selectedRange, direction: .backward)
     }
 
+    public static func insertRowBelowEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange),
+              let row = located.structure.rows.first(where: { $0.index == located.cell.rowIndex }) else {
+            return nil
+        }
+
+        let insertionLocation = located.cell.rowIndex == 0
+            ? NSMaxRange(located.structure.delimiterRange)
+            : NSMaxRange(row.range)
+        return appendRowEdit(
+            after: located.structure,
+            at: insertionLocation,
+            selectedColumn: located.cell.columnIndex
+        )
+    }
+
     private enum NavigationDirection {
         case forward
         case backward
     }
 
     private struct LocatedCell {
+        let cell: MarkdownTableCell
         let flattenedIndex: Int
         let flattenedCells: [MarkdownTableCell]
         let structure: MarkdownTableStructure
@@ -59,7 +84,11 @@ public enum MarkdownTableEditingRules {
               targetIndex < located.flattenedCells.count else {
             if direction == .forward,
                targetIndex == located.flattenedCells.count {
-                return appendRowEdit(after: located.structure)
+                return appendRowEdit(
+                    after: located.structure,
+                    at: nil,
+                    selectedColumn: 0
+                )
             }
             return nil
         }
@@ -81,25 +110,31 @@ public enum MarkdownTableEditingRules {
             guard let index = cells.firstIndex(where: { selection(selectedRange, isInside: $0) }) else {
                 continue
             }
-            return LocatedCell(flattenedIndex: index, flattenedCells: cells, structure: structure)
+            return LocatedCell(cell: cells[index], flattenedIndex: index, flattenedCells: cells, structure: structure)
         }
         return nil
     }
 
-    private static func appendRowEdit(after structure: MarkdownTableStructure) -> MarkdownTextEdit? {
+    private static func appendRowEdit(
+        after structure: MarkdownTableStructure,
+        at insertionLocation: Int?,
+        selectedColumn: Int
+    ) -> MarkdownTextEdit? {
         let columnCount = max(structure.columns.count, structure.rows.first?.cells.count ?? 0)
         guard columnCount > 0 else { return nil }
 
-        let insertionLocation = structure.rows.last.map { NSMaxRange($0.range) }
+        let insertionLocation = insertionLocation
+            ?? structure.rows.last.map { NSMaxRange($0.range) }
             ?? NSMaxRange(structure.delimiterRange)
         let row = emptyBodyRow(columnCount: columnCount)
         let replacement = "\n\(row)"
+        let selectedColumn = max(0, min(selectedColumn, columnCount - 1))
 
         return MarkdownTextEdit(
             range: NSRange(location: insertionLocation, length: 0),
             replacement: replacement,
             selectedRange: NSRange(
-                location: insertionLocation + ("\n|  " as NSString).length,
+                location: insertionLocation + emptyBodyCellContentOffset(column: selectedColumn),
                 length: 0
             )
         )
@@ -107,6 +142,10 @@ public enum MarkdownTableEditingRules {
 
     private static func emptyBodyRow(columnCount: Int) -> String {
         "| \(Array(repeating: "", count: columnCount).joined(separator: " | ")) |"
+    }
+
+    private static func emptyBodyCellContentOffset(column: Int) -> Int {
+        ("\n" as NSString).length + ((column + 1) * 3)
     }
 
     private static func selection(_ selection: NSRange, isInside cell: MarkdownTableCell) -> Bool {
