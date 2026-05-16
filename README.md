@@ -1,7 +1,7 @@
 # MarkdownEngine
 
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9+-F05138?logo=swift&logoColor=white)](https://swift.org)
-[![Platforms macOS 14+](https://img.shields.io/badge/Platforms-macOS%2014+-lightgrey)](https://developer.apple.com/macos/)
+[![Platforms macOS 14+ / iOS 16+](https://img.shields.io/badge/Platforms-macOS%2014%2B%20%2F%20iOS%2016%2B-lightgrey)](https://developer.apple.com/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![CI](https://github.com/nodes-app/swift-markdown-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/nodes-app/swift-markdown-engine/actions/workflows/ci.yml)
 
@@ -13,10 +13,11 @@
 </video>
 
 
-A native AppKit Markdown editor for macOS, built on TextKit 2 and bridged to
-SwiftUI. Live styling, wiki-link support, fenced code blocks with syntax
-highlighting, LaTeX rendering, embedded images, and GitHub-style task
-checkboxes.
+A native Markdown editor engine split into a platform-neutral core plus
+AppKit and UIKit adapters. The macOS adapter is built on TextKit 2 and bridged
+to SwiftUI; the iOS/iPadOS adapter provides a first `UITextView` MVP for live
+Markdown styling. Wiki-link support, fenced code blocks, semantic styling,
+and shared editing rules live in the core.
 
 ## Motivation
 
@@ -58,13 +59,16 @@ targets: [
 
 Or in Xcode: **File → Add Package Dependencies…** and paste the repo URL.
 
-The package ships three library products — add only what you need:
+The package ships multiple library products — add only what you need:
 
 | Product | Use when |
 |---|---|
-| `MarkdownEngine` | You want the editor only. Zero external dependencies. |
-| `MarkdownEngineCodeBlocks` | You want the full visual code-block experience — background fill, monospace font, and syntax highlighting — without writing your own bridge. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
-| `MarkdownEngineLatex` | You want LaTeX formula rendering without writing your own bridge. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
+| `MarkdownEngineCore` | You want parser/token/style-plan/wiki-link/list-rule logic without AppKit or UIKit. |
+| `MarkdownEngineAppKit` | You want the native macOS editor adapter directly. |
+| `MarkdownEngineUIKit` | You want the iOS/iPadOS `UITextView` adapter MVP. |
+| `MarkdownEngine` | You want the legacy macOS import surface. Re-exports AppKit + Core. |
+| `MarkdownEngineCodeBlocks` | You want the AppKit HighlighterSwift bridge. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
+| `MarkdownEngineLatex` | You want the AppKit SwiftMath bridge. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
 
 ## Quick Start
 
@@ -83,6 +87,21 @@ struct EditorScreen: View {
 
 That's it. See [Customization](#customization) below for syntax
 highlighting, themes, wiki-link state, and more.
+
+For iOS/iPadOS, import `MarkdownEngineUIKit` and use `NativeUITextViewWrapper`:
+
+```swift
+import SwiftUI
+import MarkdownEngineUIKit
+
+struct EditorScreen: View {
+    @State private var text: String = "# Hello, *world*"
+
+    var body: some View {
+        NativeUITextViewWrapper(text: $text)
+    }
+}
+```
 
 > **Displaying multiple editors?** Pass a stable, unique
 > `documentId: "your-doc-id"` so undo history and pending replacements

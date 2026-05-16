@@ -11,7 +11,9 @@
 import Testing
 import Foundation
 import AppKit
-@testable import MarkdownEngine
+import MarkdownEngine
+import MarkdownEngineCore
+@testable import MarkdownEngineAppKit
 
 @Suite("Markdown engine decoupling")
 struct MarkdownEngineDecouplingTests {

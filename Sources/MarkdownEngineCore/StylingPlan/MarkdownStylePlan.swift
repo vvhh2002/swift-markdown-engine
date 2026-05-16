@@ -1,0 +1,288 @@
+//
+//  MarkdownStylePlan.swift
+//  MarkdownEngineCore
+//
+//  Semantic style planning with no AppKit/UIKit types.
+//
+
+import Foundation
+
+public enum FontRole: Sendable, Equatable {
+    case body
+    case heading(level: Int)
+    case bold
+    case italic
+    case boldItalic
+    case code
+    case marker
+    case hiddenMarker
+}
+
+public enum ParagraphRole: Sendable, Equatable {
+    case body
+    case heading(level: Int)
+    case codeBlock
+    case list(indentLevel: Int, checked: Bool?)
+}
+
+public enum ImageRole: Sendable, Equatable {
+    case taskCheckbox(checked: Bool)
+    case embeddedImage(reference: EmbeddedImageRequest)
+    case latexBlock
+    case latexInline
+}
+
+public enum MarkdownStyleValue: Sendable, Equatable {
+    case bodyText
+    case mutedText
+    case disabledText
+    case headingMarker
+    case link(URL?)
+    case wikiLink(id: String?, exists: Bool, active: Bool)
+    case codeBlockBackground
+    case font(FontRole)
+    case paragraph(ParagraphRole)
+    case imageAttachment(ImageRole)
+    case spellingSuppressed
+    case syntaxToken(kind: String)
+}
+
+public struct StyledRangePlan: Sendable, Equatable {
+    public let range: NSRange
+    public let styles: [MarkdownStyleValue]
+
+    public init(range: NSRange, styles: [MarkdownStyleValue]) {
+        self.range = range
+        self.styles = styles
+    }
+}
+
+public enum MarkdownStylePlanner {
+    private static let linkDataDetector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+    private static let taskListRegex: NSRegularExpression = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
+        options: [.anchorsMatchLines]
+    )
+
+    public static func makePlan(
+        text: String,
+        activeTokenIndices: Set<Int> = [],
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: text)
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+        var plan: [StyledRangePlan] = []
+
+        appendHeadings(tokens: tokens, nsText: nsText, to: &plan)
+        appendEmphasis(tokens: tokens, codeTokens: codeTokens, to: &plan)
+        appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scopedRanges, codeTokens: codeTokens, to: &plan)
+        appendWikiLinks(
+            tokens: tokens,
+            nsText: nsText,
+            codeTokens: codeTokens,
+            activeTokenIndices: activeTokenIndices,
+            resolver: wikiLinkResolver,
+            idProvider: wikiLinkIDProvider,
+            to: &plan
+        )
+        appendMarkdownLinks(
+            tokens: tokens,
+            nsText: nsText,
+            codeTokens: codeTokens,
+            activeTokenIndices: activeTokenIndices,
+            to: &plan
+        )
+        appendCode(
+            text: text,
+            nsText: nsText,
+            tokens: tokens,
+            activeTokenIndices: activeTokenIndices,
+            highlighter: syntaxHighlighter,
+            to: &plan
+        )
+        appendTaskCheckboxes(text: text, nsText: nsText, fullRange: fullRange, configuration: configuration, to: &plan)
+        return plan
+    }
+
+    private static func appendHeadings(tokens: [MarkdownToken], nsText: NSString, to plan: inout [StyledRangePlan]) {
+        for token in tokens where token.kind == .heading {
+            let level = token.markerRanges.first?.length ?? 1
+            plan.append(StyledRangePlan(range: nsText.paragraphRange(for: token.range), styles: [.paragraph(.heading(level: level))]))
+            plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.heading(level: level))]))
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.headingMarker, .font(.heading(level: level))]))
+            }
+        }
+    }
+
+    private static func appendEmphasis(
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        to plan: inout [StyledRangePlan]
+    ) {
+        for token in tokens {
+            guard !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else { continue }
+            switch token.kind {
+            case .bold:
+                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.bold)]))
+            case .italic:
+                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.italic)]))
+            case .boldItalic:
+                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.boldItalic)]))
+            default:
+                continue
+            }
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.hiddenMarker)]))
+            }
+        }
+    }
+
+    private static func appendAutoLinks(
+        text: String,
+        fullRange: NSRange,
+        scopedRanges: [NSRange]?,
+        codeTokens: [MarkdownToken],
+        to plan: inout [StyledRangePlan]
+    ) {
+        guard let detector = linkDataDetector else { return }
+        let rangesToScan: [NSRange]
+        if let scopedRanges, !scopedRanges.isEmpty {
+            rangesToScan = scopedRanges.compactMap {
+                let clipped = NSIntersectionRange($0, fullRange)
+                return clipped.length > 0 ? clipped : nil
+            }
+        } else {
+            rangesToScan = [fullRange]
+        }
+
+        for range in rangesToScan {
+            detector.enumerateMatches(in: text, options: [], range: range) { match, _, _ in
+                guard let match, let url = match.url else { return }
+                if MarkdownDetection.isInsideCodeBlock(range: match.range, codeTokens: codeTokens) { return }
+                plan.append(StyledRangePlan(range: match.range, styles: [.link(url)]))
+            }
+        }
+    }
+
+    private static func appendWikiLinks(
+        tokens: [MarkdownToken],
+        nsText: NSString,
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        resolver: (any WikiLinkResolver)?,
+        idProvider: (NSRange) -> String?,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() where token.kind == .wikiLink {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            let nodeName = nsText.substring(with: token.contentRange)
+            let resolution = resolver?.resolve(displayName: nodeName, range: token.contentRange)
+            let linkID = idProvider(token.range) ?? resolution?.id
+            let isActive = activeTokenIndices.contains(index)
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+            plan.append(StyledRangePlan(
+                range: token.contentRange,
+                styles: [.wikiLink(id: linkID, exists: resolution?.exists ?? false, active: isActive)]
+            ))
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+            }
+        }
+    }
+
+    private static func appendMarkdownLinks(
+        tokens: [MarkdownToken],
+        nsText: NSString,
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() where token.kind == .link {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            let fullMatch = nsText.substring(with: token.range)
+            guard let urlStart = fullMatch.firstIndex(of: "("),
+                  let urlEnd = fullMatch.lastIndex(of: ")") else { continue }
+            let rawUrl = String(fullMatch[fullMatch.index(after: urlStart)..<urlEnd])
+            let urlCandidate = rawUrl.contains("://") ? rawUrl : "https://\(rawUrl)"
+            let url = URL(string: urlCandidate)
+            let isActive = activeTokenIndices.contains(index)
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+            plan.append(StyledRangePlan(range: token.contentRange, styles: isActive ? [.mutedText] : [.link(url)]))
+            for markerRange in token.markerRanges {
+                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+            }
+        }
+    }
+
+    private static func appendCode(
+        text: String,
+        nsText: NSString,
+        tokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        highlighter: (any SyntaxHighlightingService)?,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() {
+            switch token.kind {
+            case .codeBlock:
+                plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]))
+                let language = MarkdownTokenizer.extractLanguage(from: token, in: text)
+                let code = nsText.substring(with: token.contentRange)
+                let spans = highlighter?.highlight(code: code, language: language) ?? []
+                for span in spans {
+                    let absoluteRange = NSRange(location: token.contentRange.location + span.range.location, length: span.range.length)
+                    plan.append(StyledRangePlan(range: absoluteRange, styles: [.syntaxToken(kind: span.tokenKind)]))
+                }
+                let markerStyles: [MarkdownStyleValue] = activeTokenIndices.contains(index)
+                    ? [.mutedText, .font(.code)]
+                    : [.font(.hiddenMarker)]
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
+                }
+            case .inlineCode:
+                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.code), .codeBlockBackground]))
+                let markerStyles: [MarkdownStyleValue] = activeTokenIndices.contains(index)
+                    ? [.mutedText, .font(.code)]
+                    : [.mutedText, .font(.hiddenMarker)]
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: markerStyles))
+                }
+            default:
+                continue
+            }
+        }
+    }
+
+    private static func appendTaskCheckboxes(
+        text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        configuration: MarkdownCoreConfiguration,
+        to plan: inout [StyledRangePlan]
+    ) {
+        guard configuration.lists.helpersEnabled else { return }
+        for match in taskListRegex.matches(in: text, options: [], range: fullRange) {
+            let leadingWhitespace = nsText.substring(with: match.range(at: 1))
+            let marker = nsText.substring(with: match.range(at: 4))
+            let isChecked = marker.range(of: "[x]", options: [.caseInsensitive]) != nil
+            plan.append(StyledRangePlan(
+                range: match.range(at: 0),
+                styles: [.paragraph(.list(indentLevel: MarkdownListRules.indentLevel(from: leadingWhitespace), checked: isChecked))]
+            ))
+            plan.append(StyledRangePlan(
+                range: match.range(at: 4),
+                styles: [.imageAttachment(.taskCheckbox(checked: isChecked))]
+            ))
+        }
+    }
+}

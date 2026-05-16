@@ -17,8 +17,14 @@ import PackageDescription
 // at link time.
 let package = Package(
     name: "MarkdownEngine",
-    platforms: [.macOS(.v14)],
+    platforms: [
+        .macOS(.v14),
+        .iOS(.v16),
+    ],
     products: [
+        .library(name: "MarkdownEngineCore", targets: ["MarkdownEngineCore"]),
+        .library(name: "MarkdownEngineAppKit", targets: ["MarkdownEngineAppKit"]),
+        .library(name: "MarkdownEngineUIKit", targets: ["MarkdownEngineUIKit"]),
         .library(name: "MarkdownEngine", targets: ["MarkdownEngine"]),
         .library(name: "MarkdownEngineCodeBlocks", targets: ["MarkdownEngineCodeBlocks"]),
         .library(name: "MarkdownEngineLatex", targets: ["MarkdownEngineLatex"]),
@@ -28,24 +34,41 @@ let package = Package(
         .package(url: "https://github.com/mgriebling/SwiftMath", from: "1.7.0"),
     ],
     targets: [
-        .target(name: "MarkdownEngine"),
+        .target(name: "MarkdownEngineCore"),
+        .target(
+            name: "MarkdownEngineAppKit",
+            dependencies: ["MarkdownEngineCore"]
+        ),
+        .target(
+            name: "MarkdownEngineUIKit",
+            dependencies: ["MarkdownEngineCore"]
+        ),
+        .target(
+            name: "MarkdownEngine",
+            dependencies: ["MarkdownEngineAppKit", "MarkdownEngineCore"]
+        ),
         .target(
             name: "MarkdownEngineCodeBlocks",
             dependencies: [
-                "MarkdownEngine",
+                "MarkdownEngineAppKit",
                 .product(name: "Highlighter", package: "HighlighterSwift"),
             ]
         ),
         .target(
             name: "MarkdownEngineLatex",
             dependencies: [
-                "MarkdownEngine",
+                "MarkdownEngineAppKit",
                 .product(name: "SwiftMath", package: "SwiftMath"),
             ]
         ),
         .testTarget(
             name: "MarkdownEngineTests",
-            dependencies: ["MarkdownEngine"]
+            dependencies: [
+                "MarkdownEngine",
+                "MarkdownEngineCore",
+                "MarkdownEngineAppKit",
+                "MarkdownEngineUIKit",
+            ]
         )
     ]
 )

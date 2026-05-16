@@ -1,118 +1,90 @@
 # Architecture
 
+MarkdownEngine is split into a platform-neutral core plus native platform
+adapters. Core owns Markdown parsing, semantic style decisions, storage
+transforms, and shared editing rules. Platform targets translate those
+semantic decisions into AppKit/UIKit attributes and native editor behavior.
+
 ## Source layout
 
 ```bash
 Sources/
-├── MarkdownEngine/                          # core target — zero deps
-│   ├── Configuration/                       # MarkdownEditorConfiguration + MarkdownEditorTheme
-│   ├── Services/                            # 4 protocols, no-op defaults, WikiLinkService
-│   ├── Parser/                              # MarkdownTokenizer.swift + emphasis stack parser
-│   ├── Styling/                             # MarkdownStyler.swift + one extension per token class
-│   ├── Renderer/                            # LayoutBridge, MarkdownTextLayoutFragment, EmbeddedImageCache
-│   ├── Input/                               # MarkdownInputHandler + MarkdownListHandler
-│   ├── TextView/
-│   │   ├── NativeTextViewWrapper.swift      # SwiftUI entry point (NSViewRepresentable)
-│   │   ├── NativeTextView/                  # AppKit subclass + UX extensions (paste, drag-select, …)
-│   │   └── Coordinator/                     # NSTextViewDelegate split by concern (restyling, find, …)
-│   └── MarkdownEngine.docc/                 # DocC catalog
-├── MarkdownEngineCodeBlocks/                # opt-in SPM product — pulls in HighlighterSwift
-│   └── HighlighterSwiftBridge.swift         # SyntaxHighlighter conformance
-└── MarkdownEngineLatex/                     # opt-in SPM product — pulls in SwiftMath
-    └── SwiftMathBridge.swift                # LatexRenderer conformance
+├── MarkdownEngineCore/                      # no AppKit / no UIKit
+│   ├── Parser/                              # MarkdownTokenizer, MarkdownToken, MarkdownDetection
+│   ├── Model/                               # shared request/value models
+│   ├── Configuration/                       # pure numeric/style configuration
+│   ├── Services/                            # semantic service protocols
+│   ├── StylingPlan/                         # StyledRangePlan + MarkdownStylePlanner
+│   └── EditingRules/                        # platform-neutral list helpers
+├── MarkdownEngineAppKit/                    # macOS implementation
+│   ├── Configuration/                       # AppKit theme + platform services
+│   ├── Styling/                             # AppKit attribute applier + legacy high-fidelity passes
+│   ├── Renderer/                            # TextKit 2 layout/drawing
+│   ├── Input/                               # NSTextView typing rules
+│   └── TextView/                            # NativeTextViewWrapper + NSTextView stack
+├── MarkdownEngineUIKit/                     # iOS/iPadOS MVP implementation
+│   ├── UIKitTheme.swift
+│   ├── MarkdownStyleApplierUIKit.swift
+│   ├── NativeUITextView.swift
+│   └── NativeUITextViewWrapper.swift
+├── MarkdownEngine/                          # compatibility shim re-exporting AppKit + Core
+├── MarkdownEngineCodeBlocks/                # AppKit HighlighterSwift bridge
+└── MarkdownEngineLatex/                     # AppKit SwiftMath bridge
 ```
 
-The rest of this file is a per-directory tour, in the order text flows
-through the engine.
+## Core boundary
 
-## [`Parser/`](Sources/MarkdownEngine/Parser): what is a token?
+`MarkdownEngineCore` must not import `AppKit` or `UIKit`. Tests scan the
+core source tree to enforce that boundary. Core APIs return semantic values:
 
-Regex-driven tokenizer. Emphasis (`*`, `**`, `***`) runs through a
-separate stack parser in `MarkdownTokenizer+Emphasis.swift` to handle
-nesting. Each `MarkdownToken` has a `kind`, a `range`, a `contentRange`,
-and `markerRanges` (for `**bold**`, the two `**`).
+- `MarkdownToken` and `MarkdownDetection` describe parsed structure.
+- `WikiLinkService` converts `[[Name|id]]` storage into `[[Name]]` display
+  and back without touching text-storage classes.
+- `MarkdownStylePlanner` returns `[StyledRangePlan]`, where each plan says
+  which `NSRange` should receive semantic styles such as `.font(.heading)`,
+  `.link`, `.codeBlockBackground`, or `.imageAttachment(.taskCheckbox)`.
+- `SyntaxHighlightingService` returns `SyntaxHighlightSpan` token kinds,
+  leaving colors to platform themes.
 
-Token kinds: `italic`, `bold`, `boldItalic`, `link`, `wikiLink`,
-`heading`, `codeBlock`, `inlineCode`, `blockLatex`, `inlineLatex`,
-`imageEmbed`.
+Core never returns `NSColor`, `UIColor`, `NSFont`, `UIFont`, `NSImage`, or
+`UIImage`.
 
-**Invariant:** Tokenization is pure, allocation-light, and cheap enough
-to re-run on every keystroke. Tokens are not cached outside
-`NativeTextViewCoordinator`, and never mutated after a styling pass.
+## AppKit adapter
 
-## [`Services/`](Sources/MarkdownEngine/Services): how does the engine talk to your app?
+`MarkdownEngineAppKit` keeps the production macOS implementation:
+`NativeTextViewWrapper`, `NativeTextView`, TextKit 2 layout fragments,
+image/LaTeX drawing, and macOS-specific editing workarounds.
 
-`MarkdownEditorServices.swift` declares the four service protocols.
-Internally each is called synchronously from a specific styling pass:
-`WikiLinkResolver` from `styleWikiLinks`, `EmbeddedImageProvider` from
-`styleImageEmbeds`, `SyntaxHighlighter` from `styleCodeBlocks` /
-`styleInlineCode`, `LatexRenderer` from `styleBlockLatex` /
-`styleInlineLatex`.
+The styling path now starts with `MarkdownStylePlanner`, then
+`MarkdownStyleApplierAppKit` converts the semantic plan into
+`NSAttributedString` attributes. The older AppKit-specific passes still run
+afterward where they need precise TextKit behavior, custom drawing attributes,
+or platform services such as `NSImage` and `LatexRenderer`.
 
-`WikiLinkService.swift` handles the dual-form storage / display
-transform — storage is `[[Name|<id>]]`, display is `[[Name]]`. The
-coordinator runs it both ways every time `rebuildTextStorageAndStyle()`
-fires.
+## UIKit adapter
 
-**Invariant:** Service callbacks are synchronous. If an embedder's
-implementation is slow, it caches (both bundled bridges do); the engine
-never async-renders.
+`MarkdownEngineUIKit` is a first iPadOS/iOS adapter built around `UITextView`.
+It supports live semantic styling through the core planner, headings,
+emphasis, links/wiki-links, inline/fenced code, task checkbox attributes,
+basic list paragraph styling, and syntax-token color mapping via
+`UIKitTheme`.
 
-**Invariant:** Wiki-link storage and display are different strings.
-Display IDs never leak into the binding.
+It intentionally does not yet attempt parity with macOS-only features such as
+Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
+TextKit 2 custom drawing fragments, image rendering, LaTeX rendering, or code
+block overlay buttons.
 
-## [`Styling/`](Sources/MarkdownEngine/Styling): how do tokens become attributes?
+## Products
 
-`MarkdownStyler.styleAttributes()` (`MarkdownStyler.swift:78`) runs an
-ordered pipeline of styling passes — headings, emphasis, auto-links,
-wiki-links, image embeds, markdown links, code blocks, inline code,
-block / inline LaTeX, horizontal rules, incomplete brackets, task
-checkboxes, marker-shrinking — each returning `[(range, attributes)]`.
-Passes are linear and additive; later passes intentionally clobber
-earlier ones (which is why `shrinkInactiveMarkers` runs last).
+```swift
+.library(name: "MarkdownEngineCore", targets: ["MarkdownEngineCore"])
+.library(name: "MarkdownEngineAppKit", targets: ["MarkdownEngineAppKit"])
+.library(name: "MarkdownEngineUIKit", targets: ["MarkdownEngineUIKit"])
+.library(name: "MarkdownEngine", targets: ["MarkdownEngine"]) // macOS compatibility shim
+.library(name: "MarkdownEngineCodeBlocks", targets: ["MarkdownEngineCodeBlocks"])
+.library(name: "MarkdownEngineLatex", targets: ["MarkdownEngineLatex"])
+```
 
-If the coordinator passes `scopedRanges`, range-based scans only touch
-those paragraphs — the optimization that keeps per-keystroke restyling
-cheap.
-
-**Invariant:** Markers shrink, they don't disappear. Inactive markers
-render at `hiddenMarkerFontSize`; they're never removed from text
-storage. Every selection / copy / find / undo bug downstream traces back
-to violating this.
-
-## [`Renderer/`](Sources/MarkdownEngine/Renderer): TextKit 2 layout
-
-Thin wrappers around `NSTextLayoutManager` (`LayoutBridge.swift`), a
-custom `MarkdownTextLayoutFragment` for precise positioning, and
-`EmbeddedImageCache` keyed by an embedder-supplied fingerprint so images
-and LaTeX results invalidate when the embedder says so.
-
-## [`Input/`](Sources/MarkdownEngine/Input): typing-time helpers
-
-`MarkdownInputHandler.swift` handles auto-wrap for `$…$` / `$$…$$` /
-`![[…]]`. `MarkdownListHandler.swift` handles list continuation,
-indent / outdent, and task-checkbox toggling on Enter / Tab / Backspace.
-Both run synchronously inside the text-view delegate.
-
-## [`TextView/`](Sources/MarkdownEngine/TextView): NSTextView + SwiftUI bridge
-
-The entry point is `NativeTextViewWrapper.swift` — an
-`NSViewRepresentable` that owns the coordinator and the configured text
-view. Two sub-folders matter:
-
-- `NativeTextView/` — extensions on the AppKit subclass (paste,
-  drag-select boost, spell policy, caret workarounds)
-- `Coordinator/` — `NSTextViewDelegate` glue, split by concern
-  (restyling, writing-tools, find, code-blocks, inline selection,
-  autocorrect)
-
-Application of `[StyledRange]` to text storage happens in
-`Coordinator/NativeTextViewCoordinator+Restyling.swift` →
-`rebuildTextStorageAndStyle()`.
-
-## [`Configuration/`](Sources/MarkdownEngine/Configuration): the tunables
-
-`MarkdownEditorConfiguration` is a struct of structs — one nested group
-per concern (headings, codeBlock, blockLatex, overscroll, markers,
-lists, …) — passed by reference into every styling pass via the
-`StylingContext`. `MarkdownEditorTheme` is its colour sub-field.
+`MarkdownEngine` remains the old macOS import surface by re-exporting
+`MarkdownEngineAppKit` and `MarkdownEngineCore`. New shared code should depend
+on `MarkdownEngineCore`; platform code should depend on the relevant adapter.

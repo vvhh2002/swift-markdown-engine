@@ -1,0 +1,113 @@
+//
+//  MarkdownEngineCoreTests.swift
+//  MarkdownEngineTests
+//
+
+import Foundation
+import Testing
+import MarkdownEngineCore
+
+@Suite("MarkdownEngineCore")
+struct MarkdownEngineCoreTests {
+    @Test func coreSourcesDoNotImportPlatformUIFrameworks() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let coreURL = packageRoot.appendingPathComponent("Sources/MarkdownEngineCore")
+        let enumerator = FileManager.default.enumerator(
+            at: coreURL,
+            includingPropertiesForKeys: nil
+        )
+
+        var offendingFiles: [String] = []
+        while let fileURL = enumerator?.nextObject() as? URL {
+            guard fileURL.pathExtension == "swift" else { continue }
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            if contents.contains("import AppKit") || contents.contains("import UIKit") {
+                offendingFiles.append(fileURL.lastPathComponent)
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func tokenizerParsesSharedMarkdownTokens() {
+        let tokens = MarkdownTokenizer.parseTokens(
+            in: "# Heading\n\n**bold** *italic* [[Node]] `code`\n```swift\nlet x = 1\n```"
+        )
+        let kinds = Set(tokens.map(\.kind))
+
+        #expect(kinds.contains(.heading))
+        #expect(kinds.contains(.bold))
+        #expect(kinds.contains(.italic))
+        #expect(kinds.contains(.wikiLink))
+        #expect(kinds.contains(.inlineCode))
+        #expect(kinds.contains(.codeBlock))
+    }
+
+    @Test func wikiLinkStorageStateUsesPlatformNeutralIdentifierProvider() {
+        let display = "Open [[Node]] today"
+        let result = WikiLinkService.makeStorageState(
+            from: display,
+            existingMetadata: [:],
+            storedIdentifierProvider: { range in
+                range.length == 4 ? "node-1" : nil
+            }
+        )
+
+        #expect(result.storage == "Open [[Node|node-1]] today")
+        #expect(result.metadata.values.first?.id == "node-1")
+    }
+
+    @Test func listRulesComputeIndentAndContinuation() {
+        #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
+        #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "  • item") == "  • ")
+    }
+
+    @Test func stylePlannerEmitsSemanticStylesWithoutPlatformTypes() {
+        let resolver = FixedWikiLinkResolver()
+        let highlighter = FixedSyntaxHighlighter()
+        let text = """
+        # Title
+
+        **bold** [[Known]] [site](example.com)
+        - [x] done
+        ```swift
+        let x = 1
+        ```
+        """
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            wikiLinkResolver: resolver,
+            syntaxHighlighter: highlighter
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(allStyles.contains(.font(.heading(level: 1))))
+        #expect(allStyles.contains(.font(.bold)))
+        #expect(allStyles.contains {
+            if case .wikiLink(let id, let exists, let active) = $0 {
+                return id == "known-id" && exists && !active
+            }
+            return false
+        })
+        #expect(allStyles.contains { if case .link(let url) = $0 { url?.absoluteString == "https://example.com" } else { false } })
+        #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
+        #expect(allStyles.contains(.codeBlockBackground))
+        #expect(allStyles.contains(.syntaxToken(kind: "keyword")))
+    }
+}
+
+private struct FixedWikiLinkResolver: WikiLinkResolver {
+    func resolve(displayName: String, range: NSRange) -> WikiLinkResolution? {
+        displayName == "Known" ? WikiLinkResolution(id: "known-id", exists: true) : nil
+    }
+}
+
+private struct FixedSyntaxHighlighter: SyntaxHighlightingService {
+    func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        [SyntaxHighlightSpan(range: NSRange(location: 0, length: min(3, (code as NSString).length)), tokenKind: "keyword")]
+    }
+}

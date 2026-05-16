@@ -1,0 +1,222 @@
+//
+//  MarkdownStyleApplierAppKit.swift
+//  MarkdownEngineAppKit
+//
+//  Converts core semantic style plans into AppKit text attributes.
+//
+
+import AppKit
+import Foundation
+import MarkdownEngineCore
+
+public typealias AppKitTheme = MarkdownEditorTheme
+
+public enum MarkdownStyleApplierAppKit {
+    public static func attributes(
+        for plans: [StyledRangePlan],
+        baseFont: NSFont,
+        fontName: String,
+        codeFont: NSFont,
+        codeBackgroundColor: NSColor,
+        configuration: MarkdownEditorConfiguration
+    ) -> [(range: NSRange, attributes: [NSAttributedString.Key: Any])] {
+        attributes(
+            for: plans,
+            baseFont: baseFont,
+            fontName: fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: codeBackgroundColor,
+            layoutBridge: nil,
+            configuration: configuration
+        )
+    }
+
+    static func attributes(
+        for plans: [StyledRangePlan],
+        baseFont: NSFont,
+        fontName: String,
+        codeFont: NSFont,
+        codeBackgroundColor: NSColor,
+        layoutBridge: LayoutBridge?,
+        configuration: MarkdownEditorConfiguration
+    ) -> [StyledRange] {
+        plans.compactMap { plan in
+            let attrs = attributes(
+                for: plan.styles,
+                baseFont: baseFont,
+                fontName: fontName,
+                codeFont: codeFont,
+                codeBackgroundColor: codeBackgroundColor,
+                layoutBridge: layoutBridge,
+                configuration: configuration
+            )
+            return attrs.isEmpty ? nil : (plan.range, attrs)
+        }
+    }
+
+    private static func attributes(
+        for styles: [MarkdownStyleValue],
+        baseFont: NSFont,
+        fontName: String,
+        codeFont: NSFont,
+        codeBackgroundColor: NSColor,
+        layoutBridge: LayoutBridge?,
+        configuration: MarkdownEditorConfiguration
+    ) -> [NSAttributedString.Key: Any] {
+        var attrs: [NSAttributedString.Key: Any] = [:]
+
+        for style in styles {
+            switch style {
+            case .bodyText:
+                attrs[.foregroundColor] = configuration.theme.bodyText
+            case .mutedText:
+                attrs[.foregroundColor] = configuration.theme.mutedText
+            case .disabledText:
+                attrs[.foregroundColor] = configuration.theme.disabledText
+            case .headingMarker:
+                attrs[.foregroundColor] = configuration.theme.headingMarker
+            case .link(let url):
+                if let url {
+                    attrs[.link] = url
+                    attrs[.foregroundColor] = configuration.theme.link
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+            case .wikiLink(let id, let exists, let active):
+                if let id {
+                    attrs[.wikiLinkID] = id
+                }
+                if !active {
+                    if exists {
+                        attrs[.link] = id ?? true
+                    } else {
+                        attrs[.foregroundColor] = configuration.theme.disabledText
+                    }
+                }
+            case .codeBlockBackground:
+                attrs[.backgroundColor] = codeBackgroundColor
+            case .font(let role):
+                attrs[.font] = font(
+                    for: role,
+                    baseFont: baseFont,
+                    fontName: fontName,
+                    codeFont: codeFont,
+                    configuration: configuration
+                )
+                if role == .hiddenMarker {
+                    attrs[.foregroundColor] = NSColor.clear
+                }
+            case .paragraph(let role):
+                attrs[.paragraphStyle] = paragraphStyle(
+                    for: role,
+                    baseFont: baseFont,
+                    codeFont: codeFont,
+                    layoutBridge: layoutBridge,
+                    configuration: configuration
+                )
+            case .imageAttachment(let role):
+                if case .taskCheckbox(let checked) = role {
+                    attrs[.taskCheckbox] = checked
+                }
+            case .spellingSuppressed:
+                attrs[.spellingState] = 0
+            case .syntaxToken:
+                break
+            }
+        }
+
+        return attrs
+    }
+
+    private static func font(
+        for role: FontRole,
+        baseFont: NSFont,
+        fontName: String,
+        codeFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSFont {
+        switch role {
+        case .body:
+            return baseFont
+        case .heading(let level):
+            let size = baseFont.pointSize * configuration.headings.fontMultiplier(for: level)
+            let headingBase = NSFont(name: fontName, size: size) ?? NSFont.systemFont(ofSize: size)
+            return NSFontManager.shared.convert(headingBase, toHaveTrait: .boldFontMask)
+        case .bold:
+            return baseFont.withSymbolicTraits(.bold) ?? NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
+        case .italic:
+            return baseFont.withSymbolicTraits(.italic) ?? NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)
+        case .boldItalic:
+            return baseFont.withSymbolicTraits([.bold, .italic])
+                ?? NSFontManager.shared.convert(baseFont, toHaveTrait: [.boldFontMask, .italicFontMask])
+        case .code:
+            return codeFont
+        case .marker:
+            return NSFont.systemFont(ofSize: configuration.markers.hiddenMarkerFontSize)
+        case .hiddenMarker:
+            return NSFont.systemFont(ofSize: configuration.markers.hiddenMarkerFontSize)
+        }
+    }
+
+    private static func paragraphStyle(
+        for role: ParagraphRole,
+        baseFont: NSFont,
+        codeFont: NSFont,
+        layoutBridge: LayoutBridge?,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let baseLineHeight = ceil(
+            layoutBridge?.defaultLineHeight(for: baseFont)
+            ?? (baseFont.ascender - baseFont.descender + baseFont.leading)
+        )
+
+        switch role {
+        case .body:
+            style.minimumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
+            style.maximumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
+        case .heading(let level):
+            let headingFont = font(
+                for: .heading(level: level),
+                baseFont: baseFont,
+                fontName: baseFont.fontName,
+                codeFont: codeFont,
+                configuration: configuration
+            )
+            let headingLineHeight = ceil(
+                layoutBridge?.defaultLineHeight(for: headingFont)
+                ?? (headingFont.ascender - headingFont.descender + headingFont.leading)
+            ) + 1
+            style.minimumLineHeight = headingLineHeight
+            style.maximumLineHeight = headingLineHeight
+            style.paragraphSpacingBefore = headingFont.pointSize * configuration.headings.topSpacingEm(for: level)
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
+        case .codeBlock:
+            let lineHeight = ceil(
+                layoutBridge?.defaultLineHeight(for: codeFont)
+                ?? (codeFont.ascender - codeFont.descender + codeFont.leading)
+            )
+            style.lineBreakMode = .byCharWrapping
+            style.paragraphSpacingBefore = configuration.codeBlock.paragraphSpacing
+            style.paragraphSpacing = configuration.codeBlock.paragraphSpacing
+            style.headIndent = configuration.codeBlock.horizontalIndent
+            style.firstLineHeadIndent = configuration.codeBlock.horizontalIndent
+            style.tailIndent = -configuration.codeBlock.horizontalIndent
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+        case .list:
+            style.minimumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
+            style.maximumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
+            style.defaultTabInterval = configuration.lists.indentPerLevel
+        }
+
+        return style
+    }
+}
+
+private extension NSFont {
+    func withSymbolicTraits(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont? {
+        NSFont(descriptor: fontDescriptor.withSymbolicTraits(traits), size: pointSize)
+    }
+}

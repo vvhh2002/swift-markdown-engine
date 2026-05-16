@@ -1,0 +1,163 @@
+#if canImport(UIKit)
+import UIKit
+import MarkdownEngineCore
+
+public enum MarkdownStyleApplierUIKit {
+    public static func apply(
+        plans: [StyledRangePlan],
+        to attributedString: NSMutableAttributedString,
+        baseFont: UIFont,
+        codeFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) {
+        for plan in plans {
+            let attrs = attributes(
+                for: plan.styles,
+                baseFont: baseFont,
+                codeFont: codeFont,
+                configuration: configuration
+            )
+            guard !attrs.isEmpty else { continue }
+            attributedString.addAttributes(attrs, range: plan.range)
+        }
+    }
+
+    public static func attributes(
+        for styles: [MarkdownStyleValue],
+        baseFont: UIFont,
+        codeFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> [NSAttributedString.Key: Any] {
+        var attrs: [NSAttributedString.Key: Any] = [:]
+
+        for style in styles {
+            switch style {
+            case .bodyText:
+                attrs[.foregroundColor] = configuration.theme.bodyText
+            case .mutedText:
+                attrs[.foregroundColor] = configuration.theme.mutedText
+            case .disabledText:
+                attrs[.foregroundColor] = configuration.theme.disabledText
+            case .headingMarker:
+                attrs[.foregroundColor] = configuration.theme.headingMarker
+            case .link(let url):
+                if let url {
+                    attrs[.link] = url
+                    attrs[.foregroundColor] = configuration.theme.link
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+            case .wikiLink(let id, let exists, let active):
+                if let id {
+                    attrs[.wikiLinkID] = id
+                }
+                if !active {
+                    if exists {
+                        attrs[.link] = id ?? true
+                    } else {
+                        attrs[.foregroundColor] = configuration.theme.disabledText
+                    }
+                }
+            case .codeBlockBackground:
+                attrs[.backgroundColor] = configuration.theme.codeBlockBackground
+            case .font(let role):
+                attrs[.font] = font(for: role, baseFont: baseFont, codeFont: codeFont, configuration: configuration)
+                if role == .hiddenMarker {
+                    attrs[.foregroundColor] = UIColor.clear
+                }
+            case .paragraph(let role):
+                attrs[.paragraphStyle] = paragraphStyle(for: role, baseFont: baseFont, codeFont: codeFont, configuration: configuration)
+            case .imageAttachment(let role):
+                if case .taskCheckbox(let checked) = role {
+                    attrs[.taskCheckbox] = checked
+                }
+            case .spellingSuppressed:
+                attrs[.spellingState] = 0
+            case .syntaxToken(let kind):
+                if let color = configuration.theme.syntaxTokenColors[kind] {
+                    attrs[.foregroundColor] = color
+                }
+            }
+        }
+
+        return attrs
+    }
+
+    private static func font(
+        for role: FontRole,
+        baseFont: UIFont,
+        codeFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> UIFont {
+        switch role {
+        case .body:
+            return baseFont
+        case .heading(let level):
+            let size = baseFont.pointSize * configuration.core.headings.fontMultiplier(for: level)
+            let descriptor = baseFont.fontDescriptor.withSymbolicTraits(.traitBold) ?? baseFont.fontDescriptor
+            return UIFont(descriptor: descriptor, size: size)
+        case .bold:
+            return baseFont.withSymbolicTraits(.traitBold)
+        case .italic:
+            return baseFont.withSymbolicTraits(.traitItalic)
+        case .boldItalic:
+            return baseFont.withSymbolicTraits([.traitBold, .traitItalic])
+        case .code:
+            return codeFont
+        case .marker:
+            return UIFont.systemFont(ofSize: configuration.core.markers.hiddenMarkerFontSize)
+        case .hiddenMarker:
+            return UIFont.systemFont(ofSize: configuration.core.markers.hiddenMarkerFontSize)
+        }
+    }
+
+    private static func paragraphStyle(
+        for role: ParagraphRole,
+        baseFont: UIFont,
+        codeFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let baseLineHeight = ceil(baseFont.lineHeight)
+
+        switch role {
+        case .body:
+            style.minimumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+            style.maximumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
+        case .heading(let level):
+            let headingFont = font(for: .heading(level: level), baseFont: baseFont, codeFont: codeFont, configuration: configuration)
+            let headingLineHeight = ceil(headingFont.lineHeight) + 1
+            style.minimumLineHeight = headingLineHeight
+            style.maximumLineHeight = headingLineHeight
+            style.paragraphSpacingBefore = headingFont.pointSize * configuration.core.headings.topSpacingEm(for: level)
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
+        case .codeBlock:
+            let lineHeight = ceil(codeFont.lineHeight)
+            style.lineBreakMode = .byCharWrapping
+            style.paragraphSpacingBefore = configuration.core.codeBlock.paragraphSpacing
+            style.paragraphSpacing = configuration.core.codeBlock.paragraphSpacing
+            style.headIndent = configuration.core.codeBlock.horizontalIndent
+            style.firstLineHeadIndent = configuration.core.codeBlock.horizontalIndent
+            style.tailIndent = -configuration.core.codeBlock.horizontalIndent
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+        case .list(let indentLevel, _):
+            style.minimumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
+            style.maximumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
+            style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
+            style.firstLineHeadIndent = 0
+            style.headIndent = CGFloat(indentLevel + 1) * configuration.core.lists.indentPerLevel
+            style.defaultTabInterval = configuration.core.lists.indentPerLevel
+        }
+
+        return style
+    }
+}
+
+private extension UIFont {
+    func withSymbolicTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
+        guard let descriptor = fontDescriptor.withSymbolicTraits(traits) else { return self }
+        return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+#endif

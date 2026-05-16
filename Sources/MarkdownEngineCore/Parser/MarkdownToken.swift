@@ -1,0 +1,78 @@
+//
+//  MarkdownToken.swift
+//  MarkdownEngine
+//
+//  Created by Luca Chen on 18.02.26.
+//
+
+// Defines the basic Markdown building blocks the editor works with (bold,
+// links, code, LaTeX, etc.), plus shared text attributes.
+import Foundation
+
+extension NSAttributedString.Key {
+    public static let wikiLinkID = NSAttributedString.Key("NodeLinkID")
+    public static let taskCheckbox = NSAttributedString.Key("TaskCheckbox")
+}
+
+public enum MarkdownTokenKind: Sendable, Equatable {
+    case italic
+    case boldItalic
+    case bold
+    case link
+    case wikiLink
+    case heading
+    case codeBlock
+    case inlineCode
+    case blockLatex
+    case inlineLatex
+    case imageEmbed
+}
+
+public struct MarkdownToken: Sendable, Equatable {
+    public let kind: MarkdownTokenKind
+    public let range: NSRange
+    public let contentRange: NSRange
+    public let markerRanges: [NSRange]
+
+    public init(
+        kind: MarkdownTokenKind,
+        range: NSRange,
+        contentRange: NSRange,
+        markerRanges: [NSRange]
+    ) {
+        self.kind = kind
+        self.range = range
+        self.contentRange = contentRange
+        self.markerRanges = markerRanges
+    }
+}
+
+extension MarkdownToken {
+    public func standaloneParagraphRange(in text: NSString) -> NSRange? {
+        let paragraphRange = text.paragraphRange(for: range)
+        let paragraphText = text.substring(with: paragraphRange) as NSString
+        let tokenRelativeRange = NSRange(
+            location: range.location - paragraphRange.location,
+            length: range.length
+        )
+        let mutableParagraph = paragraphText.mutableCopy() as! NSMutableString
+        mutableParagraph.replaceCharacters(in: tokenRelativeRange, with: "")
+        return mutableParagraph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? paragraphRange : nil
+    }
+
+    public func containsSelectionOrStandaloneParagraph(_ selectionLocation: Int, in text: NSString) -> Bool {
+        let start = range.location
+        let end = NSMaxRange(range) - 1
+        if selectionLocation >= start && selectionLocation <= end {
+            return true
+        }
+
+        guard let paragraphRange = standaloneParagraphRange(in: text) else {
+            return false
+        }
+        let paragraphEnd = NSMaxRange(paragraphRange)
+        let isAtLastParagraphEnd = selectionLocation == text.length && paragraphEnd == text.length
+        return (selectionLocation >= paragraphRange.location && selectionLocation < paragraphEnd)
+            || isAtLastParagraphEnd
+    }
+}
