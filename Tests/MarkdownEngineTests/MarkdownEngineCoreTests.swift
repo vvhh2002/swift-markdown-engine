@@ -413,6 +413,49 @@ struct MarkdownEngineCoreTests {
         #expect(headerEdit.selectedRange == NSRange(location: NSMaxRange(delimiterRange) + 4, length: 0))
     }
 
+    @Test func tableEditingRulesInsertRowsAboveAndDeleteRows() throws {
+        let text = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        | B | 2 |
+        """
+        let nsText = text as NSString
+        let twoRange = nsText.range(of: "2")
+        let bRowRange = nsText.range(of: "| B | 2 |")
+
+        let insertAbove = try #require(MarkdownTableEditingRules.insertRowAboveEdit(
+            for: text,
+            selectedRange: twoRange
+        ))
+
+        #expect(insertAbove.range == NSRange(location: bRowRange.location, length: 0))
+        #expect(insertAbove.replacement == "|  |  |\n")
+        #expect(insertAbove.selectedRange == NSRange(location: bRowRange.location + 6, length: 0))
+
+        let headerEdit = try #require(MarkdownTableEditingRules.insertRowAboveEdit(
+            for: text,
+            selectedRange: nsText.range(of: "Name")
+        ))
+        let delimiterRange = nsText.range(of: "| --- | --- |")
+        #expect(headerEdit.range == NSRange(location: NSMaxRange(delimiterRange), length: 0))
+
+        let oneRange = nsText.range(of: "1")
+        let aRowRange = nsText.range(of: "| A | 1 |")
+        let deleteRow = try #require(MarkdownTableEditingRules.deleteRowEdit(
+            for: text,
+            selectedRange: oneRange
+        ))
+
+        #expect(deleteRow.range == NSRange(location: aRowRange.location - 1, length: aRowRange.length + 1))
+        #expect(deleteRow.replacement == "")
+        #expect(deleteRow.selectedRange == NSRange(
+            location: twoRange.location - deleteRow.range.length,
+            length: twoRange.length
+        ))
+        #expect(MarkdownTableEditingRules.deleteRowEdit(for: text, selectedRange: nsText.range(of: "Name")) == nil)
+    }
+
     @Test func tableEditingRulesDeleteEmptyBodyRows() throws {
         let text = """
         | Name | Count |
@@ -655,6 +698,43 @@ struct MarkdownEngineCoreTests {
             affectedRange: emptyCellStorageRange,
             replacement: ""
         ) == nil)
+    }
+
+    @Test func tableRowRulesProjectThroughWysiwygDisplayState() throws {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "| Name | Count |\n| --- | --- |\n| A | 1 |\n| B | 2 |",
+            mode: .wysiwyg
+        )
+        let display = state.display as NSString
+        let twoStorageRange = state.storageRange(forDisplayRange: display.range(of: "2"))
+
+        let insertAbove = try #require(MarkdownTableEditingRules.insertRowAboveEdit(
+            for: state.storage,
+            selectedRange: twoStorageRange
+        ))
+        let insertedState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: insertAbove.range, with: insertAbove.replacement),
+            mode: .wysiwyg
+        )
+        let insertedDisplaySelection = insertedState.displayRange(forStorageRange: insertAbove.selectedRange)
+        let emptyRowDisplay = "\n\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\nB\t2"
+        let emptyRowRange = (insertedState.display as NSString).range(of: emptyRowDisplay)
+
+        #expect(insertedState.display.contains(emptyRowDisplay))
+        #expect(insertedDisplaySelection == NSRange(location: emptyRowRange.location + 3, length: 0))
+
+        let oneStorageRange = state.storageRange(forDisplayRange: display.range(of: "1"))
+        let deleteRow = try #require(MarkdownTableEditingRules.deleteRowEdit(
+            for: state.storage,
+            selectedRange: oneStorageRange
+        ))
+        let deletedState = MarkdownDisplayService.makeDisplayState(
+            from: (state.storage as NSString).replacingCharacters(in: deleteRow.range, with: deleteRow.replacement),
+            mode: .wysiwyg
+        )
+
+        #expect(deletedState.display == "Name\tCount\nB\t2")
+        #expect(deletedState.displayRange(forStorageRange: deleteRow.selectedRange) == (deletedState.display as NSString).range(of: "2"))
     }
 
     @Test func tableColumnRulesProjectThroughWysiwygDisplayState() throws {

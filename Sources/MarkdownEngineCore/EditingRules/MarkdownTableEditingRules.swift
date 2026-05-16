@@ -46,6 +46,63 @@ public enum MarkdownTableEditingRules {
         )
     }
 
+    public static func insertRowAboveEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange),
+              let row = located.structure.rows.first(where: { $0.index == located.cell.rowIndex }) else {
+            return nil
+        }
+
+        if located.cell.rowIndex == 0 {
+            return appendRowEdit(
+                after: located.structure,
+                at: NSMaxRange(located.structure.delimiterRange),
+                selectedColumn: located.cell.columnIndex
+            )
+        }
+
+        return prependRowEdit(
+            before: row,
+            in: located.structure,
+            selectedColumn: located.cell.columnIndex
+        )
+    }
+
+    public static func deleteRowEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange),
+              located.cell.rowIndex > 0,
+              let row = located.structure.rows.first(where: { $0.index == located.cell.rowIndex }) else {
+            return nil
+        }
+
+        let deletionRange = rowDeletionRange(for: row, in: nsText)
+        return MarkdownTextEdit(
+            range: deletionRange,
+            replacement: "",
+            selectedRange: selectedCellAfterDeleting(
+                row: row,
+                column: located.cell.columnIndex,
+                structure: located.structure,
+                deletionRange: deletionRange
+            )
+        )
+    }
+
     public static func insertColumnAfterEdit(
         for text: String,
         selectedRange: NSRange
@@ -358,12 +415,37 @@ public enum MarkdownTableEditingRules {
         )
     }
 
+    private static func prependRowEdit(
+        before row: MarkdownTableRow,
+        in structure: MarkdownTableStructure,
+        selectedColumn: Int
+    ) -> MarkdownTextEdit? {
+        let columnCount = max(structure.columns.count, structure.rows.first?.cells.count ?? 0)
+        guard columnCount > 0 else { return nil }
+
+        let replacement = "\(emptyBodyRow(columnCount: columnCount))\n"
+        let selectedColumn = max(0, min(selectedColumn, columnCount - 1))
+
+        return MarkdownTextEdit(
+            range: NSRange(location: row.range.location, length: 0),
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: row.range.location + emptyBodyCellContentOffsetWithoutLeadingNewline(column: selectedColumn),
+                length: 0
+            )
+        )
+    }
+
     private static func emptyBodyRow(columnCount: Int) -> String {
         "| \(Array(repeating: "", count: columnCount).joined(separator: " | ")) |"
     }
 
     private static func emptyBodyCellContentOffset(column: Int) -> Int {
         ("\n" as NSString).length + ((column + 1) * 3)
+    }
+
+    private static func emptyBodyCellContentOffsetWithoutLeadingNewline(column: Int) -> Int {
+        (column + 1) * 3
     }
 
     private static func rowDeletionRange(for row: MarkdownTableRow, in text: NSString) -> NSRange {
