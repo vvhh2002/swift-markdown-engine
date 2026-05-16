@@ -847,7 +847,7 @@ struct MarkdownEngineCoreTests {
     }
 
     @Test func stylePlannerEmitsUnderscoreEmphasisAndStrikethroughStyles() {
-        let text = "__bold__ _italic_ ~~strike~~"
+        let text = "__bold__ _italic_ ***both*** ~~strike~~"
         let plans = MarkdownStylePlanner.makePlan(text: text)
 
         #expect(plans.contains {
@@ -859,7 +859,11 @@ struct MarkdownEngineCoreTests {
                 && $0.styles.contains(.font(.italic))
         })
         #expect(plans.contains {
-            $0.range == NSRange(location: 20, length: 6)
+            $0.range == NSRange(location: 21, length: 4)
+                && $0.styles.contains(.font(.boldItalic))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 31, length: 6)
                 && $0.styles.contains(.strikethrough)
         })
     }

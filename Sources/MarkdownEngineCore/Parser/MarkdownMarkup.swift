@@ -182,6 +182,7 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
     case inlineCode
     case emphasis
     case strong
+    case strongEmphasis
     case strikethrough
     case footnoteDefinition(id: String)
     case footnoteReference(id: String)
@@ -291,7 +292,7 @@ public extension MarkdownMarkupVisitor {
             return visitTableRow(node)
         case .tableCell:
             return visitTableCell(node)
-        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong,
+        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong, .strongEmphasis,
              .strikethrough, .footnoteDefinition, .footnoteReference, .latexBlock, .latexInline:
             return visitInline(node)
         }
@@ -706,8 +707,10 @@ public enum MarkdownMarkupParser {
         switch token.kind {
         case .italic:
             kind = .emphasis
-        case .bold, .boldItalic:
+        case .bold:
             kind = .strong
+        case .boldItalic:
+            kind = .strongEmphasis
         case .strikethrough:
             kind = .strikethrough
         case .image:

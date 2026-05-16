@@ -133,6 +133,178 @@ private struct MarkdownStyleScope {
     }
 }
 
+private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
+    let nsText: NSString
+    let scope: MarkdownStyleScope
+    let configuration: MarkdownCoreConfiguration
+    let suppressedInlineRanges: [NSRange]
+    var plan: [StyledRangePlan] = []
+
+    mutating func defaultVisit(_ node: MarkdownMarkupNode) {
+        for child in node.children {
+            visit(child)
+        }
+    }
+
+    mutating func visitHeading(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              case .heading(let level) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.heading(level: level))]
+        ))
+        if let contentRange = node.contentRange {
+            plan.append(StyledRangePlan(range: contentRange, styles: [.font(.heading(level: level))]))
+        }
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.headingMarker, .font(.heading(level: level))]))
+        }
+        defaultVisit(node)
+    }
+
+    mutating func visitBlockQuote(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              case .blockQuote(let level) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.blockQuote(level: level))]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+        }
+        defaultVisit(node)
+    }
+
+    mutating func visitThematicBreak(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
+        ))
+    }
+
+    mutating func visitListItem(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              case .listItem(_, _, let indentLevel, let checked) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+
+        if configuration.lists.helpersEnabled {
+            plan.append(StyledRangePlan(
+                range: node.range,
+                styles: [.paragraph(.list(indentLevel: indentLevel, checked: checked))]
+            ))
+            if let checked {
+                if let checkboxRange = node.markerRanges.last {
+                    plan.append(StyledRangePlan(
+                        range: checkboxRange,
+                        styles: [.imageAttachment(.taskCheckbox(checked: checked))]
+                    ))
+                }
+            } else {
+                for markerRange in node.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            }
+        }
+        defaultVisit(node)
+    }
+
+    mutating func visitTable(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.table(.table), .spellingSuppressed]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.table(.delimiterRow), .mutedText, .font(.code)]))
+        }
+        defaultVisit(node)
+    }
+
+    mutating func visitTableHead(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else {
+            defaultVisit(node)
+            return
+        }
+        plan.append(StyledRangePlan(range: node.range, styles: [.table(.headerRow)]))
+        defaultVisit(node)
+    }
+
+    mutating func visitTableRow(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              case .tableRow(let index) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+        if index > 0 {
+            plan.append(StyledRangePlan(range: node.range, styles: [.table(.bodyRow(row: index))]))
+        }
+        defaultVisit(node)
+    }
+
+    mutating func visitTableCell(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              let contentRange = node.contentRange,
+              case .tableCell(let row, let column, let alignment) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+        let role: MarkdownTableRole = row == 0
+            ? .headerCell(column: column, alignment: alignment)
+            : .bodyCell(row: row, column: column, alignment: alignment)
+        plan.append(StyledRangePlan(range: contentRange, styles: [.table(role)]))
+        defaultVisit(node)
+    }
+
+    mutating func visitInline(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              !isSuppressedInline(node.range) else { return }
+
+        switch node.kind {
+        case .emphasis:
+            appendInlineFont(.italic, for: node)
+        case .strong:
+            appendInlineFont(.bold, for: node)
+        case .strongEmphasis:
+            appendInlineFont(.boldItalic, for: node)
+        case .strikethrough:
+            if let contentRange = node.contentRange {
+                plan.append(StyledRangePlan(range: contentRange, styles: [.strikethrough]))
+            }
+            appendMutedMarkers(for: node)
+        default:
+            break
+        }
+    }
+
+    private func isSuppressedInline(_ range: NSRange) -> Bool {
+        suppressedInlineRanges.contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
+    private mutating func appendInlineFont(_ font: FontRole, for node: MarkdownMarkupNode) {
+        if let contentRange = node.contentRange {
+            plan.append(StyledRangePlan(range: contentRange, styles: [.font(font)]))
+        }
+        appendMutedMarkers(for: node)
+    }
+
+    private mutating func appendMutedMarkers(for node: MarkdownMarkupNode) {
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.hiddenMarker)]))
+        }
+    }
+}
+
 public enum MarkdownStylePlanner {
     private static let linkDataDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
@@ -165,10 +337,14 @@ public enum MarkdownStylePlanner {
         )
         var plan: [StyledRangePlan] = []
 
-        appendHeadings(tokens: tokens, nsText: nsText, scope: scope, to: &plan)
-        appendBlockQuotes(text: text, tokens: tokens, nsText: nsText, scope: scope, to: &plan)
-        appendHorizontalRules(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
-        appendEmphasis(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
+        appendMarkupStyles(
+            markup: MarkdownMarkupParser.parse(text, tokens: tokens),
+            nsText: nsText,
+            codeTokens: codeTokens,
+            configuration: configuration,
+            scope: scope,
+            to: &plan
+        )
         appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
         appendWikiLinks(
             tokens: tokens,
@@ -208,11 +384,8 @@ public enum MarkdownStylePlanner {
             scope: scope,
             to: &plan
         )
-        appendTables(text: text, tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
-        appendListItems(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, scope: scope, to: &plan)
         appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
-        appendTaskCheckboxes(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, scope: scope, to: &plan)
         return plan
     }
 
@@ -253,82 +426,22 @@ public enum MarkdownStylePlanner {
         }
     }
 
-    private static func appendHeadings(
-        tokens: [MarkdownToken],
+    private static func appendMarkupStyles(
+        markup: MarkdownMarkupNode,
         nsText: NSString,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for token in tokens where token.kind == .heading && scope.includes(token.range) {
-            let level = token.markerRanges.first?.length ?? 1
-            plan.append(StyledRangePlan(range: nsText.paragraphRange(for: token.range), styles: [.paragraph(.heading(level: level))]))
-            plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.heading(level: level))]))
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.headingMarker, .font(.heading(level: level))]))
-            }
-        }
-    }
-
-    private static func appendBlockQuotes(
-        text: String,
-        tokens: [MarkdownToken],
-        nsText: NSString,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for token in tokens where token.kind == .blockQuote && scope.includes(token.range) {
-            let level = MarkdownTokenizer.blockQuoteLevel(from: token, in: text) ?? 1
-            plan.append(StyledRangePlan(
-                range: nsText.paragraphRange(for: token.range),
-                styles: [.paragraph(.blockQuote(level: level))]
-            ))
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-            }
-        }
-    }
-
-    private static func appendHorizontalRules(
-        tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
+        configuration: MarkdownCoreConfiguration,
         scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
-        let fencedCodeTokens = codeTokens.filter { $0.kind.isFencedCodeBlock }
-        for token in tokens where token.kind == .horizontalRule && scope.includes(token.range) {
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: fencedCodeTokens) { continue }
-            plan.append(StyledRangePlan(
-                range: token.range,
-                styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
-            ))
-        }
-    }
-
-    private static func appendEmphasis(
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for token in tokens {
-            guard scope.includes(token.range) else { continue }
-            guard !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else { continue }
-            switch token.kind {
-            case .bold:
-                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.bold)]))
-            case .italic:
-                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.italic)]))
-            case .boldItalic:
-                plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.boldItalic)]))
-            case .strikethrough:
-                plan.append(StyledRangePlan(range: token.contentRange, styles: [.strikethrough]))
-            default:
-                continue
-            }
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.hiddenMarker)]))
-            }
-        }
+        var collector = MarkdownMarkupStyleCollector(
+            nsText: nsText,
+            scope: scope,
+            configuration: configuration,
+            suppressedInlineRanges: codeTokens.map(\.range)
+        )
+        collector.visit(markup)
+        plan.append(contentsOf: collector.plan)
     }
 
     private static func appendAutoLinks(
@@ -465,99 +578,6 @@ public enum MarkdownStylePlanner {
                 }
             default:
                 continue
-            }
-        }
-    }
-
-    private static func appendTaskCheckboxes(
-        text: String,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        configuration: MarkdownCoreConfiguration,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        guard configuration.lists.helpersEnabled else { return }
-        for token in tokens where token.kind == .taskListItem {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard let item = MarkdownTokenizer.taskListItem(from: token, in: text) else { continue }
-            plan.append(StyledRangePlan(
-                range: token.range,
-                styles: [.paragraph(.list(indentLevel: item.indentLevel, checked: item.checked))]
-            ))
-            plan.append(StyledRangePlan(
-                range: item.checkboxRange,
-                styles: [.imageAttachment(.taskCheckbox(checked: item.checked))]
-            ))
-        }
-    }
-
-    private static func appendListItems(
-        text: String,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        configuration: MarkdownCoreConfiguration,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        guard configuration.lists.helpersEnabled else { return }
-        for token in tokens where token.kind == .listItem {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard let item = MarkdownTokenizer.listItem(from: token, in: text) else { continue }
-            plan.append(StyledRangePlan(
-                range: token.range,
-                styles: [.paragraph(.list(indentLevel: item.indentLevel, checked: nil))]
-            ))
-            plan.append(StyledRangePlan(range: item.markerRange, styles: [.mutedText]))
-        }
-    }
-
-    private static func appendTables(
-        text: String,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for token in tokens where token.kind == .table {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard let structure = MarkdownTokenizer.tableStructure(from: token, in: text) else { continue }
-
-            plan.append(StyledRangePlan(
-                range: token.range,
-                styles: [.table(.table), .spellingSuppressed]
-            ))
-            plan.append(StyledRangePlan(
-                range: structure.headerRange,
-                styles: [.table(.headerRow)]
-            ))
-            plan.append(StyledRangePlan(
-                range: structure.delimiterRange,
-                styles: [.table(.delimiterRow), .mutedText, .font(.code)]
-            ))
-
-            for row in structure.rows {
-                if row.index > 0 {
-                    plan.append(StyledRangePlan(
-                        range: row.range,
-                        styles: [.table(.bodyRow(row: row.index))]
-                    ))
-                }
-
-                for cell in row.cells {
-                    let alignment = structure.columns.first { $0.index == cell.columnIndex }?.alignment ?? .none
-                    let role: MarkdownTableRole = row.index == 0
-                        ? .headerCell(column: cell.columnIndex, alignment: alignment)
-                        : .bodyCell(row: row.index, column: cell.columnIndex, alignment: alignment)
-                    plan.append(StyledRangePlan(range: cell.contentRange, styles: [.table(role)]))
-                }
-            }
-
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.code)]))
             }
         }
     }
