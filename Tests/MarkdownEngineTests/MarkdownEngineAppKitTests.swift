@@ -83,6 +83,7 @@ struct MarkdownEngineAppKitTests {
         let listMenu = try #require(customMenu.items.first { $0.title == "Lists" }?.submenu)
         let listActions = listMenu.items.map(\.title)
 
+        #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
         #expect(tableActions.contains("Insert Row Above"))
         #expect(tableActions.contains("Insert Row Below"))
@@ -148,6 +149,39 @@ struct MarkdownEngineAppKitTests {
         #expect(coordinator.applyTaskCheckboxToggle(displayRange: textView.selectedRange(), in: textView))
         #expect(storageText == "- [x] todo")
         #expect(textView.string == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
+    }
+
+    @MainActor
+    @Test func appKitListEditNotificationAppliesCommandInWysiwyg() throws {
+        var storageText = "todo"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "todo"))
+        coordinator.textView = textView
+
+        coordinator.handleListNotification(Notification(
+            name: Notification.Name("list.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownListEditCommand.notificationUserInfoKey: MarkdownListEditCommand.task.rawValue
+            ]
+        ))
+
+        #expect(storageText == "- [ ] todo")
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
     }
 
     @MainActor

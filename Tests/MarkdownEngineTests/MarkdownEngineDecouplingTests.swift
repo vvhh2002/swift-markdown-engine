@@ -87,6 +87,7 @@ struct MarkdownEngineDecouplingTests {
         #expect(bus.applyBoldRequest == nil)
         #expect(bus.applyItalicRequest == nil)
         #expect(bus.applyHeadingRequest == nil)
+        #expect(bus.applyListRequest == nil)
         #expect(bus.applyTaskCheckboxToggleRequest == nil)
         #expect(bus.applyTableEditRequest == nil)
         #expect(bus.selectionBoldDidChange == nil)

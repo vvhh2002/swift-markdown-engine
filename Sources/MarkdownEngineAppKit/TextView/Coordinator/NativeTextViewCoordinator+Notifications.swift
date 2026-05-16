@@ -29,6 +29,15 @@ extension NativeTextViewCoordinator {
         didMarkdownHeading(item)
     }
 
+    @objc func handleListNotification(_ notification: Notification) {
+        guard let command = MarkdownListEditCommand(
+            userInfoValue: notification.userInfo?[MarkdownListEditCommand.notificationUserInfoKey]
+        ) else {
+            return
+        }
+        applyList(command: command, actionName: actionName(for: command))
+    }
+
     @objc func handleTaskCheckboxToggleNotification(_ notification: Notification) {
         guard let tv = textView else { return }
         applyTaskCheckboxToggle(displayRange: tv.selectedRange(), in: tv)
@@ -65,6 +74,17 @@ extension NativeTextViewCoordinator {
             return "Delete Table Column"
         case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
             return "Set Table Column Alignment"
+        }
+    }
+
+    private func actionName(for command: MarkdownListEditCommand) -> String {
+        switch command {
+        case .unordered:
+            return "Apply Bullet List"
+        case .ordered:
+            return "Apply Numbered List"
+        case .task:
+            return "Apply Task List"
         }
     }
 }

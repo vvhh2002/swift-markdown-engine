@@ -86,6 +86,7 @@ struct MarkdownEngineUIKitTests {
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
         let headingName = Notification.Name("format.heading.state")
+        let applyListName = Notification.Name("format.list.apply")
         let listName = Notification.Name("format.list.state")
         let taskName = Notification.Name("format.task")
         let taskAvailabilityName = Notification.Name("format.task.availability")
@@ -93,6 +94,7 @@ struct MarkdownEngineUIKitTests {
         let tableAvailabilityName = Notification.Name("format.table.availability")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyListRequest: applyListName,
             applyTaskCheckboxToggleRequest: taskName,
             applyTableEditRequest: tableName,
             selectionHeadingDidChange: headingName,
@@ -109,6 +111,7 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyListRequest == applyListName)
         #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
         #expect(services.bus.applyTableEditRequest == tableName)
         #expect(services.bus.selectionHeadingDidChange == headingName)
@@ -335,11 +338,14 @@ struct MarkdownEngineUIKitTests {
             suggestedActions: []
         ))
         let menuTitles = menu.children.compactMap { ($0 as? UIMenu)?.title }
+        let listMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Lists" })
+        let listActions = listMenu.children.compactMap { ($0 as? UIAction)?.title }
 
         #expect(menuTitles.contains("Format"))
         #expect(menuTitles.contains("Heading"))
         #expect(menuTitles.contains("Lists"))
         #expect(menuTitles.contains("Table"))
+        #expect(listActions.contains("Task List"))
     }
 
     @MainActor

@@ -1191,6 +1191,18 @@ struct MarkdownEngineCoreTests {
             replacement: "1. \t• item",
             selectedRange: NSRange(location: 3, length: 7)
         ))
+        #expect(try #require(MarkdownFormattingRules.applyList(
+            command: .task,
+            text: "item",
+            selectedRange: NSRange(location: 0, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 4),
+            replacement: "- [ ] item",
+            selectedRange: NSRange(location: 6, length: 4)
+        ))
+        #expect(MarkdownListEditCommand(userInfoValue: MarkdownListEditCommand.task) == .task)
+        #expect(MarkdownListEditCommand(userInfoValue: "ordered") == .ordered)
+        #expect(MarkdownListEditCommand(userInfoValue: "missing") == nil)
 
         #expect(MarkdownFormattingRules.isSelectionBold(
             text: "**hello**",

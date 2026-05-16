@@ -42,6 +42,7 @@ public struct MarkdownEditorBus: Sendable {
     public var applyBoldRequest: Notification.Name?
     public var applyItalicRequest: Notification.Name?
     public var applyHeadingRequest: Notification.Name?
+    public var applyListRequest: Notification.Name?
     public var applyTaskCheckboxToggleRequest: Notification.Name?
     public var applyTableEditRequest: Notification.Name?
     public var selectionBoldDidChange: Notification.Name?
@@ -57,6 +58,7 @@ public struct MarkdownEditorBus: Sendable {
         applyBoldRequest: Notification.Name? = nil,
         applyItalicRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
+        applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
@@ -71,6 +73,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyBoldRequest = applyBoldRequest
         self.applyItalicRequest = applyItalicRequest
         self.applyHeadingRequest = applyHeadingRequest
+        self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange

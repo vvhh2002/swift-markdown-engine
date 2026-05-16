@@ -50,6 +50,9 @@ extension NativeTextViewWrapper.Coordinator {
             let orderedItem = NSMenuItem(title: "Numbered", action: #selector(didMarkdownOrderedList(_:)), keyEquivalent: "")
             orderedItem.target = self
             listSubmenu.addItem(orderedItem)
+            let taskListItem = NSMenuItem(title: "Task List", action: #selector(didMarkdownTaskList(_:)), keyEquivalent: "")
+            taskListItem.target = self
+            listSubmenu.addItem(taskListItem)
             let taskItem = NSMenuItem(title: "Toggle Task", action: #selector(didMarkdownToggleTaskCheckbox(_:)), keyEquivalent: "")
             taskItem.target = self
             listSubmenu.addItem(taskItem)
@@ -193,41 +196,29 @@ extension NativeTextViewWrapper.Coordinator {
         applyHeading(level: sender.tag)
     }
 
-    private func applyList(prefix: String) {
+    func applyList(command: MarkdownListEditCommand, actionName: String) {
         guard let tv = textView else { return }
-        if applyWYSIWYGFormattingRule({ text, selection in
-            MarkdownFormattingRules.applyList(prefix: prefix, text: text, selectedRange: selection)
-        }, to: tv) {
+        let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
+            MarkdownFormattingRules.applyList(command: command, text: text, selectedRange: selection)
+        }
+        if applyWYSIWYGFormattingRule(makeEdit, to: tv, actionName: actionName) {
             return
         }
 
-        let nsText = tv.string as NSString
-        let selRange = tv.selectedRange()
-        let startLine = nsText.lineRange(for: selRange)
-        let originalLine = nsText.substring(with: startLine)
-        let lineText = originalLine.trimmingCharacters(in: .newlines)
-        var content = lineText
-        if content.hasPrefix(prefix) {
-            content = String(content.dropFirst(prefix.count))
-        }
-        let newLine = prefix + content
-        let suffix = originalLine.hasSuffix("\n") ? "\n" : ""
-        let replacement = newLine + suffix
-        if tv.shouldChangeText(in: startLine, replacementString: replacement) {
-            tv.replaceCharacters(in: startLine, with: replacement)
-            tv.didChangeText()
-            let newSel = NSRange(location: startLine.location + prefix.count, length: content.count)
-            tv.setSelectedRange(newSel)
-            DispatchQueue.main.async { self.text = tv.string }
-        }
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else { return }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
     }
 
     @objc func didMarkdownUnorderedList(_ sender: Any?) {
-        applyList(prefix: "\t• ")
+        applyList(command: .unordered, actionName: "Apply Bullet List")
     }
 
     @objc func didMarkdownOrderedList(_ sender: Any?) {
-        applyList(prefix: "1. ")
+        applyList(command: .ordered, actionName: "Apply Numbered List")
+    }
+
+    @objc func didMarkdownTaskList(_ sender: Any?) {
+        applyList(command: .task, actionName: "Apply Task List")
     }
 
     @objc func didMarkdownToggleTaskCheckbox(_ sender: Any?) {
@@ -419,7 +410,8 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         case #selector(didMarkdownHeading(_:)):
             return !isSelectionHeading(level: menuItem.tag, in: nsText, range: range)
         case #selector(didMarkdownUnorderedList(_:)),
-             #selector(didMarkdownOrderedList(_:)):
+             #selector(didMarkdownOrderedList(_:)),
+             #selector(didMarkdownTaskList(_:)):
             return !isSelectionList(in: nsText, range: range)
         case #selector(didMarkdownToggleTaskCheckbox(_:)):
             return canToggleTaskCheckbox(in: tv)

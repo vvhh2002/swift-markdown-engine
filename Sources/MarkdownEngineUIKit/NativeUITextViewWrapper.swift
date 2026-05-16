@@ -241,6 +241,23 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyListRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView,
+                          let command = MarkdownListEditCommand(
+                            userInfoValue: notification.userInfo?[MarkdownListEditCommand.notificationUserInfoKey]
+                          ) else { return }
+                    self.applyFormattingRule({ text, selection in
+                        MarkdownFormattingRules.applyList(command: command, text: text, selectedRange: selection)
+                    }, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyTaskCheckboxToggleRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -1118,6 +1135,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 guard let self, let textView else { return }
                 self.applyFormattingRule(MarkdownFormattingRules.applyOrderedList, to: textView)
             }
+            let taskList = UIAction(
+                title: "Task List",
+                image: UIImage(systemName: "checklist")
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyFormattingRule({ text, selection in
+                    MarkdownFormattingRules.applyList(command: .task, text: text, selectedRange: selection)
+                }, to: textView)
+            }
             let toggleTask = UIAction(
                 title: "Toggle Task",
                 image: UIImage(systemName: "checklist"),
@@ -1131,7 +1157,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
             let listMenu = UIMenu(
                 title: "Lists",
-                children: [bullet, numbered, toggleTask]
+                children: [bullet, numbered, taskList, toggleTask]
             )
 
             let tableAvailability = MarkdownTableEditingRules.availability(

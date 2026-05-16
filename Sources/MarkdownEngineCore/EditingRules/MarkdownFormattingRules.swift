@@ -35,6 +35,26 @@ public enum MarkdownListSelectionKind: String, Sendable, Equatable {
     case task
 }
 
+public enum MarkdownListEditCommand: String, Sendable, Equatable, Hashable, CaseIterable {
+    case unordered
+    case ordered
+    case task
+
+    public static let notificationUserInfoKey = "command"
+
+    public init?(userInfoValue value: Any?) {
+        if let command = value as? MarkdownListEditCommand {
+            self = command
+            return
+        }
+        guard let rawValue = value as? String,
+              let command = MarkdownListEditCommand(rawValue: rawValue) else {
+            return nil
+        }
+        self = command
+    }
+}
+
 public struct MarkdownListSelectionState: Sendable, Equatable {
     public static let notificationUserInfoKey = "listSelectionState"
     public static let isListUserInfoKey = "isList"
@@ -60,6 +80,7 @@ public struct MarkdownListSelectionState: Sendable, Equatable {
 public enum MarkdownFormattingRules {
     public static let unorderedListPrefix = "\t• "
     public static let orderedListPrefix = "1. "
+    public static let taskListPrefix = "- [ ] "
 
     public static func toggleBold(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         toggleEmphasis(
@@ -121,6 +142,21 @@ public enum MarkdownFormattingRules {
 
     public static func applyOrderedList(text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
         applyList(prefix: orderedListPrefix, text: text, selectedRange: selectedRange)
+    }
+
+    public static func applyList(
+        command: MarkdownListEditCommand,
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        switch command {
+        case .unordered:
+            return applyUnorderedList(text: text, selectedRange: selectedRange)
+        case .ordered:
+            return applyOrderedList(text: text, selectedRange: selectedRange)
+        case .task:
+            return applyList(prefix: taskListPrefix, text: text, selectedRange: selectedRange)
+        }
     }
 
     public static func applyList(prefix: String, text: String, selectedRange: NSRange) -> MarkdownTextEdit? {
