@@ -77,7 +77,8 @@ Core models so UIKit can drive the same autocomplete/rename flows as AppKit.
 UIKit also follows the AppKit spelling/autocorrection suppression policy while
 the caret is inside code, LaTeX, links, wiki-links, or image embeds. The UIKit
 edit menu exposes the same Markdown formatting groups as the macOS context
-menu, backed by Core formatting rules.
+menu, backed by Core formatting rules. UIKit also exposes a SwiftUI
+`CodeBlockButton` overlay view matching the macOS embedder API.
 
 `MarkdownEngineCodeBlocks` now builds platform bridges conditionally: the
 existing AppKit bridge keeps the macOS `SyntaxHighlighter` API, while UIKit
@@ -91,7 +92,7 @@ renderer that returns `UIImage` attachments for iPadOS.
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
 TextKit 2 custom drawing fragments, macOS-level image/LaTeX layout fidelity,
-or pixel-perfect code block overlay buttons.
+or pixel-perfect code block overlay placement.
 
 ## Products
 

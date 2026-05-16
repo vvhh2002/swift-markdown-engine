@@ -180,6 +180,17 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitExposesCodeBlockButtonOverlay() {
+        let selection = CodeBlockSelection(
+            id: 1,
+            rect: CGRect(x: 10, y: 20, width: 200, height: 80),
+            language: "swift",
+            code: "let value = 1"
+        )
+        _ = CodeBlockButton(selection: selection) {}
+    }
+
+    @MainActor
     @Test func uiKitCoordinatorSuppressesAutocorrectionInsideTechnicalTokens() {
         var storageText = ""
         var isWikiLinkActive = false
