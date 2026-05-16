@@ -137,17 +137,15 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     private var hasCodeBlockBackground: Bool {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
-        let bgColor = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor
-        guard let bgColor else { return false }
-        return isCodeBlockBackgroundColor(bgColor)
+        return ts.attribute(.markdownCodeBlock, at: range.location, effectiveRange: nil) != nil
     }
 
     private func drawCodeBlockBackground(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        // Only fenced code-block fragments get the full-width fill (first char must carry the code background).
-        guard let color = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor,
-              isCodeBlockBackgroundColor(color) else { return }
+        guard ts.attribute(.markdownCodeBlock, at: range.location, effectiveRange: nil) != nil else { return }
+        let color = (ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor)
+            ?? codeBlockBackgroundColor()
 
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
 
@@ -229,17 +227,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return rects
     }
 
-    private func isCodeBlockBackgroundColor(_ color: NSColor) -> Bool {
+    private func codeBlockBackgroundColor() -> NSColor {
         let highlighter = (textLayoutManager?.textContainer?.textView as? NativeTextView)?
             .configuration.services.syntaxHighlighter
             ?? PlainTextSyntaxHighlighter()
-        let currentBg = highlighter.backgroundColor()
-        guard let colorRGB = color.usingColorSpace(.deviceRGB),
-              let currentBgRGB = currentBg.usingColorSpace(.deviceRGB) else { return false }
-        let tolerance: CGFloat = 0.03
-        return abs(colorRGB.redComponent - currentBgRGB.redComponent) < tolerance &&
-               abs(colorRGB.greenComponent - currentBgRGB.greenComponent) < tolerance &&
-               abs(colorRGB.blueComponent - currentBgRGB.blueComponent) < tolerance
+        return highlighter.backgroundColor()
     }
 
     // MARK: - Tables

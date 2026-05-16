@@ -19,6 +19,7 @@ extension NSAttributedString.Key {
     public static let markdownTable = NSAttributedString.Key("MarkdownTable")
     public static let markdownTableHeader = NSAttributedString.Key("MarkdownTableHeader")
     public static let markdownTableBorderColor = NSAttributedString.Key("MarkdownTableBorderColor")
+    public static let markdownCodeBlock = NSAttributedString.Key("MarkdownCodeBlock")
 }
 
 public enum MarkdownTokenKind: Sendable, Equatable {

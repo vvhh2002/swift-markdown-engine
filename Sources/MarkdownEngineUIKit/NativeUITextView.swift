@@ -25,6 +25,7 @@ public final class NativeUITextView: UITextView {
     }
 
     public override func draw(_ rect: CGRect) {
+        drawCodeBlockBackgrounds(in: rect)
         drawTableBackgrounds(in: rect)
         super.draw(rect)
         drawHorizontalRules(in: rect)
@@ -407,6 +408,48 @@ public final class NativeUITextView: UITextView {
     private func tableStrokeWidth() -> CGFloat {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         return max(1.0 / scale, 0.5)
+    }
+
+    private func drawCodeBlockBackgrounds(in rect: CGRect) {
+        guard textStorage.length > 0 else { return }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        guard glyphRange.length > 0 else { return }
+        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        guard characterRange.length > 0 else { return }
+
+        var drawnLineStarts = Set<Int>()
+        textStorage.enumerateAttribute(.markdownCodeBlock, in: characterRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let visibleCharacterRange = NSIntersectionRange(characterRange, attrRange)
+            guard visibleCharacterRange.length > 0 else { return }
+            let codeGlyphRange = layoutManager.glyphRange(
+                forCharacterRange: visibleCharacterRange,
+                actualCharacterRange: nil
+            )
+            guard codeGlyphRange.length > 0 else { return }
+            let color = (textStorage.attribute(.backgroundColor, at: visibleCharacterRange.location, effectiveRange: nil) as? UIColor)
+                ?? markdownConfiguration.theme.codeBlockBackground
+
+            layoutManager.enumerateLineFragments(forGlyphRange: codeGlyphRange) { _, usedRect, _, lineGlyphRange, _ in
+                guard NSIntersectionRange(codeGlyphRange, lineGlyphRange).length > 0,
+                      !drawnLineStarts.contains(lineGlyphRange.location) else {
+                    return
+                }
+                drawnLineStarts.insert(lineGlyphRange.location)
+                let rowRect = CGRect(
+                    x: textContainerInset.left,
+                    y: textContainerInset.top + usedRect.minY,
+                    width: textContainer.size.width,
+                    height: max(usedRect.height, ceil(baseMarkdownFont.lineHeight))
+                ).integral
+                guard rowRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { return }
+                color.setFill()
+                UIBezierPath(rect: rowRect).fill()
+            }
+        }
     }
 
     private func drawHorizontalRules(in rect: CGRect) {

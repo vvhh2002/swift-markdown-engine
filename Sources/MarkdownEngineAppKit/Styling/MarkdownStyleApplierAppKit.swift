@@ -136,6 +136,9 @@ public enum MarkdownStyleApplierAppKit {
                     layoutBridge: layoutBridge,
                     configuration: configuration
                 )
+                if role == .codeBlock {
+                    attrs[.markdownCodeBlock] = true
+                }
                 if case .blockQuote(let level) = role {
                     attrs[.blockQuoteLevel] = max(level, 1)
                     attrs[.blockQuoteBarColor] = configuration.theme.mutedText

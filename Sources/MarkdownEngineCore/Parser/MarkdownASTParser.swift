@@ -92,7 +92,13 @@ enum MarkdownASTParser {
         let sourceMap = MarkdownSourceMap(text: text)
         let fullRange = NSRange(location: 0, length: nsText.length)
 
-        let codeNodes = fencedCodeBlockNodes(in: text, sourceMap: sourceMap)
+        let fencedCodeNodes = fencedCodeBlockNodes(in: text, sourceMap: sourceMap)
+        let indentedCodeNodes = indentedCodeBlockNodes(
+            in: text,
+            excluding: fencedCodeNodes,
+            sourceMap: sourceMap
+        )
+        let codeNodes = (fencedCodeNodes + indentedCodeNodes).sorted(by: sourceOrder)
         let blockLatexNodes = blockLatexNodes(in: text, excluding: codeNodes, sourceMap: sourceMap)
         let suppressedBlocks = codeNodes + blockLatexNodes
         let inlineNodes = inlineNodes(in: text, excluding: suppressedBlocks, sourceMap: sourceMap)
@@ -214,6 +220,103 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             )
         }
+    }
+
+    private static func indentedCodeBlockNodes(
+        in text: String,
+        excluding excludedNodes: [MarkdownMarkupNode],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        let nsText = text as NSString
+        let lines = sourceLines(in: nsText)
+        let excludedRanges = excludedNodes.map(\.range)
+        var nodes: [MarkdownMarkupNode] = []
+        var index = 0
+
+        while index < lines.count {
+            if rangeOverlaps(lines[index].contentRange, excludedRanges) {
+                index += 1
+                continue
+            }
+            guard indentationMarkerRange(in: lines[index]) != nil else {
+                index += 1
+                continue
+            }
+
+            var blockLines: [SourceLine] = []
+            var lastIndentedLineIndex = -1
+            var cursor = index
+            while cursor < lines.count {
+                let line = lines[cursor]
+                if rangeOverlaps(line.contentRange, excludedRanges) { break }
+                if indentationMarkerRange(in: line) != nil {
+                    blockLines.append(line)
+                    lastIndentedLineIndex = blockLines.count - 1
+                    cursor += 1
+                    continue
+                }
+                if line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    blockLines.append(line)
+                    cursor += 1
+                    continue
+                }
+                break
+            }
+
+            if lastIndentedLineIndex >= 0 {
+                let meaningfulLines = Array(blockLines.prefix(lastIndentedLineIndex + 1))
+                if let node = indentedCodeBlockNode(from: meaningfulLines, sourceMap: sourceMap) {
+                    nodes.append(node)
+                }
+            }
+            index = max(cursor, index + 1)
+        }
+
+        return nodes
+    }
+
+    private static func indentedCodeBlockNode(
+        from lines: [SourceLine],
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        guard let first = lines.first,
+              let last = lines.last,
+              let firstMarker = indentationMarkerRange(in: first) else {
+            return nil
+        }
+        let markerRanges = lines.compactMap(indentationMarkerRange)
+        let range = NSRange(
+            location: first.contentRange.location,
+            length: NSMaxRange(last.contentRange) - first.contentRange.location
+        )
+        let contentStart = NSMaxRange(firstMarker)
+        let contentRange = NSRange(
+            location: contentStart,
+            length: max(0, NSMaxRange(last.contentRange) - contentStart)
+        )
+        return makeNode(
+            kind: .codeBlock(language: nil),
+            range: range,
+            contentRange: contentRange,
+            markerRanges: markerRanges,
+            sourceMap: sourceMap
+        )
+    }
+
+    private static func indentationMarkerRange(in line: SourceLine) -> NSRange? {
+        guard line.contentRange.length > 0 else { return nil }
+        let fullRange = NSRange(location: 0, length: (line.text as NSString).length)
+        if listItemRegex.firstMatch(in: line.text, options: [], range: fullRange) != nil ||
+            taskListRegex.firstMatch(in: line.text, options: [], range: fullRange) != nil {
+            return nil
+        }
+        if line.text.hasPrefix("\t") {
+            return NSRange(location: line.contentRange.location, length: 1)
+        }
+        if line.text.hasPrefix("    ") {
+            return NSRange(location: line.contentRange.location, length: 4)
+        }
+        return nil
     }
 
     private static func blockLatexNodes(

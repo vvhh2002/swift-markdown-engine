@@ -106,6 +106,28 @@ struct MarkdownEngineAppKitTests {
         #expect(paragraph.headIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 3)
     }
 
+    @Test func appKitStyleApplierMarksCodeBlockParagraphsForCustomDrawing() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: 16),
+                    styles: [.paragraph(.codeBlock), .codeBlockBackground]
+                )
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: .default
+        )
+        let firstAttrs = try #require(attrs.first?.attributes)
+
+        #expect(firstAttrs[.markdownCodeBlock] as? Bool == true)
+        #expect(firstAttrs[.backgroundColor] is NSColor)
+        #expect(firstAttrs[.paragraphStyle] is NSParagraphStyle)
+    }
+
     @Test func appKitStyleApplierCompensatesWYSIWYGListIndentWhitespace() throws {
         let baseFont = NSFont.systemFont(ofSize: 14)
         let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)

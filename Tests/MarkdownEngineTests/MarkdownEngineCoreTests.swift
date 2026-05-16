@@ -784,6 +784,43 @@ struct MarkdownEngineCoreTests {
         #expect(edited.display == "\tName\tTotal\n\tA\t1")
     }
 
+    @Test func markupParserParsesIndentedCodeBlocks() throws {
+        let source = """
+        Intro
+
+            // Some comments
+            line 1 of code
+            line 2 of code
+
+        After
+        """
+        let document = MarkdownMarkupParser.parse(source)
+        let codeNode = try #require(document.firstDescendant {
+            if case .codeBlock(let language) = $0.kind {
+                return language == nil
+                    && (source as NSString).substring(with: $0.range).contains("// Some comments")
+            }
+            return false
+        })
+        let token = try #require(MarkdownTokenizer.parseTokens(in: source).first {
+            $0.kind == .codeBlock && $0.range == codeNode.range
+        })
+        let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let display = state.display as NSString
+        let codeRange = display.range(of: "// Some comments\nline 1 of code\nline 2 of code")
+        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+
+        #expect(token.markerRanges.count == 3)
+        #expect(codeNode.markerRanges.count == 3)
+        #expect(codeRange.location != NSNotFound)
+        #expect(!state.display.contains("    // Some comments"))
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, codeRange).length > 0
+                && $0.styles.contains(.paragraph(.codeBlock))
+                && $0.styles.contains(.codeBlockBackground)
+        })
+    }
+
     @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "# Title\n\n**bold** and [site](https://example.com)",
@@ -2658,6 +2695,10 @@ struct MarkdownEngineCoreTests {
         #expect(nodes.contains { $0.kind == .emphasis })
         #expect(nodes.contains { $0.kind == .strikethrough })
         #expect(nodes.contains { $0.kind == .inlineCode })
+        #expect(nodes.filter {
+            if case .codeBlock = $0.kind { return true }
+            return false
+        }.count >= 3)
         #expect(nodes.contains { $0.kind == .codeBlock(language: nil) })
         #expect(nodes.contains { $0.kind == .codeBlock(language: "js") })
         #expect(nodes.contains { node in

@@ -74,8 +74,8 @@ public protocol SyntaxHighlighter: Sendable {
     var appearanceDidChangeNotification: Notification.Name? { get }
 }
 
-/// Default highlighter that produces no highlighting and supplies a
-/// basic system monospace font on a transparent background.
+/// Default highlighter that produces no token colors and supplies a
+/// basic system monospace font on a native code-block background.
 public struct PlainTextSyntaxHighlighter: SyntaxHighlighter {
     public init() {}
 
@@ -84,7 +84,10 @@ public struct PlainTextSyntaxHighlighter: SyntaxHighlighter {
     }
 
     public func backgroundColor() -> NSColor {
-        NSColor.textBackgroundColor.withAlphaComponent(0)
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(calibratedWhite: isDark ? 0.13 : 0.95, alpha: 1.0)
+        }
     }
 
     public func highlight(code: String, language: String?) -> NSAttributedString? {
