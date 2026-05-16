@@ -8,6 +8,7 @@
 import Foundation
 
 public enum MarkdownTableEditCommand: String, Sendable, Equatable, Hashable, CaseIterable {
+    case insertTable
     case insertRowAbove
     case insertRowBelow
     case deleteRow
@@ -119,6 +120,8 @@ public enum MarkdownTableEditingRules {
         command: MarkdownTableEditCommand
     ) -> MarkdownTextEdit? {
         switch command {
+        case .insertTable:
+            return insertTableEdit(for: text, selectedRange: selectedRange)
         case .insertRowAbove:
             return insertRowAboveEdit(for: text, selectedRange: selectedRange)
         case .insertRowBelow:
@@ -138,6 +141,43 @@ public enum MarkdownTableEditingRules {
         case .alignColumnRight:
             return setColumnAlignmentEdit(for: text, selectedRange: selectedRange, alignment: .right)
         }
+    }
+
+    public static func insertTableEdit(
+        for text: String,
+        selectedRange: NSRange,
+        columnCount: Int = 3,
+        bodyRowCount: Int = 1
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.length >= 0,
+              selectedRange.location <= nsText.length,
+              NSMaxRange(selectedRange) <= nsText.length else {
+            return nil
+        }
+
+        let columnCount = max(2, columnCount)
+        let bodyRowCount = max(1, bodyRowCount)
+        let headers = (1...columnCount).map { "Column \($0)" }
+        let headerLine = "| " + headers.joined(separator: " | ") + " |"
+        let delimiterLine = "| " + Array(repeating: "---", count: columnCount).joined(separator: " | ") + " |"
+        let bodyLine = "| " + Array(repeating: "", count: columnCount).joined(separator: " | ") + " |"
+        let table = ([headerLine, delimiterLine] + Array(repeating: bodyLine, count: bodyRowCount)).joined(separator: "\n")
+
+        let prefix = needsLeadingBlockSeparator(in: nsText, at: selectedRange.location) ? "\n" : ""
+        let suffix = needsTrailingBlockSeparator(in: nsText, after: NSMaxRange(selectedRange)) ? "\n" : ""
+        let replacement = prefix + table + suffix
+        let selection = NSRange(
+            location: selectedRange.location + (prefix as NSString).length + 2,
+            length: ("Column 1" as NSString).length
+        )
+
+        return MarkdownTextEdit(
+            range: selectedRange,
+            replacement: replacement,
+            selectedRange: selection
+        )
     }
 
     public static func nextCellEdit(
@@ -668,5 +708,19 @@ public enum MarkdownTableEditingRules {
 
     private static func contains(_ location: Int, inInclusiveRange range: NSRange) -> Bool {
         location >= range.location && location <= NSMaxRange(range)
+    }
+
+    private static func needsLeadingBlockSeparator(in text: NSString, at location: Int) -> Bool {
+        guard location > 0, location <= text.length else { return false }
+        return !isLineEnding(text.character(at: location - 1))
+    }
+
+    private static func needsTrailingBlockSeparator(in text: NSString, after location: Int) -> Bool {
+        guard location >= 0, location < text.length else { return false }
+        return !isLineEnding(text.character(at: location))
+    }
+
+    private static func isLineEnding(_ character: unichar) -> Bool {
+        character == 10 || character == 13
     }
 }

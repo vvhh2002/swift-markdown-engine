@@ -82,6 +82,10 @@ extension NativeTextViewWrapper.Coordinator {
 
             let tableItem = NSMenuItem(title: "Table", action: nil, keyEquivalent: "")
             let tableSubmenu = NSMenu(title: "Table")
+            let insertTableItem = NSMenuItem(title: "Insert Table", action: #selector(didMarkdownInsertTable(_:)), keyEquivalent: "")
+            insertTableItem.target = self
+            tableSubmenu.addItem(insertTableItem)
+            tableSubmenu.addItem(NSMenuItem.separator())
             let insertRowAboveItem = NSMenuItem(title: "Insert Row Above", action: #selector(didMarkdownInsertTableRowAbove(_:)), keyEquivalent: "")
             insertRowAboveItem.target = self
             tableSubmenu.addItem(insertRowAboveItem)
@@ -391,6 +395,10 @@ extension NativeTextViewWrapper.Coordinator {
         applyWikiLink(command: .remove, actionName: "Remove Wiki Link")
     }
 
+    @objc func didMarkdownInsertTable(_ sender: Any?) {
+        applyTableEdit(.insertTable, actionName: "Insert Table")
+    }
+
     @objc func didMarkdownInsertTableRowAbove(_ sender: Any?) {
         applyTableEdit(.insertRowAbove, actionName: "Insert Table Row")
     }
@@ -556,6 +564,8 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
             return !isSelectionList(in: nsText, range: range)
         case #selector(didMarkdownToggleTaskCheckbox(_:)):
             return canToggleTaskCheckbox(in: tv)
+        case #selector(didMarkdownInsertTable(_:)):
+            return true
         case #selector(didMarkdownInsertTableRowAbove(_:)):
             return canApplyTableEdit(.insertRowAbove, in: tv)
         case #selector(didMarkdownInsertTableRowBelow(_:)):

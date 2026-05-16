@@ -696,6 +696,8 @@ struct MarkdownEngineUIKitTests {
         let headingActions = headingMenu.children.compactMap { ($0 as? UIAction)?.title }
         let listMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Lists" })
         let listActions = listMenu.children.compactMap { ($0 as? UIAction)?.title }
+        let tableMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Table" })
+        let tableActions = tableMenu.children.compactMap { ($0 as? UIAction)?.title }
 
         #expect(menuTitles.contains("Format"))
         #expect(menuTitles.contains("Heading"))
@@ -709,6 +711,7 @@ struct MarkdownEngineUIKitTests {
         #expect(formatActions.contains("Remove Wiki Link"))
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
+        #expect(tableActions.contains("Insert Table"))
     }
 
     @MainActor

@@ -90,6 +90,8 @@ extension NativeTextViewCoordinator {
 
     private func actionName(for command: MarkdownTableEditCommand) -> String {
         switch command {
+        case .insertTable:
+            return "Insert Table"
         case .insertRowAbove, .insertRowBelow:
             return "Insert Table Row"
         case .deleteRow:

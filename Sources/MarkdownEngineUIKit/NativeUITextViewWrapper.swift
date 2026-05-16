@@ -1375,7 +1375,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 if destructive {
                     attributes.insert(.destructive)
                 }
-                if !tableAvailability.canApply(command) {
+                if command != .insertTable, !tableAvailability.canApply(command) {
                     attributes.insert(.disabled)
                 }
 
@@ -1411,6 +1411,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let tableMenu = UIMenu(
                 title: "Table",
                 children: [
+                    tableAction(title: "Insert Table", command: .insertTable),
                     tableAction(title: "Insert Row Above", command: .insertRowAbove),
                     tableAction(title: "Insert Row Below", command: .insertRowBelow),
                     tableAction(title: "Delete Row", command: .deleteRow, destructive: true),

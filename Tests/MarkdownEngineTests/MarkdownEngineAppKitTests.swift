@@ -188,12 +188,38 @@ struct MarkdownEngineAppKitTests {
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(listActions.contains("Toggle Task"))
+        #expect(tableActions.contains("Insert Table"))
         #expect(tableActions.contains("Insert Row Above"))
         #expect(tableActions.contains("Insert Row Below"))
         #expect(tableActions.contains("Delete Row"))
         #expect(tableActions.contains("Insert Column After"))
         #expect(tableActions.contains("Delete Column"))
         #expect(tableActions.contains("Alignment"))
+    }
+
+    @MainActor
+    @Test func appKitInsertTableMenuCommandCreatesTable() {
+        var storageText = "Intro"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+
+        let textView = NSTextView()
+        textView.string = storageText
+        textView.setSelectedRange(NSRange(location: (storageText as NSString).length, length: 0))
+        coordinator.textView = textView
+
+        coordinator.didMarkdownInsertTable(nil)
+
+        #expect(textView.string.hasPrefix("Intro\n| Column 1 | Column 2 | Column 3 |"))
+        #expect(textView.string.contains("\n| --- | --- | --- |"))
+        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "Column 1")
     }
 
     @MainActor

@@ -123,6 +123,27 @@ struct MarkdownEngineCoreTests {
         #expect((text as NSString).substring(with: footnote.contentRange) == "Footnote body")
     }
 
+    @Test func tokenizerParsesMultiRowGFMTableExample() throws {
+        let text = """
+        | Option | Description |
+        | ------ | ----------- |
+        | data   | path to data files to supply the data that will be passed into templates. |
+        | engine | engine to be used for processing templates. Handlebars is the default. |
+        | ext    | extension to be used for dest files. |
+        """
+        let table = try #require(MarkdownTokenizer.parseTokens(in: text).first { $0.kind == .table })
+        let structure = try #require(MarkdownTokenizer.tableStructure(from: table, in: text))
+
+        #expect(structure.columns.map(\.alignment) == [.none, .none])
+        #expect(structure.bodyRanges.count == 3)
+        #expect(structure.rows.count == 4)
+        #expect(structure.rows.allSatisfy { $0.cells.count == 2 })
+        #expect((text as NSString).substring(with: structure.rows[0].cells[0].contentRange) == "Option")
+        #expect((text as NSString).substring(with: structure.rows[1].cells[0].contentRange) == "data")
+        #expect((text as NSString).substring(with: structure.rows[2].cells[1].contentRange).contains("Handlebars"))
+        #expect((text as NSString).substring(with: structure.rows[3].cells[0].contentRange) == "ext")
+    }
+
     @Test func tokenizerDoesNotParseGFMBlocksInsideFencedCode() {
         let text = """
         ```markdown
@@ -630,9 +651,22 @@ struct MarkdownEngineCoreTests {
         let selectedRange = (text as NSString).range(of: "A")
 
         #expect(MarkdownTableEditCommand(userInfoValue: MarkdownTableEditCommand.insertRowBelow) == .insertRowBelow)
+        #expect(MarkdownTableEditCommand(userInfoValue: "insertTable") == .insertTable)
         #expect(MarkdownTableEditCommand(userInfoValue: "deleteColumn") == .deleteColumn)
         #expect(MarkdownTableEditCommand(userInfoValue: "alignColumnCenter") == .alignColumnCenter)
         #expect(MarkdownTableEditCommand(userInfoValue: "unknown") == nil)
+
+        let insertTable = try #require(MarkdownTableEditingRules.edit(
+            for: "Intro",
+            selectedRange: NSRange(location: 5, length: 0),
+            command: .insertTable
+        ))
+        let insertedTableText = ("Intro" as NSString).replacingCharacters(
+            in: insertTable.range,
+            with: insertTable.replacement
+        )
+        #expect(insertedTableText.hasPrefix("Intro\n| Column 1 | Column 2 | Column 3 |"))
+        #expect((insertedTableText as NSString).substring(with: insertTable.selectedRange) == "Column 1")
 
         let edit = try #require(MarkdownTableEditingRules.edit(
             for: text,
