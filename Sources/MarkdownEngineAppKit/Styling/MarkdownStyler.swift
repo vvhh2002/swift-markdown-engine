@@ -101,6 +101,7 @@ enum MarkdownStyler {
         activeTokenIndices: Set<Int>,
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         precomputedTokens: [MarkdownToken]? = nil,
+        precomputedDocument: MarkdownParsedDocument? = nil,
         scopedRanges: [NSRange]? = nil,
         displayState: MarkdownDisplayState? = nil,
         configuration: MarkdownEditorConfiguration = .default
@@ -108,11 +109,13 @@ enum MarkdownStyler {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let sourceText = displayState?.storage ?? text
-        let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
+        let document = precomputedDocument
+            ?? precomputedTokens.map { MarkdownParsedDocument.parse(sourceText, tokens: $0) }
+            ?? MarkdownParsedDocument.parse(sourceText)
+        let tokens = document.tokens
         let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(
-            for: sourceText,
-            tokens: tokens,
+            for: document,
             policy: configuration.coreConfiguration.performance
         )
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
@@ -178,8 +181,8 @@ enum MarkdownStyler {
             }
             semanticPlan = MarkdownStylePlanner.makePlan(
                 displayState: displayState,
+                document: document,
                 activeTokenIndices: activeTokenIndices,
-                tokens: tokens,
                 scopedRanges: storageScopedRanges,
                 configuration: configuration.coreConfiguration,
                 wikiLinkResolver: configuration.services.wikiLinks,
@@ -187,9 +190,8 @@ enum MarkdownStyler {
             )
         } else {
             semanticPlan = MarkdownStylePlanner.makePlan(
-                text: text,
+                document: document,
                 activeTokenIndices: activeTokenIndices,
-                tokens: tokens,
                 scopedRanges: scopedRanges,
                 configuration: configuration.coreConfiguration,
                 wikiLinkResolver: configuration.services.wikiLinks,

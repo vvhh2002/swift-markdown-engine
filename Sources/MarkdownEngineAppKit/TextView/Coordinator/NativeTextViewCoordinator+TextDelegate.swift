@@ -135,8 +135,7 @@ extension NativeTextViewCoordinator {
         let blockLatexTokens = parsed.blockLatexTokens
         let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
             && MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: sourceText,
-                tokens: tokens,
+                for: parsed.document,
                 policy: configuration.coreConfiguration.performance
             )
         let preEditActiveTokenIndices = pendingPreEditActiveTokenIndices ?? previousActiveTokenIndices
@@ -188,7 +187,12 @@ extension NativeTextViewCoordinator {
             ))
         }
 
-        restyleTextView(tv, paragraphCandidates: effectiveParagraphCandidates, tokens: tokens)
+        restyleTextView(
+            tv,
+            paragraphCandidates: effectiveParagraphCandidates,
+            tokens: tokens,
+            document: parsed.document
+        )
         updateCodeBlockSelection(textView: tv, tokens: tokens)
         if wtActive {
             previousActiveTokenIndices = activeTokenIndices
@@ -229,8 +233,7 @@ extension NativeTextViewCoordinator {
         let nsText = tv.string as NSString
         let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
             && MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: sourceText,
-                tokens: tokens,
+                for: parsed.document,
                 policy: configuration.coreConfiguration.performance
             )
 
@@ -293,7 +296,12 @@ extension NativeTextViewCoordinator {
         if shouldSkipSelectionRestyle {
             // textDidChange performs the pending restyle for this edit cycle.
         } else if tokensChanged {
-            restyleTextView(tv, paragraphCandidates: paragraphCandidates, tokens: tokens)
+            restyleTextView(
+                tv,
+                paragraphCandidates: paragraphCandidates,
+                tokens: tokens,
+                document: parsed.document
+            )
         }
 
         if configuration.editingMode == .wysiwyg {

@@ -52,6 +52,7 @@ struct TextStylingService {
         activeTokenIndices: Set<Int>,
         wikiLinkIDProvider: @escaping (NSRange) -> String?,
         precomputedTokens: [MarkdownToken]? = nil,
+        precomputedDocument: MarkdownParsedDocument? = nil,
         displayState: MarkdownDisplayState? = nil,
         configuration: MarkdownEditorConfiguration = .default
     ) {
@@ -77,6 +78,7 @@ struct TextStylingService {
             activeTokenIndices: activeTokenIndices,
             wikiLinkIDProvider: wikiLinkIDProvider,
             precomputedTokens: precomputedTokens,
+            precomputedDocument: precomputedDocument,
             scopedRanges: paragraphs,
             displayState: displayState,
             configuration: configuration

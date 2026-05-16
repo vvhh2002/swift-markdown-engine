@@ -67,6 +67,7 @@ extension NativeTextViewCoordinator {
             caretLocation: caretLocation,
             activeTokenIndices: activeTokenIndices,
             precomputedTokens: tokens,
+            precomputedDocument: parsed.document,
             displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
@@ -94,7 +95,8 @@ extension NativeTextViewCoordinator {
     func restyleTextView(
         _ textView: NSTextView,
         paragraphCandidates: [NSRange],
-        tokens: [MarkdownToken]? = nil
+        tokens: [MarkdownToken]? = nil,
+        document: MarkdownParsedDocument? = nil
     ) {
         let (baseFont, paragraphStyle) = TextStylingService.makeBaseFontAndStyle(
             fontName: fontName,
@@ -115,6 +117,7 @@ extension NativeTextViewCoordinator {
                 self?.wikiLinkID(for: range)
             },
             precomputedTokens: tokens,
+            precomputedDocument: document,
             displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
@@ -253,8 +256,9 @@ extension NativeTextViewCoordinator {
             return cachedParsedDocument
         }
 
-        let tokens = MarkdownTokenizer.parseTokens(in: text)
-        let markup = MarkdownMarkupParser.parse(text, tokens: tokens)
+        let document = MarkdownParsedDocument.parse(text)
+        let tokens = document.tokens
+        let markup = document.markup
         var codeTokens: [MarkdownToken] = []
         var latexTokens: [MarkdownToken] = []
         var blockLatexTokens: [MarkdownToken] = []
@@ -292,6 +296,7 @@ extension NativeTextViewCoordinator {
         }
 
         let parsed = ParsedDocument(
+            document: document,
             tokens: tokens,
             markup: markup,
             codeTokens: codeTokens,
@@ -369,7 +374,12 @@ extension NativeTextViewCoordinator {
             in: nsText
         )
         removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
-        restyleTextView(textView, paragraphCandidates: paragraphs, tokens: tokens)
+        restyleTextView(
+            textView,
+            paragraphCandidates: paragraphs,
+            tokens: tokens,
+            document: parsed.document
+        )
     }
 
     func applyInlineReplacement(_ request: InlineReplacementRequest, to textView: NSTextView) {
@@ -481,10 +491,12 @@ extension NativeTextViewCoordinator {
         )
         textView.didChangeText()
         textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
+        let parsed = parsedDocument(for: nextState.storage)
         restyleTextView(
             textView,
             paragraphCandidates: [NSRange(location: 0, length: (nextState.display as NSString).length)],
-            tokens: parsedDocument(for: nextState.storage).tokens
+            tokens: parsed.tokens,
+            document: parsed.document
         )
         textView.undoManager?.setActionName(request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link")
         textView.breakUndoCoalescing()

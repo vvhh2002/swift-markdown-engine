@@ -117,6 +117,7 @@ public final class NativeUITextView: UITextView {
         activeTokenIndices: Set<Int> = [],
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         displayState: MarkdownDisplayState? = nil,
+        parsedDocument: MarkdownParsedDocument? = nil,
         sourceScopedRanges: [NSRange]? = nil
     ) {
         isRestylingMarkdown = true
@@ -139,13 +140,13 @@ public final class NativeUITextView: UITextView {
         ])
 
         let sourceText = displayState?.storage ?? text
-        let tokens = MarkdownTokenizer.parseTokens(in: sourceText)
+        let document = parsedDocument ?? MarkdownParsedDocument.parse(sourceText)
         let plans: [StyledRangePlan]
         if let displayState, displayState.mode == .wysiwyg {
             plans = MarkdownStylePlanner.makePlan(
                 displayState: displayState,
+                document: document,
                 activeTokenIndices: activeTokenIndices,
-                tokens: tokens,
                 scopedRanges: sourceScopedRanges,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,
@@ -154,9 +155,8 @@ public final class NativeUITextView: UITextView {
             )
         } else {
             plans = MarkdownStylePlanner.makePlan(
-                text: text,
+                document: document,
                 activeTokenIndices: activeTokenIndices,
-                tokens: tokens,
                 scopedRanges: sourceScopedRanges,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,

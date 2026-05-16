@@ -535,34 +535,32 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let displayText = nativeTextView.text ?? ""
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
-            let tokens = MarkdownTokenizer.parseTokens(in: sourceText)
-            let markup = MarkdownMarkupParser.parse(sourceText, tokens: tokens)
+            let parsedDocument = MarkdownParsedDocument.parse(sourceText)
+            let markup = parsedDocument.markup
             let selectionRange = storageSelectionRange(forDisplaySelection: nativeTextView.selectedRange)
-            let activeTokens = Set(MarkdownDetection.computeActiveTokenIndices(
+            var activeTokens = MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: selectionRange,
                 markup: markup,
                 in: nsSourceText
             )
-                .filter { index in
-                    guard displayState?.mode == .wysiwyg,
-                          index >= 0,
-                          index < tokens.count else { return true }
-                    let kind = tokens[index].kind
-                    return kind != .image
-                        && kind != .imageEmbed
-                        && kind != .mermaidBlock
-                        && kind != .blockLatex
-                        && kind != .inlineLatex
-                })
+            if displayState?.mode == .wysiwyg {
+                for node in markup.descendants(includingSelf: true)
+                where node.kind.isWYSIWYGAtomMarkup {
+                    if let tokenIndex = node.tokenIndex {
+                        activeTokens.remove(tokenIndex)
+                    }
+                }
+            }
             updateAutocorrectionSettings(nativeTextView, caretLocation: selectionRange.location, markup: markup)
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:),
                 displayState: activeDisplayStateForStyling(),
+                parsedDocument: parsedDocument,
                 sourceScopedRanges: scopedRestylingRanges(
                     for: nativeTextView,
                     sourceText: sourceText,
-                    tokens: tokens
+                    document: parsedDocument
                 )
             )
             applyFindHighlights(to: nativeTextView)
@@ -571,15 +569,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private func scopedRestylingRanges(
             for textView: NativeUITextView,
             sourceText: String,
-            tokens: [MarkdownToken]
+            document: MarkdownParsedDocument
         ) -> [NSRange]? {
             guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
                   displayState?.mode == .wysiwyg else {
                 return nil
             }
             guard MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: sourceText,
-                tokens: tokens,
+                for: document,
                 policy: textView.markdownConfiguration.core.performance
             ) else {
                 return nil
@@ -778,12 +775,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
         }
 
-        func updateCodeBlockSelections(in textView: NativeUITextView, tokens: [MarkdownToken]? = nil) {
+        func updateCodeBlockSelections(
+            in textView: NativeUITextView,
+            parsedDocument precomputedDocument: MarkdownParsedDocument? = nil
+        ) {
             let displayText = textView.text ?? ""
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
-            let parsedTokens = tokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
-            let markup = MarkdownMarkupParser.parse(sourceText, tokens: parsedTokens)
+            let parsedDocument = precomputedDocument ?? MarkdownParsedDocument.parse(sourceText)
+            let markup = parsedDocument.markup
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange),
                 markup: markup,
@@ -1666,6 +1666,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 }
 
 private extension MarkdownMarkupKind {
+    var isWYSIWYGAtomMarkup: Bool {
+        switch self {
+        case .image, .imageEmbed, .mermaidBlock, .latexBlock, .latexInline, .thematicBreak:
+            return true
+        default:
+            return false
+        }
+    }
+
     var isSpellingSuppressedInlineMarkup: Bool {
         switch self {
         case .wikiLink, .link, .image, .imageEmbed:

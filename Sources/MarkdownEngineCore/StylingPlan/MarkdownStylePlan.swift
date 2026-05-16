@@ -543,13 +543,35 @@ public enum MarkdownStylePlanner {
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
-        let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: text)
+        let document = precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0) }
+            ?? MarkdownParsedDocument.parse(text)
+        return makePlan(
+            document: document,
+            activeTokenIndices: activeTokenIndices,
+            scopedRanges: scopedRanges,
+            configuration: configuration,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
+            syntaxHighlighter: syntaxHighlighter
+        )
+    }
+
+    public static func makePlan(
+        document: MarkdownParsedDocument,
+        activeTokenIndices: Set<Int> = [],
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        let text = document.text
+        let tokens = document.tokens
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(
-            for: text,
-            tokens: tokens,
+            for: document,
             policy: configuration.performance
         )
         let scope = MarkdownStyleScope(
@@ -561,7 +583,7 @@ public enum MarkdownStylePlanner {
         var plan: [StyledRangePlan] = []
 
         appendMarkupStyles(
-            markup: MarkdownMarkupParser.parse(text, tokens: tokens),
+            markup: document.markup,
             sourceText: text,
             nsText: nsText,
             tokens: tokens,
@@ -592,10 +614,33 @@ public enum MarkdownStylePlanner {
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
-        let sourcePlan = makePlan(
-            text: displayState.storage,
+        let document = precomputedTokens.map { MarkdownParsedDocument.parse(displayState.storage, tokens: $0) }
+            ?? MarkdownParsedDocument.parse(displayState.storage)
+        return makePlan(
+            displayState: displayState,
+            document: document,
             activeTokenIndices: activeTokenIndices,
-            tokens: precomputedTokens,
+            scopedRanges: scopedRanges,
+            configuration: configuration,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
+            syntaxHighlighter: syntaxHighlighter
+        )
+    }
+
+    public static func makePlan(
+        displayState: MarkdownDisplayState,
+        document: MarkdownParsedDocument,
+        activeTokenIndices: Set<Int> = [],
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        let sourcePlan = makePlan(
+            document: document,
+            activeTokenIndices: activeTokenIndices,
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,

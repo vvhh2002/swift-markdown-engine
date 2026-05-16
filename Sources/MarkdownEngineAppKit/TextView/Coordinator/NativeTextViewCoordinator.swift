@@ -72,6 +72,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var cachedSpellingDisabled: Bool?
 
     struct ParsedDocument {
+        let document: MarkdownParsedDocument
         let tokens: [MarkdownToken]
         let markup: MarkdownMarkupNode
         let codeTokens: [MarkdownToken]

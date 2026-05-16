@@ -405,10 +405,14 @@ public enum MarkdownDisplayService {
         from storageText: String,
         mode: MarkdownEditingMode = .source
     ) -> MarkdownDisplayState {
-        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
-        let markup = MarkdownMarkupParser.parse(storageText, tokens: tokens)
-        let state = buildDisplayState(storageText: storageText, mode: mode, tokens: tokens, markup: markup)
-        let metadata = wikiLinkMetadata(in: storageText, markup: markup, state: state)
+        let document = MarkdownParsedDocument.parse(storageText)
+        let state = buildDisplayState(
+            storageText: storageText,
+            mode: mode,
+            tokens: document.tokens,
+            markup: document.markup
+        )
+        let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
         return MarkdownDisplayState(
             mode: mode,
             storage: state.storage,

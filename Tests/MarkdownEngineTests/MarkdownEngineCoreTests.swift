@@ -2300,6 +2300,36 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownStylingPerformanceRules.prefersScopedRestyling(for: longText, tokens: []))
     }
 
+    @Test func parsedDocumentDrivesStylePlanningAndPerformanceRules() {
+        let text = """
+        # Title
+
+        ```swift
+        let x = 1
+        ```
+        """
+        let document = MarkdownParsedDocument.parse(text)
+        let codeNode = document.markup.firstDescendant {
+            if case .codeBlock(let language) = $0.kind {
+                return language == "swift"
+            }
+            return false
+        }
+
+        #expect(document.tokens.contains { $0.kind == .codeBlock })
+        #expect(codeNode?.tokenIndex != nil)
+        #expect(MarkdownStylePlanner.makePlan(document: document) == MarkdownStylePlanner.makePlan(
+            text: text,
+            tokens: document.tokens
+        ))
+
+        let codeHeavyText = Array(repeating: "```swift\nlet x = 1\n```", count: 22).joined(separator: "\n\n")
+        let codeHeavyDocument = MarkdownParsedDocument.parse(codeHeavyText)
+        let decision = MarkdownStylingPerformanceRules.decision(for: codeHeavyDocument)
+        #expect(!decision.usesSimplifiedStyling)
+        #expect(decision.skipsSyntaxHighlighting)
+    }
+
     @Test func stylePlannerScopedRangesSkipUnrelatedTokensAndHighlighting() {
         let text = """
         # Near
