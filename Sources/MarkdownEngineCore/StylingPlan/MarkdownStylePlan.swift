@@ -109,6 +109,8 @@ public enum MarkdownStylePlanner {
             highlighter: syntaxHighlighter,
             to: &plan
         )
+        appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
+        appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
         appendTaskCheckboxes(text: text, nsText: nsText, fullRange: fullRange, configuration: configuration, to: &plan)
         return plan
     }
@@ -283,6 +285,58 @@ public enum MarkdownStylePlanner {
                 range: match.range(at: 4),
                 styles: [.imageAttachment(.taskCheckbox(checked: isChecked))]
             ))
+        }
+    }
+
+    private static func appendImageEmbeds(
+        tokens: [MarkdownToken],
+        nsText: NSString,
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() where token.kind == .imageEmbed {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            let rawContent = nsText.substring(with: token.contentRange)
+            guard let reference = EmbeddedImageRequest(content: rawContent) else {
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+                continue
+            }
+
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+            if activeTokenIndices.contains(index) {
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            } else {
+                plan.append(StyledRangePlan(
+                    range: token.range,
+                    styles: [.imageAttachment(.embeddedImage(reference: reference))]
+                ))
+            }
+        }
+    }
+
+    private static func appendLatex(
+        tokens: [MarkdownToken],
+        codeTokens: [MarkdownToken],
+        activeTokenIndices: Set<Int>,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for (index, token) in tokens.enumerated() where token.kind == .blockLatex || token.kind == .inlineLatex {
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
+            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+
+            if activeTokenIndices.contains(index) {
+                for markerRange in token.markerRanges {
+                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+                }
+            } else {
+                let role: ImageRole = token.kind == .blockLatex ? .latexBlock : .latexInline
+                plan.append(StyledRangePlan(range: token.range, styles: [.imageAttachment(role)]))
+            }
         }
     }
 }

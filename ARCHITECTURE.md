@@ -69,12 +69,13 @@ emphasis, links/wiki-links, inline/fenced code, task checkbox attributes,
 basic list paragraph styling, shared typing shortcuts for Markdown pairs,
 lists, horizontal rules, code fences, block-token auto-wrap, hardware-keyboard
 list outdent, formatting/find bus notifications, and syntax-token color
-mapping via `UIKitTheme`.
+mapping via `UIKitTheme`. It also exposes UIKit image/LaTeX provider
+protocols and maps Core attachment plans to `NSTextAttachment`.
 
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
-TextKit 2 custom drawing fragments, image rendering, LaTeX rendering, or code
-block overlay buttons.
+TextKit 2 custom drawing fragments, macOS-level image/LaTeX layout fidelity,
+or code block overlay buttons.
 
 ## Products
 

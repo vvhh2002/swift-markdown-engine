@@ -17,8 +17,16 @@ public enum MarkdownStyleApplierUIKit {
                 codeFont: codeFont,
                 configuration: configuration
             )
-            guard !attrs.isEmpty else { continue }
-            attributedString.addAttributes(attrs, range: plan.range)
+            if !attrs.isEmpty {
+                attributedString.addAttributes(attrs, range: plan.range)
+            }
+            applyAttachmentIfNeeded(
+                styles: plan.styles,
+                range: plan.range,
+                to: attributedString,
+                baseFont: baseFont,
+                configuration: configuration
+            )
         }
     }
 
@@ -81,6 +89,135 @@ public enum MarkdownStyleApplierUIKit {
         }
 
         return attrs
+    }
+
+    private static func applyAttachmentIfNeeded(
+        styles: [MarkdownStyleValue],
+        range: NSRange,
+        to attributedString: NSMutableAttributedString,
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) {
+        guard range.length > 0,
+              range.location >= 0,
+              range.location + range.length <= attributedString.length else { return }
+
+        for style in styles {
+            guard case .imageAttachment(let role) = style else { continue }
+            switch role {
+            case .taskCheckbox:
+                continue
+            case .embeddedImage(let reference):
+                guard let image = configuration.services.images.image(for: reference) else { continue }
+                applyImageAttachment(
+                    image,
+                    requestedWidth: reference.requestedWidth,
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
+            case .latexInline, .latexBlock:
+                let isBlock = role == .latexBlock
+                let latex = latexSource(in: attributedString.string, range: range, isBlock: isBlock)
+                guard !latex.isEmpty,
+                      let result = configuration.services.latex.render(
+                        latex: latex,
+                        fontSize: baseFont.pointSize,
+                        theme: configuration.theme
+                      ) else { continue }
+                applyImageAttachment(
+                    result.image,
+                    bounds: CGRect(
+                        x: 0,
+                        y: result.baselineOffset,
+                        width: result.size.width,
+                        height: result.size.height
+                    ),
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    paragraphSpacing: isBlock ? configuration.core.blockLatex.paragraphSpacing : nil
+                )
+            }
+        }
+    }
+
+    private static func applyImageAttachment(
+        _ image: UIImage,
+        requestedWidth: CGFloat?,
+        range: NSRange,
+        to attributedString: NSMutableAttributedString,
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) {
+        let originalSize = image.size
+        guard originalSize.width > 0, originalSize.height > 0 else { return }
+
+        let targetWidth: CGFloat
+        if let requestedWidth, requestedWidth > 0 {
+            targetWidth = max(configuration.core.imageEmbed.minimumWidth, requestedWidth)
+        } else {
+            targetWidth = min(originalSize.width, configuration.core.imageEmbed.fallbackMaxWidth)
+        }
+        let scale = targetWidth / originalSize.width
+        let bounds = CGRect(x: 0, y: 0, width: originalSize.width * scale, height: originalSize.height * scale)
+        applyImageAttachment(
+            image,
+            bounds: bounds,
+            range: range,
+            to: attributedString,
+            baseFont: baseFont,
+            paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing
+        )
+    }
+
+    private static func applyImageAttachment(
+        _ image: UIImage,
+        bounds: CGRect,
+        range: NSRange,
+        to attributedString: NSMutableAttributedString,
+        baseFont: UIFont,
+        paragraphSpacing: CGFloat?
+    ) {
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = bounds
+
+        let firstCharacterRange = NSRange(location: range.location, length: 1)
+        attributedString.addAttributes([
+            .attachment: attachment,
+            .foregroundColor: UIColor.clear
+        ], range: firstCharacterRange)
+
+        if range.length > 1 {
+            attributedString.addAttributes([
+                .foregroundColor: UIColor.clear,
+                .font: UIFont.systemFont(ofSize: 0.1)
+            ], range: NSRange(location: range.location + 1, length: range.length - 1))
+        }
+
+        if let paragraphSpacing {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = max(ceil(baseFont.lineHeight), bounds.height)
+            style.maximumLineHeight = max(ceil(baseFont.lineHeight), bounds.height)
+            style.paragraphSpacingBefore = paragraphSpacing
+            style.paragraphSpacing = paragraphSpacing
+            attributedString.addAttribute(.paragraphStyle, value: style, range: range)
+        }
+    }
+
+    private static func latexSource(in text: String, range: NSRange, isBlock: Bool) -> String {
+        let nsText = text as NSString
+        guard range.location >= 0, range.location + range.length <= nsText.length else { return "" }
+        let raw = nsText.substring(with: range)
+        if isBlock, raw.hasPrefix("$$"), raw.hasSuffix("$$") {
+            return String(raw.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !isBlock, raw.hasPrefix("$"), raw.hasSuffix("$") {
+            return String(raw.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func font(

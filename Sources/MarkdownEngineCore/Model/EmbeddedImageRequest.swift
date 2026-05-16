@@ -20,4 +20,26 @@ public struct EmbeddedImageRequest: Sendable, Equatable {
         self.id = id
         self.requestedWidth = requestedWidth
     }
+
+    public init?(content: String) {
+        let parts = content
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        guard let name = parts.first, !name.isEmpty else { return nil }
+
+        var parsedID: String?
+        var parsedWidth: CGFloat?
+        for part in parts.dropFirst() where !part.isEmpty {
+            if parsedID == nil, UUID(uuidString: part) != nil {
+                parsedID = part
+                continue
+            }
+            if parsedWidth == nil, let value = Double(part), value > 0 {
+                parsedWidth = CGFloat(value)
+            }
+        }
+
+        self.init(name: name, id: parsedID, requestedWidth: parsedWidth)
+    }
 }

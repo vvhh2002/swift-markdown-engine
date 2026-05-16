@@ -212,8 +212,9 @@ struct MarkdownEngineCoreTests {
         let text = """
         # Title
 
-        **bold** [[Known]] [site](example.com)
+        **bold** [[Known]] [site](example.com) ![[Diagram|11111111-2222-3333-4444-555555555555|120]] $x$
         - [x] done
+        $$ y $$
         ```swift
         let x = 1
         ```
@@ -234,6 +235,16 @@ struct MarkdownEngineCoreTests {
             return false
         })
         #expect(allStyles.contains { if case .link(let url) = $0 { url?.absoluteString == "https://example.com" } else { false } })
+        #expect(allStyles.contains {
+            if case .imageAttachment(.embeddedImage(let reference)) = $0 {
+                return reference.name == "Diagram"
+                    && reference.id == "11111111-2222-3333-4444-555555555555"
+                    && reference.requestedWidth == 120
+            }
+            return false
+        })
+        #expect(allStyles.contains(.imageAttachment(.latexInline)))
+        #expect(allStyles.contains(.imageAttachment(.latexBlock)))
         #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
         #expect(allStyles.contains(.codeBlockBackground))
         #expect(allStyles.contains(.syntaxToken(kind: "keyword")))

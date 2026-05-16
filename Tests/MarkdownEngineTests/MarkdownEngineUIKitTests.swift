@@ -72,5 +72,66 @@ struct MarkdownEngineUIKitTests {
         #expect(textView.textStorage.length == (textView.text as NSString).length)
         #expect(textView.textStorage.attribute(.font, at: 2, effectiveRange: nil) is UIFont)
     }
+
+    @Test func uiKitAppliesImageAndLatexAttachments() throws {
+        let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: imageAttributed.length),
+                    styles: [.imageAttachment(.embeddedImage(reference: EmbeddedImageRequest(name: "Diagram", requestedWidth: 24)))]
+                )
+            ],
+            to: imageAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(images: FixedUIKitImageProvider())
+            )
+        )
+        #expect(imageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
+        let latexAttributed = NSMutableAttributedString(string: "$x$")
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: latexAttributed.length),
+                    styles: [.imageAttachment(.latexInline)]
+                )
+            ],
+            to: latexAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(latex: FixedUIKitLatexRenderer())
+            )
+        )
+        #expect(latexAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+    }
+}
+
+private struct FixedUIKitImageProvider: EmbeddedImageProvider {
+    func image(for reference: EmbeddedImageRequest) -> UIImage? {
+        UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { context in
+            UIColor.systemRed.setFill()
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+    }
+
+    func fingerprint() -> AnyHashable { 1 }
+}
+
+private struct FixedUIKitLatexRenderer: LatexRenderer {
+    func render(latex: String, fontSize: CGFloat, theme: UIKitTheme) -> UIKitLatexRenderResult? {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 8)).image { context in
+            UIColor.label.setFill()
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: 10, height: 8))
+        }
+        return UIKitLatexRenderResult(
+            image: image,
+            size: CGSize(width: 10, height: 8),
+            baselineOffset: -2
+        )
+    }
 }
 #endif

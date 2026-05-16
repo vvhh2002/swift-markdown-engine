@@ -68,19 +68,57 @@ public struct MarkdownEditorBus: Sendable {
     public static let `default` = MarkdownEditorBus()
 }
 
+public protocol EmbeddedImageProvider: Sendable {
+    func image(for reference: EmbeddedImageRequest) -> UIImage?
+    func fingerprint() -> AnyHashable
+}
+
+public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
+    public init() {}
+    public func image(for reference: EmbeddedImageRequest) -> UIImage? { nil }
+    public func fingerprint() -> AnyHashable { 0 }
+}
+
+public protocol LatexRenderer: Sendable {
+    func render(latex: String, fontSize: CGFloat, theme: UIKitTheme) -> UIKitLatexRenderResult?
+}
+
+public struct UIKitLatexRenderResult {
+    public let image: UIImage
+    public let size: CGSize
+    public let baselineOffset: CGFloat
+
+    public init(image: UIImage, size: CGSize, baselineOffset: CGFloat) {
+        self.image = image
+        self.size = size
+        self.baselineOffset = baselineOffset
+    }
+}
+
+public struct NoOpLatexRenderer: LatexRenderer {
+    public init() {}
+    public func render(latex: String, fontSize: CGFloat, theme: UIKitTheme) -> UIKitLatexRenderResult? { nil }
+}
+
 public struct MarkdownEditorServices {
     public var wikiLinks: any WikiLinkResolver
     public var syntaxHighlighter: any SyntaxHighlightingService
     public var bus: MarkdownEditorBus
+    public var images: any EmbeddedImageProvider
+    public var latex: any LatexRenderer
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
         syntaxHighlighter: any SyntaxHighlightingService = NoOpSyntaxHighlightingService(),
-        bus: MarkdownEditorBus = .default
+        bus: MarkdownEditorBus = .default,
+        images: any EmbeddedImageProvider = NoOpEmbeddedImageProvider(),
+        latex: any LatexRenderer = NoOpLatexRenderer()
     ) {
         self.wikiLinks = wikiLinks
         self.syntaxHighlighter = syntaxHighlighter
         self.bus = bus
+        self.images = images
+        self.latex = latex
     }
 
     public static let `default` = MarkdownEditorServices()
