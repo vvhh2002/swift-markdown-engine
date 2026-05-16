@@ -294,40 +294,7 @@ extension NativeTextViewWrapper.Coordinator {
         guard let edit = makeEdit(currentState.storage, storageSelection) else {
             return true
         }
-
-        let nextStorage = (currentState.storage as NSString).replacingCharacters(
-            in: edit.range,
-            with: edit.replacement
-        )
-        let nextState = makeDisplayState(fromStorageText: nextStorage)
-        let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
-        let displayLength = (nextState.display as NSString).length
-        let clampedSelection = NSRange(
-            location: min(displaySelection.location, displayLength),
-            length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
-        )
-        let fullDisplayRange = NSRange(location: 0, length: (textView.string as NSString).length)
-
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
-
-        guard textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) else {
-            return true
-        }
-
-        displayState = nextState
-        wikiLinkMetadata = nextState.wikiLinkMetadata
-        lastSyncedText = nextState.storage
-        text = nextState.storage
-        textView.textStorage?.replaceCharacters(in: fullDisplayRange, with: nextState.display)
-        textView.didChangeText()
-        textView.setSelectedRange(clampedSelection)
-        restyleTextView(
-            textView,
-            paragraphCandidates: [NSRange(location: 0, length: displayLength)],
-            tokens: parsedDocument(for: nextState.storage).tokens
-        )
-        return true
+        return applyWYSIWYGStorageEdit(edit, to: textView)
     }
 }
 

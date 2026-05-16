@@ -199,6 +199,28 @@ struct MarkdownEngineCoreTests {
         #expect(next.displayRange(forStorageRange: edit.selectedRange) == NSRange(location: 0, length: 4))
     }
 
+    @Test func wysiwygTypingEditsApplyInsideHiddenMarkdownMarkers() throws {
+        let initial = MarkdownDisplayService.makeDisplayState(
+            from: "**bold**",
+            mode: .wysiwyg
+        )
+        let storageRange = initial.storageRange(forDisplayRange: NSRange(location: 4, length: 0))
+        let edit = try #require(MarkdownTypingRules.edit(
+            for: initial.storage,
+            affectedRange: storageRange,
+            replacement: "["
+        ))
+        let nextStorage = (initial.storage as NSString).replacingCharacters(
+            in: edit.range,
+            with: edit.replacement
+        )
+        let next = MarkdownDisplayService.makeDisplayState(from: nextStorage, mode: .wysiwyg)
+
+        #expect(next.storage == "**bold[]**")
+        #expect(next.display == "bold[]")
+        #expect(next.displayRange(forStorageRange: edit.selectedRange) == NSRange(location: 5, length: 0))
+    }
+
     @Test func listRulesComputeIndentAndContinuation() {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")

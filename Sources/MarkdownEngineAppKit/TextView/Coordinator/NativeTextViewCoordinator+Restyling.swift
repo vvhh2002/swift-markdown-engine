@@ -183,6 +183,58 @@ extension NativeTextViewCoordinator {
         }
     }
 
+    func applyWYSIWYGStorageEdit(
+        _ edit: MarkdownTextEdit,
+        to textView: NSTextView,
+        checksShouldChange: Bool = true,
+        actionName: String? = nil
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg else {
+            return false
+        }
+
+        let nextStorage = (currentState.storage as NSString).replacingCharacters(
+            in: edit.range,
+            with: edit.replacement
+        )
+        let nextState = makeDisplayState(fromStorageText: nextStorage)
+        let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
+        let displayLength = (nextState.display as NSString).length
+        let selectionLocation = min(displaySelection.location, displayLength)
+        let safeSelection = NSRange(
+            location: selectionLocation,
+            length: min(displaySelection.length, max(0, displayLength - selectionLocation))
+        )
+        let fullDisplayRange = NSRange(location: 0, length: (textView.string as NSString).length)
+
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+
+        if checksShouldChange,
+           !textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) {
+            return true
+        }
+
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        text = nextState.storage
+        textView.textStorage?.replaceCharacters(in: fullDisplayRange, with: nextState.display)
+        textView.didChangeText()
+        textView.setSelectedRange(safeSelection)
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: displayLength)],
+            tokens: parsedDocument(for: nextState.storage).tokens
+        )
+        if let actionName {
+            textView.undoManager?.setActionName(actionName)
+        }
+        return true
+    }
+
     func parsedDocument(for text: String) -> ParsedDocument {
         if cachedParsedText == text, let cachedParsedDocument {
             return cachedParsedDocument

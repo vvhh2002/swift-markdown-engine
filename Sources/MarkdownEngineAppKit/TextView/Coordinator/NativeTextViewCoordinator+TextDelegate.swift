@@ -394,11 +394,20 @@ extension NativeTextViewCoordinator {
             in: sourceText as NSString
         )
         if configuration.editingMode == .wysiwyg {
-            return MarkdownInputHandler.handleListInsertion(
-                textView: textView,
-                affectedCharRange: affectedCharRange,
-                replacementString: replacementString
-            )
+            let storageRange = storageSelectionRange(forDisplaySelection: affectedCharRange)
+            if let edit = MarkdownTypingRules.edit(
+                for: sourceText,
+                affectedRange: storageRange,
+                replacement: replacementString ?? "",
+                configuration: configuration.coreConfiguration
+            ) {
+                return !applyWYSIWYGStorageEdit(
+                    edit,
+                    to: textView,
+                    checksShouldChange: false
+                )
+            }
+            return true
         }
 
         // Block LaTeX auto-wrap: insert newlines to keep $$ on its own line
@@ -425,6 +434,19 @@ extension NativeTextViewCoordinator {
 
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+            if configuration.editingMode == .wysiwyg,
+               let currentState = displayState,
+               let edit = MarkdownTypingRules.backtabEdit(
+                for: currentState.storage,
+                selectedRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
+                configuration: configuration.coreConfiguration
+               ) {
+                return applyWYSIWYGStorageEdit(
+                    edit,
+                    to: textView,
+                    checksShouldChange: false
+                )
+            }
             return handleBacktab(textView)
         }
         return false

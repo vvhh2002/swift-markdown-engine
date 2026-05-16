@@ -326,14 +326,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             replacementText text: String
         ) -> Bool {
             guard let nativeTextView = textView as? NativeUITextView else { return true }
+            let input = typingInput(for: nativeTextView, affectedRange: range)
             if let edit = MarkdownTypingRules.edit(
-                for: nativeTextView.text ?? "",
-                affectedRange: range,
+                for: input.text,
+                affectedRange: input.range,
                 replacement: text,
                 configuration: nativeTextView.markdownConfiguration.core,
                 horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: nativeTextView)
             ) {
-                apply(edit, to: nativeTextView)
+                applyFormattingEdit(edit, to: nativeTextView)
                 return false
             }
             return true
@@ -437,12 +438,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         func handleBacktab(in textView: NativeUITextView) {
+            let input = formattingInput(for: textView)
             guard let edit = MarkdownTypingRules.backtabEdit(
-                for: textView.text ?? "",
-                selectedRange: textView.selectedRange,
+                for: input.text,
+                selectedRange: input.selection,
                 configuration: textView.markdownConfiguration.core
             ) else { return }
-            apply(edit, to: textView)
+            applyFormattingEdit(edit, to: textView)
         }
 
         func applyInlineReplacement(_ request: InlineReplacementRequest, to textView: NativeUITextView) {
@@ -900,6 +902,19 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 )
             }
             return (textView.text ?? "", textView.selectedRange)
+        }
+
+        private func typingInput(
+            for textView: NativeUITextView,
+            affectedRange: NSRange
+        ) -> (text: String, range: NSRange) {
+            if let displayState, displayState.mode == .wysiwyg {
+                return (
+                    displayState.storage,
+                    displayState.storageRange(forDisplayRange: affectedRange)
+                )
+            }
+            return (textView.text ?? "", affectedRange)
         }
 
         private func markdownEditMenuActions(for textView: NativeUITextView) -> [UIMenuElement] {
