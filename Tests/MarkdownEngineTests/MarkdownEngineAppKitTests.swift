@@ -305,6 +305,54 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionPostsHeadingStateInWysiwyg() throws {
+        let stateName = Notification.Name("heading.state.\(UUID().uuidString)")
+        let capture = NotificationUserInfoCapture()
+        let observer = NotificationCenter.default.addObserver(
+            forName: stateName,
+            object: nil,
+            queue: nil
+        ) { notification in
+            capture.userInfo = notification.userInfo
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var storageText = "## Title"
+        var isWikiLinkActive = false
+        let bus = MarkdownEditorBus(selectionHeadingDidChange: stateName)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(bus: bus),
+            editingMode: .wysiwyg
+        )
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "Title"))
+
+        coordinator.updateSelectionStates(textView)
+
+        let userInfo = try #require(capture.userInfo)
+        let headingState = try #require(
+            userInfo[MarkdownHeadingSelectionState.notificationUserInfoKey] as? MarkdownHeadingSelectionState
+        )
+
+        #expect(headingState.level == 2)
+        #expect(headingState.isHeading)
+        #expect(userInfo[MarkdownHeadingSelectionState.isHeadingUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownHeadingSelectionState.levelUserInfoKey] as? Int == 2)
+    }
+
+    @MainActor
     @Test func appKitSelectionPostsTaskCheckboxAvailabilityInWysiwyg() throws {
         let availabilityName = Notification.Name("task.availability.\(UUID().uuidString)")
         let capture = NotificationUserInfoCapture()

@@ -7,6 +7,28 @@
 
 import Foundation
 
+public struct MarkdownHeadingSelectionState: Sendable, Equatable {
+    public static let notificationUserInfoKey = "headingSelectionState"
+    public static let isHeadingUserInfoKey = "isHeading"
+    public static let levelUserInfoKey = "headingLevel"
+
+    public let level: Int?
+
+    public var isHeading: Bool {
+        level != nil
+    }
+
+    public init(level: Int?) {
+        if let level {
+            self.level = max(1, min(level, 6))
+        } else {
+            self.level = nil
+        }
+    }
+
+    public static let body = MarkdownHeadingSelectionState(level: nil)
+}
+
 public enum MarkdownFormattingRules {
     public static let unorderedListPrefix = "\t• "
     public static let orderedListPrefix = "1. "
@@ -112,12 +134,34 @@ public enum MarkdownFormattingRules {
 
     public static func isSelectionHeading(level: Int, text: String, selectedRange: NSRange) -> Bool {
         let clampedLevel = max(1, min(level, 6))
+        return headingSelectionState(text: text, selectedRange: selectedRange).level == clampedLevel
+    }
+
+    public static func headingSelectionState(
+        text: String,
+        selectedRange: NSRange
+    ) -> MarkdownHeadingSelectionState {
         let nsText = text as NSString
-        guard selectedRange.location <= nsText.length else { return false }
+        guard selectedRange.location >= 0,
+              selectedRange.location <= nsText.length,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length else {
+            return .body
+        }
         let lineRange = nsText.lineRange(for: NSRange(location: min(selectedRange.location, nsText.length), length: 0))
         let line = nsText.substring(with: lineRange)
         let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedLine.hasPrefix(String(repeating: "#", count: clampedLevel) + " ")
+        let markerCount = trimmedLine.prefix { $0 == "#" }.count
+        guard (1...6).contains(markerCount),
+              trimmedLine.count > markerCount else {
+            return .body
+        }
+
+        let afterMarker = trimmedLine.index(trimmedLine.startIndex, offsetBy: markerCount)
+        guard trimmedLine[afterMarker].isWhitespace else {
+            return .body
+        }
+        return MarkdownHeadingSelectionState(level: markerCount)
     }
 
     public static func isSelectionList(text: String, selectedRange: NSRange) -> Bool {

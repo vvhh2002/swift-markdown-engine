@@ -1205,6 +1205,14 @@ struct MarkdownEngineCoreTests {
             text: "## Heading",
             selectedRange: NSRange(location: 4, length: 3)
         ))
+        #expect(MarkdownFormattingRules.headingSelectionState(
+            text: "## Heading",
+            selectedRange: NSRange(location: 4, length: 3)
+        ) == MarkdownHeadingSelectionState(level: 2))
+        #expect(MarkdownFormattingRules.headingSelectionState(
+            text: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == .body)
         #expect(MarkdownFormattingRules.isSelectionList(
             text: "\t• item",
             selectedRange: NSRange(location: 3, length: 4)

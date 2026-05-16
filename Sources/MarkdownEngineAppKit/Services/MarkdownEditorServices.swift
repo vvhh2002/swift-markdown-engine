@@ -167,6 +167,14 @@ public struct MarkdownEditorBus: Sendable {
     public var selectionBoldDidChange: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isItalic"] as? Bool`.
     public var selectionItalicDidChange: Notification.Name?
+    /// Posted by the engine after every selection change with heading state
+    /// for the current selection.
+    /// User info includes:
+    /// - `MarkdownHeadingSelectionState.notificationUserInfoKey` as
+    ///   ``MarkdownHeadingSelectionState``
+    /// - `MarkdownHeadingSelectionState.isHeadingUserInfoKey` as `Bool`
+    /// - `MarkdownHeadingSelectionState.levelUserInfoKey` as `Int`
+    public var selectionHeadingDidChange: Notification.Name?
     /// Posted by the engine after every selection change with task-checkbox
     /// availability for the current selection.
     /// User info includes:
@@ -199,6 +207,7 @@ public struct MarkdownEditorBus: Sendable {
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
+        selectionHeadingDidChange: Notification.Name? = nil,
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
         selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
@@ -211,6 +220,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
+        self.selectionHeadingDidChange = selectionHeadingDidChange
         self.selectionTaskCheckboxAvailabilityDidChange = selectionTaskCheckboxAvailabilityDidChange
         self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
         self.findScrollToRange = findScrollToRange

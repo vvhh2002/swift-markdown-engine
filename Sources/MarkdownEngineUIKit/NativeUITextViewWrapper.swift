@@ -1226,6 +1226,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     ]
                 )
             }
+            if let name = bus.selectionHeadingDidChange {
+                let state = MarkdownFormattingRules.headingSelectionState(
+                    text: formatting.text,
+                    selectedRange: formatting.selection
+                )
+                var userInfo: [AnyHashable: Any] = [
+                    MarkdownHeadingSelectionState.notificationUserInfoKey: state,
+                    MarkdownHeadingSelectionState.isHeadingUserInfoKey: state.isHeading
+                ]
+                if let level = state.level {
+                    userInfo[MarkdownHeadingSelectionState.levelUserInfoKey] = level
+                }
+                center.post(
+                    name: name,
+                    object: nil,
+                    userInfo: userInfo
+                )
+            }
             if let name = bus.selectionTaskCheckboxAvailabilityDidChange {
                 let availability = MarkdownTaskEditingRules.availability(
                     for: formatting.text,
