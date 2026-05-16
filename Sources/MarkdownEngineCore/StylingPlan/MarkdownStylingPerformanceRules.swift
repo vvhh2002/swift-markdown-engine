@@ -41,7 +41,7 @@ public enum MarkdownStylingPerformanceRules {
         }
 
         let codeBlockCount = tokens.reduce(0) { partial, token in
-            token.kind == .codeBlock ? partial + 1 : partial
+            token.kind.isFencedCodeBlock ? partial + 1 : partial
         }
         if codeBlockCount > policy.skipSyntaxHighlightingCodeBlockCount {
             return MarkdownStylingPerformanceDecision(usesSimplifiedStyling: false, skipsSyntaxHighlighting: true)

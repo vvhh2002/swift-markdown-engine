@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import MarkdownEngineCore
 import MarkdownEngineCodeBlocks
+import MarkdownEngineDiagrams
 import MarkdownEngineLatex
 @testable import MarkdownEngineUIKit
 
@@ -322,7 +323,7 @@ struct MarkdownEngineUIKitTests {
         #expect(menuTitles.contains("Lists"))
     }
 
-    @Test func uiKitAppliesImageAndLatexAttachments() throws {
+    @Test func uiKitAppliesImageLatexAndMermaidAttachments() throws {
         let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
         MarkdownStyleApplierUIKit.apply(
             plans: [
@@ -356,6 +357,35 @@ struct MarkdownEngineUIKitTests {
             )
         )
         #expect(latexAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
+        let mermaidAttributed = NSMutableAttributedString(string: "```mermaid\ngraph TD\n```")
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: mermaidAttributed.length),
+                    styles: [.imageAttachment(.mermaidDiagram(MermaidDiagramRequest(source: "graph TD")))]
+                )
+            ],
+            to: mermaidAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(diagrams: FixedUIKitMermaidRenderer())
+            )
+        )
+        #expect(mermaidAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+    }
+
+    @Test func uiKitMermaidPlaceholderRendererProducesImage() throws {
+        let renderer = UIKitMermaidPlaceholderRenderer()
+        let result = try #require(renderer.render(
+            diagram: MermaidDiagramRequest(source: "graph TD\nA --> B"),
+            theme: .default
+        ))
+
+        #expect(result.size.width > 0)
+        #expect(result.size.height > 0)
+        #expect(result.image.size == result.size)
     }
 }
 
@@ -381,6 +411,17 @@ private struct FixedUIKitLatexRenderer: LatexRenderer {
             size: CGSize(width: 10, height: 8),
             baselineOffset: -2
         )
+    }
+}
+
+private struct FixedUIKitMermaidRenderer: MermaidDiagramRenderer {
+    func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult? {
+        let size = CGSize(width: 24, height: 16)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.systemBlue.setFill()
+            context.cgContext.fill(CGRect(origin: .zero, size: size))
+        }
+        return UIKitMermaidRenderResult(image: image, size: size)
     }
 }
 

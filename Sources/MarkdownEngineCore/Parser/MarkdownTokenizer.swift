@@ -134,7 +134,11 @@ public enum MarkdownTokenizer {
             _ = contentRange.location + contentRange.length
             let closingMarker = closingFence
             
-            tokens.append(MarkdownToken(kind: .codeBlock,
+            let language = nsText.substring(with: match.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind: MarkdownTokenKind = isMermaidLanguage(language) ? .mermaidBlock : .codeBlock
+
+            tokens.append(MarkdownToken(kind: kind,
                                         range: tokenRange,
                                         contentRange: contentRange,
                                         markerRanges: [openingMarker, closingMarker]))
@@ -143,7 +147,7 @@ public enum MarkdownTokenizer {
         // Block LaTeX $$...$$ (multiline)
         for match in blockLatexRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
-            let inCode = tokens.contains { $0.kind == .codeBlock && NSIntersectionRange($0.range, full).length > 0 }
+            let inCode = tokens.contains { $0.kind.isFencedCodeBlock && NSIntersectionRange($0.range, full).length > 0 }
             if inCode { continue }
             
             let content = match.range(at: 1)
@@ -172,7 +176,7 @@ public enum MarkdownTokenizer {
             let full = match.range(at: 0)
             let content = match.range(at: 1)
             let isInsideBlock = tokens.contains {
-                ($0.kind == .codeBlock || $0.kind == .blockLatex) &&
+                ($0.kind.isFencedCodeBlock || $0.kind == .blockLatex) &&
                 NSIntersectionRange($0.range, full).length > 0
             }
             if isInsideBlock { continue }
@@ -192,7 +196,7 @@ public enum MarkdownTokenizer {
     // MARK: - Code Block Helpers
 
     public static func extractLanguage(from token: MarkdownToken, in text: String) -> String? {
-        guard token.kind == .codeBlock,
+        guard token.kind.isFencedCodeBlock,
               let openingMarker = token.markerRanges.first,
               openingMarker.length > 4 else { return nil }
         
@@ -203,6 +207,28 @@ public enum MarkdownTokenizer {
         
         let langString = nsText.substring(with: langRange).trimmingCharacters(in: .whitespacesAndNewlines)
         return langString.isEmpty ? nil : langString
+    }
+
+    public static func mermaidDiagramRequest(from token: MarkdownToken, in text: String) -> MermaidDiagramRequest? {
+        guard token.kind == .mermaidBlock else { return nil }
+        let nsText = text as NSString
+        guard token.contentRange.location >= 0,
+              NSMaxRange(token.contentRange) <= nsText.length else { return nil }
+        let source = nsText.substring(with: token.contentRange)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return nil }
+        return MermaidDiagramRequest(
+            source: source,
+            language: extractLanguage(from: token, in: text) ?? "mermaid"
+        )
+    }
+
+    public static func isMermaidLanguage(_ language: String?) -> Bool {
+        guard let language else { return false }
+        let normalized = language
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalized == "mermaid" || normalized == "mmd"
     }
 
     // MARK: - Inline LaTeX Heuristics

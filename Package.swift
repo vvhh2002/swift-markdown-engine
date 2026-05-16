@@ -8,13 +8,11 @@ import PackageDescription
 // `EmbeddedImageProvider`, `SyntaxHighlighter`, `LatexRenderer`). The engine
 // itself has zero external dependencies.
 //
-// Users who want turnkey adapters for the two highest-friction protocols
-// (code-block styling/highlighting, LaTeX rendering) can additionally
-// depend on the `MarkdownEngineCodeBlocks` and/or `MarkdownEngineLatex`
-// products, which ship pre-built bridges backed by HighlighterSwift and
-// SwiftMath respectively. Both products are opt-in: the core
-// `MarkdownEngine` library stays free of those transitive dependencies
-// at link time.
+// Users who want turnkey adapters for higher-friction services can additionally
+// depend on `MarkdownEngineCodeBlocks`, `MarkdownEngineLatex`, and/or
+// `MarkdownEngineDiagrams`. Those products are opt-in: the core
+// `MarkdownEngine` library stays free of those transitive dependencies at link
+// time.
 let package = Package(
     name: "MarkdownEngine",
     platforms: [
@@ -28,6 +26,7 @@ let package = Package(
         .library(name: "MarkdownEngine", targets: ["MarkdownEngine"]),
         .library(name: "MarkdownEngineCodeBlocks", targets: ["MarkdownEngineCodeBlocks"]),
         .library(name: "MarkdownEngineLatex", targets: ["MarkdownEngineLatex"]),
+        .library(name: "MarkdownEngineDiagrams", targets: ["MarkdownEngineDiagrams"]),
     ],
     dependencies: [
         .package(url: "https://github.com/smittytone/HighlighterSwift", from: "3.0.0"),
@@ -63,12 +62,20 @@ let package = Package(
                 .product(name: "SwiftMath", package: "SwiftMath"),
             ]
         ),
+        .target(
+            name: "MarkdownEngineDiagrams",
+            dependencies: [
+                .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
+            ]
+        ),
         .testTarget(
             name: "MarkdownEngineTests",
             dependencies: [
                 "MarkdownEngineCore",
                 "MarkdownEngineCodeBlocks",
                 "MarkdownEngineLatex",
+                "MarkdownEngineDiagrams",
                 .target(name: "MarkdownEngine", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),

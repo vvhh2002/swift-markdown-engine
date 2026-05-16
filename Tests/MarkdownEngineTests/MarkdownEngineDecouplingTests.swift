@@ -28,6 +28,15 @@ struct MarkdownEngineDecouplingTests {
         #expect(result == nil)
     }
 
+    @Test func noOpMermaidRendererReturnsNil() {
+        let renderer = NoOpMermaidDiagramRenderer()
+        let result = renderer.render(
+            diagram: MermaidDiagramRequest(source: "graph TD\nA --> B"),
+            theme: .default
+        )
+        #expect(result == nil)
+    }
+
     @Test func plainTextSyntaxHighlighterReturnsNoHighlighting() {
         let highlighter = PlainTextSyntaxHighlighter()
         #expect(highlighter.highlight(code: "let x = 1", language: "swift") == nil)
@@ -70,6 +79,7 @@ struct MarkdownEngineDecouplingTests {
         #expect(services.images is NoOpEmbeddedImageProvider)
         #expect(services.syntaxHighlighter is PlainTextSyntaxHighlighter)
         #expect(services.latex is NoOpLatexRenderer)
+        #expect(services.diagrams is NoOpMermaidDiagramRenderer)
     }
 
     @Test func defaultBusHasNoNotificationNames() {

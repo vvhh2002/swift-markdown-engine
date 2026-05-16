@@ -34,7 +34,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func tokenizerParsesSharedMarkdownTokens() {
         let tokens = MarkdownTokenizer.parseTokens(
-            in: "# Heading\n\n**bold** *italic* [[Node]] `code`\n```swift\nlet x = 1\n```"
+            in: "# Heading\n\n**bold** *italic* [[Node]] `code`\n```swift\nlet x = 1\n```\n```mermaid\ngraph TD\n```"
         )
         let kinds = Set(tokens.map(\.kind))
 
@@ -44,6 +44,23 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.wikiLink))
         #expect(kinds.contains(.inlineCode))
         #expect(kinds.contains(.codeBlock))
+        #expect(kinds.contains(.mermaidBlock))
+    }
+
+    @Test func tokenizerPromotesMermaidFencesToDiagramTokens() throws {
+        let text = """
+        ```mermaid
+        graph TD
+          A --> B
+        ```
+        """
+        let token = try #require(MarkdownTokenizer.parseTokens(in: text).first { $0.kind == .mermaidBlock })
+        let request = try #require(MarkdownTokenizer.mermaidDiagramRequest(from: token, in: text))
+
+        #expect(MarkdownTokenizer.extractLanguage(from: token, in: text) == "mermaid")
+        #expect(request.language == "mermaid")
+        #expect(request.source.contains("graph TD"))
+        #expect(!MarkdownTokenizer.parseTokens(in: text).contains { $0.kind == .codeBlock })
     }
 
     @Test func wikiLinkStorageStateUsesPlatformNeutralIdentifierProvider() {
@@ -94,7 +111,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
         let state = MarkdownDisplayService.makeDisplayState(
-            from: "- [x] done\n![[Image|320]]\n$x^2$",
+            from: "- [x] done\n![[Image|320]]\n$x^2$\n```mermaid\ngraph TD\n```",
             mode: .wysiwyg
         )
 
@@ -111,6 +128,12 @@ struct MarkdownEngineCoreTests {
         })
         #expect(state.segments.contains { segment in
             segment.kind == .atom(.latexInline)
+        })
+        #expect(state.segments.contains { segment in
+            if case .atom(.mermaidDiagram(let request)) = segment.kind {
+                return request.source == "graph TD"
+            }
+            return false
         })
     }
 
@@ -514,6 +537,40 @@ struct MarkdownEngineCoreTests {
         #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
         #expect(allStyles.contains(.codeBlockBackground))
         #expect(allStyles.contains(.syntaxToken(kind: "keyword")))
+    }
+
+    @Test func stylePlannerEmitsMermaidDiagramAttachmentWhenInactive() throws {
+        let text = """
+        ```mermaid
+        graph TD
+          A --> B
+        ```
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let token = try #require(tokens.first { $0.kind == .mermaidBlock })
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens)
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(MarkdownTokenizer.extractLanguage(from: token, in: text) == "mermaid")
+        #expect(allStyles.contains {
+            if case .imageAttachment(.mermaidDiagram(let request)) = $0 {
+                return request.source.contains("A --> B")
+            }
+            return false
+        })
+        #expect(!allStyles.contains(.codeBlockBackground))
+
+        let activePlans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [try #require(tokens.firstIndex(of: token))],
+            tokens: tokens
+        )
+        let activeStyles = activePlans.flatMap(\.styles)
+        #expect(activeStyles.contains(.codeBlockBackground))
+        #expect(!activeStyles.contains {
+            if case .imageAttachment(.mermaidDiagram) = $0 { return true }
+            return false
+        })
     }
 
     @Test func stylingPerformancePolicySkipsExpensiveSyntaxHighlighting() {

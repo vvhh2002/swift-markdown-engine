@@ -43,6 +43,7 @@ public enum MarkdownStyleApplierAppKit {
         plans.compactMap { plan in
             let attrs = attributes(
                 for: plan.styles,
+                range: plan.range,
                 baseFont: baseFont,
                 fontName: fontName,
                 codeFont: codeFont,
@@ -56,6 +57,7 @@ public enum MarkdownStyleApplierAppKit {
 
     private static func attributes(
         for styles: [MarkdownStyleValue],
+        range: NSRange,
         baseFont: NSFont,
         fontName: String,
         codeFont: NSFont,
@@ -116,6 +118,16 @@ public enum MarkdownStyleApplierAppKit {
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
+                } else if case .mermaidDiagram(let request) = role,
+                          range.length == 1,
+                          let result = configuration.services.diagrams.render(
+                            diagram: request,
+                            theme: configuration.theme
+                          ) {
+                    let attachment = NSTextAttachment()
+                    attachment.image = result.image
+                    attachment.bounds = CGRect(origin: .zero, size: result.size)
+                    attrs[.attachment] = attachment
                 }
             case .spellingSuppressed:
                 attrs[.spellingState] = 0

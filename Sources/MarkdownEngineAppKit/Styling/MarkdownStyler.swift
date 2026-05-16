@@ -12,6 +12,7 @@
 //   - MarkdownStyler+TextStyling.swift   (headings, emphasis)
 //   - MarkdownStyler+Links.swift         (auto / markdown / wiki links)
 //   - MarkdownStyler+Code.swift          (fenced + inline code)
+//   - MarkdownStyler+Diagrams.swift      (Mermaid fenced diagrams)
 //   - MarkdownStyler+Latex.swift         (block + inline LaTeX)
 //   - MarkdownStyler+Images.swift        (image embeds)
 //   - MarkdownStyler+TaskCheckboxes.swift
@@ -93,7 +94,7 @@ enum MarkdownStyler {
         let fullRange = NSRange(location: 0, length: nsText.length)
         let sourceText = displayState?.storage ?? text
         let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
-        let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+        let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         let baseDefaultLineHeight = ceil(
             layoutBridge?.defaultLineHeight(for: baseFont)
@@ -203,6 +204,7 @@ enum MarkdownStyler {
         result += styleWikiLinks(ctx, wikiLinkIDProvider: wikiLinkIDProvider)
         result += styleImageEmbeds(ctx)
         result += styleMarkdownLinks(ctx)
+        result += styleMermaidDiagrams(ctx)
         result += styleCodeBlocks(ctx)
         result += styleInlineCode(ctx)
         result += styleBlockLatex(ctx)
@@ -410,7 +412,7 @@ extension MarkdownStyler {
     static func shrinkInactiveMarkers(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (i, token) in ctx.tokens.enumerated() where !ctx.activeTokenIndices.contains(i) {
-            if token.kind == .codeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
+            if token.kind.isFencedCodeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
                 continue
             }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) {

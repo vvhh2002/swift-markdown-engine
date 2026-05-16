@@ -132,6 +132,19 @@ public enum MarkdownStyleApplierUIKit {
                     baseFont: baseFont,
                     configuration: configuration
                 )
+            case .mermaidDiagram(let request):
+                guard let result = configuration.services.diagrams.render(
+                    diagram: request,
+                    theme: configuration.theme
+                ) else { continue }
+                applyImageAttachment(
+                    result.image,
+                    bounds: CGRect(origin: .zero, size: result.size),
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    paragraphSpacing: configuration.core.codeBlock.paragraphSpacing
+                )
             case .latexInline, .latexBlock:
                 let isBlock = role == .latexBlock
                 let latex = latexSource(in: attributedString.string, range: range, isBlock: isBlock)

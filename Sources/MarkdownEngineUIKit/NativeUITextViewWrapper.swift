@@ -426,7 +426,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                           index >= 0,
                           index < tokens.count else { return true }
                     let kind = tokens[index].kind
-                    return kind != .imageEmbed && kind != .blockLatex && kind != .inlineLatex
+                    return kind != .imageEmbed && kind != .mermaidBlock && kind != .blockLatex && kind != .inlineLatex
                 })
             updateAutocorrectionSettings(nativeTextView, tokens: tokens)
             nativeTextView.restyleMarkdown(
@@ -668,7 +668,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let text = textView.text ?? ""
             let nsText = text as NSString
             let caretLocation = min(textView.selectedRange.location, nsText.length)
-            let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+            let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
             let latexTokens = tokens.filter { $0.kind == .inlineLatex || $0.kind == .blockLatex }
             let inSuppressedInlineToken = tokens.contains { token in
                 guard token.kind == .wikiLink || token.kind == .link || token.kind == .imageEmbed else {
@@ -697,7 +697,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let text = textView.text ?? ""
             let nsText = text as NSString
             let tokens = MarkdownTokenizer.parseTokens(in: text)
-            let codeTokens = tokens.filter { $0.kind == .codeBlock }
+            let codeTokens = tokens.filter { $0.kind.isFencedCodeBlock }
             let selectionLocation = min(textView.selectedRange.location, nsText.length)
 
             for token in tokens where token.kind == .imageEmbed {

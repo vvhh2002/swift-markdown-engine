@@ -22,6 +22,7 @@ public enum MarkdownEditingMode: Sendable, Equatable {
 public enum MarkdownDisplayAtomRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(EmbeddedImageRequest)
+    case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
 }
@@ -315,6 +316,14 @@ public enum MarkdownDisplayService {
                             storageRange: token.range,
                             replacement: objectReplacementCharacter,
                             kind: .atom(.embeddedImage(reference))
+                        ))
+                    }
+                case .mermaidBlock:
+                    if let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: storageText) {
+                        operations.append(DisplayOperation(
+                            storageRange: token.range,
+                            replacement: objectReplacementCharacter,
+                            kind: .atom(.mermaidDiagram(request))
                         ))
                     }
                 case .blockLatex:

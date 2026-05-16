@@ -48,7 +48,7 @@ public enum MarkdownTypingRules {
             in: nsText,
             affectedRange: safeRange,
             replacement: replacement,
-            tokenKinds: [.blockLatex, .imageEmbed]
+            tokenKinds: [.blockLatex, .imageEmbed, .mermaidBlock]
         ) {
             return blockBoundaryEdit
         }

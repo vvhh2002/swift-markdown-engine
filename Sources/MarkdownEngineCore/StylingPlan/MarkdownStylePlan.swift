@@ -28,6 +28,7 @@ public enum ParagraphRole: Sendable, Equatable {
 public enum ImageRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(reference: EmbeddedImageRequest)
+    case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
 }
@@ -79,7 +80,7 @@ public enum MarkdownStylePlanner {
         let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: text)
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
-        let codeTokens = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+        let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(
             for: text,
             tokens: tokens,
@@ -282,7 +283,17 @@ public enum MarkdownStylePlanner {
     ) {
         for (index, token) in tokens.enumerated() {
             switch token.kind {
-            case .codeBlock:
+            case .codeBlock, .mermaidBlock:
+                let isActive = activeTokenIndices.contains(index)
+                if token.kind == .mermaidBlock {
+                    plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
+                    if !isActive,
+                       let request = MarkdownTokenizer.mermaidDiagramRequest(from: token, in: text) {
+                        plan.append(StyledRangePlan(range: token.range, styles: [.imageAttachment(.mermaidDiagram(request))]))
+                        continue
+                    }
+                }
+
                 plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]))
                 let language = MarkdownTokenizer.extractLanguage(from: token, in: text)
                 let code = nsText.substring(with: token.contentRange)
@@ -295,7 +306,7 @@ public enum MarkdownStylePlanner {
                     let absoluteRange = NSRange(location: token.contentRange.location + span.range.location, length: span.range.length)
                     plan.append(StyledRangePlan(range: absoluteRange, styles: [.syntaxToken(kind: span.tokenKind)]))
                 }
-                let markerStyles: [MarkdownStyleValue] = activeTokenIndices.contains(index)
+                let markerStyles: [MarkdownStyleValue] = isActive
                     ? [.mutedText, .font(.code)]
                     : [.font(.hiddenMarker)]
                 for markerRange in token.markerRanges {

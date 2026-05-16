@@ -117,6 +117,30 @@ public struct NoOpLatexRenderer: LatexRenderer {
     public func render(latex: String, fontSize: CGFloat, theme: MarkdownEditorTheme) -> LatexRenderResult? { nil }
 }
 
+// MARK: - Mermaid Diagrams
+
+/// Renders Mermaid fenced blocks to images for inline editor display.
+public protocol MermaidDiagramRenderer: Sendable {
+    func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult?
+}
+
+/// Output of a Mermaid render call.
+public struct MermaidRenderResult: Sendable {
+    public let image: NSImage
+    public let size: CGSize
+
+    public init(image: NSImage, size: CGSize) {
+        self.image = image
+        self.size = size
+    }
+}
+
+/// Default renderer that leaves Mermaid source visible.
+public struct NoOpMermaidDiagramRenderer: MermaidDiagramRenderer {
+    public init() {}
+    public func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult? { nil }
+}
+
 // MARK: - Event Bus
 
 /// Optional notification-name bridge that lets the editor communicate with
@@ -178,19 +202,22 @@ public struct MarkdownEditorServices: Sendable {
     public var syntaxHighlighter: any SyntaxHighlighter
     public var latex: any LatexRenderer
     public var bus: MarkdownEditorBus
+    public var diagrams: any MermaidDiagramRenderer
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
         images: any EmbeddedImageProvider = NoOpEmbeddedImageProvider(),
         syntaxHighlighter: any SyntaxHighlighter = PlainTextSyntaxHighlighter(),
         latex: any LatexRenderer = NoOpLatexRenderer(),
-        bus: MarkdownEditorBus = .default
+        bus: MarkdownEditorBus = .default,
+        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer()
     ) {
         self.wikiLinks = wikiLinks
         self.images = images
         self.syntaxHighlighter = syntaxHighlighter
         self.latex = latex
         self.bus = bus
+        self.diagrams = diagrams
     }
 
     public static let `default` = MarkdownEditorServices()

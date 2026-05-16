@@ -22,10 +22,21 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case wikiLink
     case heading
     case codeBlock
+    case mermaidBlock
     case inlineCode
     case blockLatex
     case inlineLatex
     case imageEmbed
+}
+
+public extension MarkdownTokenKind {
+    var isFencedCodeBlock: Bool {
+        self == .codeBlock || self == .mermaidBlock
+    }
+
+    var suppressesInlineParsing: Bool {
+        isFencedCodeBlock || self == .inlineCode
+    }
 }
 
 public struct MarkdownToken: Sendable, Equatable {

@@ -112,25 +112,47 @@ public struct NoOpLatexRenderer: LatexRenderer {
     public func render(latex: String, fontSize: CGFloat, theme: UIKitTheme) -> UIKitLatexRenderResult? { nil }
 }
 
+public protocol MermaidDiagramRenderer: Sendable {
+    func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult?
+}
+
+public struct UIKitMermaidRenderResult {
+    public let image: UIImage
+    public let size: CGSize
+
+    public init(image: UIImage, size: CGSize) {
+        self.image = image
+        self.size = size
+    }
+}
+
+public struct NoOpMermaidDiagramRenderer: MermaidDiagramRenderer {
+    public init() {}
+    public func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult? { nil }
+}
+
 public struct MarkdownEditorServices {
     public var wikiLinks: any WikiLinkResolver
     public var syntaxHighlighter: any SyntaxHighlightingService
     public var bus: MarkdownEditorBus
     public var images: any EmbeddedImageProvider
     public var latex: any LatexRenderer
+    public var diagrams: any MermaidDiagramRenderer
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
         syntaxHighlighter: any SyntaxHighlightingService = NoOpSyntaxHighlightingService(),
         bus: MarkdownEditorBus = .default,
         images: any EmbeddedImageProvider = NoOpEmbeddedImageProvider(),
-        latex: any LatexRenderer = NoOpLatexRenderer()
+        latex: any LatexRenderer = NoOpLatexRenderer(),
+        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer()
     ) {
         self.wikiLinks = wikiLinks
         self.syntaxHighlighter = syntaxHighlighter
         self.bus = bus
         self.images = images
         self.latex = latex
+        self.diagrams = diagrams
     }
 
     public static let `default` = MarkdownEditorServices()

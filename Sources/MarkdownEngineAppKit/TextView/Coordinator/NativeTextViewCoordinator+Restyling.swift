@@ -178,7 +178,10 @@ extension NativeTextViewCoordinator {
     func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, tokens: [MarkdownToken]) {
         guard configuration.editingMode == .wysiwyg else { return }
         for (index, token) in tokens.enumerated()
-        where token.kind == .imageEmbed || token.kind == .blockLatex || token.kind == .inlineLatex {
+        where token.kind == .imageEmbed
+            || token.kind == .mermaidBlock
+            || token.kind == .blockLatex
+            || token.kind == .inlineLatex {
             activeTokens.remove(index)
         }
     }
@@ -244,18 +247,23 @@ extension NativeTextViewCoordinator {
         var codeTokens: [MarkdownToken] = []
         var latexTokens: [MarkdownToken] = []
         var blockLatexTokens: [MarkdownToken] = []
+        var mermaidTokens: [MarkdownToken] = []
         var wikiLinkTokens: [MarkdownToken] = []
         var imageEmbedTokens: [MarkdownToken] = []
 
         codeTokens.reserveCapacity(tokens.count / 2)
         latexTokens.reserveCapacity(tokens.count / 4)
         blockLatexTokens.reserveCapacity(tokens.count / 4)
+        mermaidTokens.reserveCapacity(tokens.count / 8)
         wikiLinkTokens.reserveCapacity(tokens.count / 4)
 
         for token in tokens {
             switch token.kind {
             case .codeBlock, .inlineCode:
                 codeTokens.append(token)
+            case .mermaidBlock:
+                codeTokens.append(token)
+                mermaidTokens.append(token)
             case .inlineLatex:
                 latexTokens.append(token)
             case .blockLatex:
@@ -274,6 +282,7 @@ extension NativeTextViewCoordinator {
             codeTokens: codeTokens,
             latexTokens: latexTokens,
             blockLatexTokens: blockLatexTokens,
+            mermaidTokens: mermaidTokens,
             wikiLinkTokens: wikiLinkTokens,
             imageEmbedTokens: imageEmbedTokens
         )
@@ -323,7 +332,7 @@ extension NativeTextViewCoordinator {
             let token = tokens[idx]
             paragraphs.append(text.paragraphRange(for: token.range))
 
-            if token.kind == .codeBlock || token.kind == .blockLatex {
+            if token.kind.isFencedCodeBlock || token.kind == .blockLatex {
                 for markerRange in token.markerRanges {
                     paragraphs.append(text.paragraphRange(for: markerRange))
                 }

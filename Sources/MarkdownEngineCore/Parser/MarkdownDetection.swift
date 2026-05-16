@@ -48,7 +48,7 @@ public enum MarkdownDetection {
 
     /// Slow: parses tokens each call
     public static func isInsideCodeBlock(range: NSRange, in text: String) -> Bool {
-        let codeTokens = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+        let codeTokens = MarkdownTokenizer.parseTokens(in: text).filter { $0.kind.suppressesInlineParsing }
         return isInsideCodeBlock(range: range, codeTokens: codeTokens)
     }
 

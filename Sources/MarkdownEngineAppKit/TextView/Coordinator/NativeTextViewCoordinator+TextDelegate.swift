@@ -158,14 +158,14 @@ extension NativeTextViewCoordinator {
         if codeBlockStructureChanged {
             effectiveParagraphCandidates = [NSRange(location: 0, length: fullText.length)]
         }
-        // Always restyle paragraphs containing latex/imageEmbed tokens to avoid stale raw text.
+        // Always restyle paragraphs containing rendered block tokens to avoid stale raw text.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
-        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).compactMap {
+        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens).compactMap {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { fullText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : fullText.paragraphRange(for: $0.range))
         }
-        effectiveParagraphCandidates.append(contentsOf: latexParagraphs)
+        effectiveParagraphCandidates.append(contentsOf: renderedParagraphs)
         if configuration.editingMode == .wysiwyg {
             effectiveParagraphCandidates.append(NSRange(location: 0, length: fullText.length))
         } else {
@@ -247,14 +247,14 @@ extension NativeTextViewCoordinator {
             let prevPara = nsText.paragraphRange(for: NSRange(location: safePrev, length: 0))
             paragraphCandidates.append(prevPara)
         }
-        // Also restyle paragraphs containing latex/imageEmbed tokens to refresh rendering.
+        // Also restyle paragraphs containing rendered block tokens to refresh rendering.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
-        let latexParagraphs = (latexTokens + blockLatexTokens + parsed.imageEmbedTokens).compactMap {
+        let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens).compactMap {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { nsText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : nsText.paragraphRange(for: $0.range))
         }
-        paragraphCandidates.append(contentsOf: latexParagraphs)
+        paragraphCandidates.append(contentsOf: renderedParagraphs)
         if configuration.editingMode == .wysiwyg {
             paragraphCandidates.append(NSRange(location: 0, length: nsText.length))
         } else {
@@ -297,6 +297,7 @@ extension NativeTextViewCoordinator {
                 let token = tokens[idx]
                 guard token.kind == .inlineLatex
                     || token.kind == .blockLatex
+                    || token.kind == .mermaidBlock
                     || token.kind == .imageEmbed else {
                     continue
                 }
