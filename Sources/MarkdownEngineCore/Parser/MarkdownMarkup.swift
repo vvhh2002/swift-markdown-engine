@@ -186,6 +186,7 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
     case strikethrough
     case footnoteDefinition(id: String)
     case footnoteReference(id: String)
+    case linkReferenceDefinition(id: String)
     case latexBlock
     case latexInline
 }
@@ -296,7 +297,7 @@ public extension MarkdownMarkupVisitor {
         case .tableCell:
             return visitTableCell(node)
         case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong, .strongEmphasis,
-             .strikethrough, .footnoteDefinition, .footnoteReference, .latexBlock, .latexInline:
+             .strikethrough, .footnoteDefinition, .footnoteReference, .linkReferenceDefinition, .latexBlock, .latexInline:
             return visitInline(node)
         }
     }
@@ -622,7 +623,7 @@ public enum MarkdownMarkupParser {
         case .footnoteDefinition:
             kind = .footnoteDefinition(id: MarkdownTokenizer.footnote(from: token, in: text)?.id ?? "")
         case .linkReferenceDefinition:
-            kind = .link
+            kind = .linkReferenceDefinition(id: MarkdownTokenizer.linkReferenceDefinition(from: token, in: text)?.id ?? "")
         case .blockLatex:
             kind = .latexBlock
         default:

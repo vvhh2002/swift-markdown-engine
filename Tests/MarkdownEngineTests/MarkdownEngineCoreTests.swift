@@ -2445,6 +2445,83 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func markupTokenIndicesDriveActiveImageAndLatexStyling() throws {
+        let text = """
+        ![Alt][id]
+        ![[Diagram|11111111-2222-3333-4444-555555555555|120]]
+        $x$
+        $$ y $$
+
+        [id]: https://example.com/a.png "Title"
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let imageIndex = try #require(tokens.firstIndex { $0.kind == .image })
+        let embedIndex = try #require(tokens.firstIndex { $0.kind == .imageEmbed })
+        let inlineLatexIndex = try #require(tokens.firstIndex { $0.kind == .inlineLatex })
+        let blockLatexIndex = try #require(tokens.firstIndex { $0.kind == .blockLatex })
+        let referenceIndex = try #require(tokens.firstIndex { $0.kind == .linkReferenceDefinition })
+        let imageToken = tokens[imageIndex]
+        let embedToken = tokens[embedIndex]
+        let inlineLatexToken = tokens[inlineLatexIndex]
+        let blockLatexToken = tokens[blockLatexIndex]
+        let referenceToken = tokens[referenceIndex]
+        let document = MarkdownMarkupParser.parse(text, tokens: tokens)
+
+        let imageNode = try #require(document.firstDescendant {
+            $0.kind == .image && $0.range == imageToken.range
+        })
+        let embedNode = try #require(document.firstDescendant {
+            $0.kind == .imageEmbed && $0.range == embedToken.range
+        })
+        let inlineLatexNode = try #require(document.firstDescendant {
+            $0.kind == .latexInline && $0.range == inlineLatexToken.range
+        })
+        let blockLatexNode = try #require(document.firstDescendant {
+            $0.kind == .latexBlock && $0.range == blockLatexToken.range
+        })
+        let referenceNode = try #require(document.firstDescendant {
+            $0.kind == .linkReferenceDefinition(id: "id") && $0.range == referenceToken.range
+        })
+        #expect(imageNode.tokenIndex == imageIndex)
+        #expect(embedNode.tokenIndex == embedIndex)
+        #expect(inlineLatexNode.tokenIndex == inlineLatexIndex)
+        #expect(blockLatexNode.tokenIndex == blockLatexIndex)
+        #expect(referenceNode.tokenIndex == referenceIndex)
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [imageIndex, embedIndex, inlineLatexIndex, blockLatexIndex],
+            tokens: tokens
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(!allStyles.contains {
+            if case .imageAttachment(.markdownImage) = $0 { return true }
+            return false
+        })
+        #expect(!allStyles.contains {
+            if case .imageAttachment(.embeddedImage) = $0 { return true }
+            return false
+        })
+        #expect(!allStyles.contains(.imageAttachment(.latexInline)))
+        #expect(!allStyles.contains(.imageAttachment(.latexBlock)))
+        #expect(plans.contains {
+            $0.range == imageToken.markerRanges[0] && $0.styles.contains(.mutedText)
+        })
+        #expect(plans.contains {
+            $0.range == embedToken.markerRanges[0] && $0.styles.contains(.mutedText)
+        })
+        #expect(plans.contains {
+            $0.range == inlineLatexToken.markerRanges[0] && $0.styles.contains(.mutedText)
+        })
+        #expect(plans.contains {
+            $0.range == blockLatexToken.markerRanges[0] && $0.styles.contains(.mutedText)
+        })
+        #expect(plans.contains {
+            $0.range == referenceToken.markerRanges[0] && $0.styles.contains(.mutedText)
+        })
+    }
+
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
         guard case .table(let columns) = kind else { return nil }
         return columns

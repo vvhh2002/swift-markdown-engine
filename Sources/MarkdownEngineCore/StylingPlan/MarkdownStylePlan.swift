@@ -134,7 +134,9 @@ private struct MarkdownStyleScope {
 }
 
 private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
+    let sourceText: String
     let nsText: NSString
+    let tokens: [MarkdownToken]
     let scope: MarkdownStyleScope
     let configuration: MarkdownCoreConfiguration
     let performanceDecision: MarkdownStylingPerformanceDecision
@@ -313,6 +315,16 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             appendFootnoteReference(for: node)
         case .footnoteDefinition:
             appendFootnoteDefinition(for: node)
+        case .linkReferenceDefinition:
+            appendLinkReferenceDefinition(for: node)
+        case .image:
+            appendMarkdownImage(for: node)
+        case .imageEmbed:
+            appendImageEmbed(for: node)
+        case .latexBlock:
+            appendLatex(for: node, role: .latexBlock)
+        case .latexInline:
+            appendLatex(for: node, role: .latexInline)
         default:
             break
         }
@@ -414,6 +426,60 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         appendMutedMarkersWithoutHiddenFont(for: node)
     }
 
+    private mutating func appendLinkReferenceDefinition(for node: MarkdownMarkupNode) {
+        appendMutedMarkersWithoutHiddenFont(for: node)
+    }
+
+    private mutating func appendMarkdownImage(for node: MarkdownMarkupNode) {
+        let token = MarkdownToken(
+            kind: .image,
+            range: node.range,
+            contentRange: node.contentRange ?? node.range,
+            markerRanges: node.markerRanges
+        )
+        guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: sourceText, tokens: tokens) else {
+            return
+        }
+
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if isActive(node) {
+            appendMutedMarkersWithoutHiddenFont(for: node)
+        } else {
+            plan.append(StyledRangePlan(
+                range: node.range,
+                styles: [.imageAttachment(.markdownImage(request))]
+            ))
+        }
+    }
+
+    private mutating func appendImageEmbed(for node: MarkdownMarkupNode) {
+        guard let contentRange = node.contentRange else { return }
+        let rawContent = nsText.substring(with: contentRange)
+        guard let reference = EmbeddedImageRequest(content: rawContent) else {
+            appendMutedMarkersWithoutHiddenFont(for: node)
+            return
+        }
+
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if isActive(node) {
+            appendMutedMarkersWithoutHiddenFont(for: node)
+        } else {
+            plan.append(StyledRangePlan(
+                range: node.range,
+                styles: [.imageAttachment(.embeddedImage(reference: reference))]
+            ))
+        }
+    }
+
+    private mutating func appendLatex(for node: MarkdownMarkupNode, role: ImageRole) {
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if isActive(node) {
+            appendMutedMarkersWithoutHiddenFont(for: node)
+        } else {
+            plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(role)]))
+        }
+    }
+
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
         guard let tokenIndex = node.tokenIndex else { return false }
         return activeTokenIndices.contains(tokenIndex)
@@ -496,7 +562,9 @@ public enum MarkdownStylePlanner {
 
         appendMarkupStyles(
             markup: MarkdownMarkupParser.parse(text, tokens: tokens),
+            sourceText: text,
             nsText: nsText,
+            tokens: tokens,
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
             configuration: configuration,
@@ -508,16 +576,6 @@ public enum MarkdownStylePlanner {
             to: &plan
         )
         appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
-        appendMarkdownImages(
-            text: text,
-            tokens: tokens,
-            codeTokens: codeTokens,
-            activeTokenIndices: activeTokenIndices,
-            scope: scope,
-            to: &plan
-        )
-        appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
-        appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         return plan
     }
 
@@ -560,7 +618,9 @@ public enum MarkdownStylePlanner {
 
     private static func appendMarkupStyles(
         markup: MarkdownMarkupNode,
+        sourceText: String,
         nsText: NSString,
+        tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
         configuration: MarkdownCoreConfiguration,
@@ -572,7 +632,9 @@ public enum MarkdownStylePlanner {
         to plan: inout [StyledRangePlan]
     ) {
         var collector = MarkdownMarkupStyleCollector(
+            sourceText: sourceText,
             nsText: nsText,
+            tokens: tokens,
             scope: scope,
             configuration: configuration,
             performanceDecision: performanceDecision,
@@ -613,96 +675,4 @@ public enum MarkdownStylePlanner {
         }
     }
 
-    private static func appendImageEmbeds(
-        tokens: [MarkdownToken],
-        nsText: NSString,
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() where token.kind == .imageEmbed {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            let rawContent = nsText.substring(with: token.contentRange)
-            guard let reference = EmbeddedImageRequest(content: rawContent) else {
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-                continue
-            }
-
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-            if activeTokenIndices.contains(index) {
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-            } else {
-                plan.append(StyledRangePlan(
-                    range: token.range,
-                    styles: [.imageAttachment(.embeddedImage(reference: reference))]
-                ))
-            }
-        }
-    }
-
-    private static func appendMarkdownImages(
-        text: String,
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() where token.kind == .image {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard let request = MarkdownTokenizer.markdownImageRequest(from: token, in: text, tokens: tokens) else {
-                continue
-            }
-
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-            if activeTokenIndices.contains(index) {
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-            } else {
-                plan.append(StyledRangePlan(
-                    range: token.range,
-                    styles: [.imageAttachment(.markdownImage(request))]
-                ))
-            }
-        }
-
-        for token in tokens where token.kind == .linkReferenceDefinition {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            for markerRange in token.markerRanges {
-                plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-            }
-        }
-    }
-
-    private static func appendLatex(
-        tokens: [MarkdownToken],
-        codeTokens: [MarkdownToken],
-        activeTokenIndices: Set<Int>,
-        scope: MarkdownStyleScope,
-        to plan: inout [StyledRangePlan]
-    ) {
-        for (index, token) in tokens.enumerated() where token.kind == .blockLatex || token.kind == .inlineLatex {
-            if !scope.includes(token.range) { continue }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
-
-            if activeTokenIndices.contains(index) {
-                for markerRange in token.markerRanges {
-                    plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
-                }
-            } else {
-                let role: ImageRole = token.kind == .blockLatex ? .latexBlock : .latexInline
-                plan.append(StyledRangePlan(range: token.range, styles: [.imageAttachment(role)]))
-            }
-        }
-    }
 }
