@@ -79,6 +79,8 @@ public enum MarkdownStyleApplierUIKit {
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
                 }
+            case .table:
+                break
             case .spellingSuppressed:
                 break
             case .syntaxToken(let kind):

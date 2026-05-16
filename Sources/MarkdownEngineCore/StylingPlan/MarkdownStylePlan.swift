@@ -33,6 +33,15 @@ public enum ImageRole: Sendable, Equatable {
     case latexInline
 }
 
+public enum MarkdownTableRole: Sendable, Equatable {
+    case table
+    case headerRow
+    case delimiterRow
+    case bodyRow(row: Int)
+    case headerCell(column: Int, alignment: MarkdownTableAlignment)
+    case bodyCell(row: Int, column: Int, alignment: MarkdownTableAlignment)
+}
+
 public enum MarkdownStyleValue: Sendable, Equatable {
     case bodyText
     case mutedText
@@ -44,6 +53,7 @@ public enum MarkdownStyleValue: Sendable, Equatable {
     case font(FontRole)
     case paragraph(ParagraphRole)
     case imageAttachment(ImageRole)
+    case table(MarkdownTableRole)
     case spellingSuppressed
     case syntaxToken(kind: String)
 }
@@ -441,8 +451,38 @@ public enum MarkdownStylePlanner {
         for token in tokens where token.kind == .table {
             if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
-            guard MarkdownTokenizer.tableStructure(from: token, in: text) != nil else { continue }
-            plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .spellingSuppressed]))
+            guard let structure = MarkdownTokenizer.tableStructure(from: token, in: text) else { continue }
+
+            plan.append(StyledRangePlan(
+                range: token.range,
+                styles: [.table(.table), .font(.code), .spellingSuppressed]
+            ))
+            plan.append(StyledRangePlan(
+                range: structure.headerRange,
+                styles: [.table(.headerRow)]
+            ))
+            plan.append(StyledRangePlan(
+                range: structure.delimiterRange,
+                styles: [.table(.delimiterRow), .mutedText, .font(.code)]
+            ))
+
+            for row in structure.rows {
+                if row.index > 0 {
+                    plan.append(StyledRangePlan(
+                        range: row.range,
+                        styles: [.table(.bodyRow(row: row.index))]
+                    ))
+                }
+
+                for cell in row.cells {
+                    let alignment = structure.columns.first { $0.index == cell.columnIndex }?.alignment ?? .none
+                    let role: MarkdownTableRole = row.index == 0
+                        ? .headerCell(column: cell.columnIndex, alignment: alignment)
+                        : .bodyCell(row: row.index, column: cell.columnIndex, alignment: alignment)
+                    plan.append(StyledRangePlan(range: cell.contentRange, styles: [.table(role)]))
+                }
+            }
+
             for markerRange in token.markerRanges {
                 plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.code)]))
             }

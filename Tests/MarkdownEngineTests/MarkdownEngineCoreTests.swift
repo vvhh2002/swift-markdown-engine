@@ -310,8 +310,24 @@ struct MarkdownEngineCoreTests {
                 && $0.styles.contains(.font(.code))
         })
         #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 4)
+                && $0.styles.contains(.table(.headerCell(column: 0, alignment: .left)))
+        })
+        #expect(plans.contains {
             $0.range == NSRange(location: 5, length: 5)
                 && $0.styles.contains(.font(.code))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 5, length: 5)
+                && $0.styles.contains(.table(.headerCell(column: 1, alignment: .right)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 11, length: 1)
+                && $0.styles.contains(.table(.bodyCell(row: 1, column: 0, alignment: .left)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 13, length: 1)
+                && $0.styles.contains(.table(.bodyCell(row: 1, column: 1, alignment: .right)))
         })
     }
 
@@ -720,6 +736,14 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(text: text)
         let allStyles = plans.flatMap(\.styles)
 
+        #expect(allStyles.contains(.table(.table)))
+        #expect(allStyles.contains(.table(.headerRow)))
+        #expect(allStyles.contains(.table(.delimiterRow)))
+        #expect(allStyles.contains(.table(.bodyRow(row: 1))))
+        #expect(allStyles.contains(.table(.headerCell(column: 0, alignment: .left))))
+        #expect(allStyles.contains(.table(.headerCell(column: 1, alignment: .right))))
+        #expect(allStyles.contains(.table(.bodyCell(row: 1, column: 0, alignment: .left))))
+        #expect(allStyles.contains(.table(.bodyCell(row: 1, column: 1, alignment: .right))))
         #expect(allStyles.contains(.font(.code)))
         #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
         #expect(allStyles.contains {

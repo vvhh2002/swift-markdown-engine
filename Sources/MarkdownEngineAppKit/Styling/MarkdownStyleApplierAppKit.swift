@@ -129,6 +129,8 @@ public enum MarkdownStyleApplierAppKit {
                     attachment.bounds = CGRect(origin: .zero, size: result.size)
                     attrs[.attachment] = attachment
                 }
+            case .table:
+                break
             case .spellingSuppressed:
                 attrs[.spellingState] = 0
             case .syntaxToken:
