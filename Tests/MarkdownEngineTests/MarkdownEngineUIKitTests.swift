@@ -81,6 +81,60 @@ struct MarkdownEngineUIKitTests {
         #expect(UIKitMarkdownLink.wikiLinkID(from: url) == "node 1")
     }
 
+    @MainActor
+    @Test func uiKitWikiLinkInteractionCallsHandlerAndSuppressesSystemOpen() throws {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        var inlineSelectionCleared = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: { state in
+                inlineSelectionCleared = state == nil
+            }
+        )
+        let url = try #require(UIKitMarkdownLink.wikiLinkURL(id: "node 1"))
+
+        let shouldOpen = coordinator.textView(
+            NativeUITextView(),
+            shouldInteractWith: url,
+            in: NSRange(location: 0, length: 4),
+            interaction: .invokeDefaultAction
+        )
+
+        #expect(!shouldOpen)
+        #expect(!isWikiLinkActive)
+        #expect(inlineSelectionCleared)
+        #expect(openedTarget == "node 1")
+    }
+
+    @MainActor
+    @Test func uiKitExternalLinkInteractionUsesDefaultSystemHandling() throws {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let url = try #require(URL(string: "https://example.com"))
+
+        let shouldOpen = coordinator.textView(
+            NativeUITextView(),
+            shouldInteractWith: url,
+            in: NSRange(location: 0, length: 7),
+            interaction: .invokeDefaultAction
+        )
+
+        #expect(shouldOpen)
+        #expect(isWikiLinkActive)
+        #expect(openedTarget == nil)
+    }
+
     @Test func uiKitServicesExposeFindBusAndHighlightTheme() {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")

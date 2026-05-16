@@ -50,6 +50,61 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitWikiLinkClickResolvesStoredIDAndCallsHandler() async throws {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = "Node"
+        textView.textStorage?.addAttributes(
+            [.wikiLinkID: "node-id", .link: "Node"],
+            range: NSRange(location: 0, length: 4)
+        )
+
+        let handled = coordinator.textView(textView, clickedOnLink: "Node", at: 1)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(handled)
+        #expect(!isWikiLinkActive)
+        #expect(openedTarget == "node-id")
+    }
+
+    @MainActor
+    @Test func appKitExternalLinkClickUsesDefaultHandling() {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = "Example"
+
+        let handled = coordinator.textView(
+            textView,
+            clickedOnLink: URL(string: "https://example.com")!,
+            at: 1
+        )
+
+        #expect(!handled)
+        #expect(isWikiLinkActive)
+        #expect(openedTarget == nil)
+    }
+
+    @MainActor
     @Test func appKitContextMenuAddsTableEditingActions() throws {
         var storageText = ""
         var isWikiLinkActive = false
