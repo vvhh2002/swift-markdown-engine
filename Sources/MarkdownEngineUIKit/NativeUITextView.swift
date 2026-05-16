@@ -108,7 +108,8 @@ public final class NativeUITextView: UITextView {
     public func restyleMarkdown(
         activeTokenIndices: Set<Int> = [],
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
-        displayState: MarkdownDisplayState? = nil
+        displayState: MarkdownDisplayState? = nil,
+        sourceScopedRanges: [NSRange]? = nil
     ) {
         isRestylingMarkdown = true
         defer { isRestylingMarkdown = false }
@@ -137,6 +138,7 @@ public final class NativeUITextView: UITextView {
                 displayState: displayState,
                 activeTokenIndices: activeTokenIndices,
                 tokens: tokens,
+                scopedRanges: sourceScopedRanges,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,
                 wikiLinkIDProvider: wikiLinkIDProvider,
@@ -147,6 +149,7 @@ public final class NativeUITextView: UITextView {
                 text: text,
                 activeTokenIndices: activeTokenIndices,
                 tokens: tokens,
+                scopedRanges: sourceScopedRanges,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,
                 wikiLinkIDProvider: wikiLinkIDProvider,

@@ -679,6 +679,79 @@ struct MarkdownEngineCoreTests {
         let decision = MarkdownStylingPerformanceRules.decision(for: longText, tokens: [])
         #expect(decision.usesSimplifiedStyling)
         #expect(decision.skipsSyntaxHighlighting)
+        #expect(MarkdownStylingPerformanceRules.prefersScopedRestyling(for: longText, tokens: []))
+    }
+
+    @Test func stylePlannerScopedRangesSkipUnrelatedTokensAndHighlighting() {
+        let text = """
+        # Near
+
+        body
+
+        ```swift
+        let far = 1
+        ```
+
+        [^far]: Far footnote
+        """
+        let nsText = text as NSString
+        let scopedRange = nsText.paragraphRange(for: NSRange(location: 0, length: 0))
+        let highlighter = CountingSyntaxHighlighter()
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            scopedRanges: [scopedRange],
+            syntaxHighlighter: highlighter
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(allStyles.contains(.font(.heading(level: 1))))
+        #expect(!allStyles.contains(.codeBlockBackground))
+        #expect(!allStyles.contains(.syntaxToken(kind: "keyword")))
+        #expect(highlighter.callCount == 0)
+    }
+
+    @Test func stylePlannerKeepsActiveTokensInsideScopedPlans() throws {
+        let text = """
+        # Near
+
+        ```swift
+        let active = 1
+        ```
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let scopedRange = (text as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        let highlighter = CountingSyntaxHighlighter()
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [codeIndex],
+            tokens: tokens,
+            scopedRanges: [scopedRange],
+            syntaxHighlighter: highlighter
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(allStyles.contains(.codeBlockBackground))
+        #expect(allStyles.contains(.syntaxToken(kind: "keyword")))
+        #expect(highlighter.callCount == 1)
+    }
+
+    @Test func stylePlannerActiveTokensDoNotScopeUnscopedPlans() throws {
+        let text = "# Heading\n\n**bold** and [link](https://example.com)"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let linkIndex = try #require(tokens.firstIndex { $0.kind == .link })
+
+        let plans = MarkdownStylePlanner.makePlan(
+            text: text,
+            activeTokenIndices: [linkIndex],
+            tokens: tokens
+        )
+        let allStyles = plans.flatMap(\.styles)
+
+        #expect(allStyles.contains(.font(.heading(level: 1))))
+        #expect(allStyles.contains(.font(.bold)))
     }
 }
 

@@ -84,10 +84,59 @@ struct MarkdownEngineAppKitTests {
         #expect(result.size.height > 0)
         #expect(result.image.size == result.size)
     }
+
+    @Test func appKitWYSIWYGStylerOnlyRendersScopedMermaidDiagrams() throws {
+        let storage = """
+        ```mermaid
+        graph TD
+        A --> B
+        ```
+
+        middle
+
+        ```mermaid
+        graph TD
+        C --> D
+        ```
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storage, mode: .wysiwyg)
+        let display = displayState.display as NSString
+        let firstAtomRange = display.range(of: MarkdownDisplayService.objectReplacementCharacter)
+        try #require(firstAtomRange.location != NSNotFound)
+        let renderer = CountingAppKitMermaidRenderer()
+        let configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(diagrams: renderer),
+            editingMode: .wysiwyg
+        )
+
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            caretLocation: firstAtomRange.location,
+            activeTokenIndices: [],
+            scopedRanges: [firstAtomRange],
+            displayState: displayState,
+            configuration: configuration
+        )
+
+        #expect(!attrs.isEmpty)
+        #expect(renderer.callCount == 1)
+    }
 }
 
 private struct FixedAppKitMermaidRenderer: MermaidDiagramRenderer {
     func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult? {
+        let size = CGSize(width: 48, height: 24)
+        return MermaidRenderResult(image: NSImage(size: size), size: size)
+    }
+}
+
+private final class CountingAppKitMermaidRenderer: MermaidDiagramRenderer, @unchecked Sendable {
+    private(set) var callCount = 0
+
+    func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult? {
+        callCount += 1
         let size = CGSize(width: 48, height: 24)
         return MermaidRenderResult(image: NSImage(size: size), size: size)
     }

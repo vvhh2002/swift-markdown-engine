@@ -58,6 +58,67 @@ public struct StyledRangePlan: Sendable, Equatable {
     }
 }
 
+private struct MarkdownStyleScope {
+    let ranges: [NSRange]?
+
+    init(
+        fullRange: NSRange,
+        scopedRanges: [NSRange]?,
+        activeTokenIndices: Set<Int>,
+        tokens: [MarkdownToken]
+    ) {
+        guard let scopedRanges, !scopedRanges.isEmpty else {
+            self.ranges = nil
+            return
+        }
+
+        var clippedRanges = scopedRanges.compactMap { range -> NSRange? in
+            let clipped = NSIntersectionRange(range, fullRange)
+            return clipped.length > 0 ? clipped : nil
+        }
+
+        for index in activeTokenIndices where index >= 0 && index < tokens.count {
+            clippedRanges.append(tokens[index].range)
+        }
+
+        self.ranges = Self.normalized(clippedRanges)
+    }
+
+    func includes(_ range: NSRange) -> Bool {
+        guard let ranges else { return true }
+        return ranges.contains { scope in
+            NSIntersectionRange(scope, range).length > 0
+        }
+    }
+
+    private static func normalized(_ ranges: [NSRange]) -> [NSRange]? {
+        let sorted = ranges
+            .filter { $0.location != NSNotFound && $0.length > 0 }
+            .sorted { lhs, rhs in
+                lhs.location == rhs.location ? lhs.length < rhs.length : lhs.location < rhs.location
+            }
+        guard !sorted.isEmpty else { return nil }
+
+        var result: [NSRange] = []
+        for range in sorted {
+            guard let last = result.last else {
+                result.append(range)
+                continue
+            }
+
+            if range.location <= NSMaxRange(last) {
+                result[result.count - 1] = NSRange(
+                    location: last.location,
+                    length: max(NSMaxRange(last), NSMaxRange(range)) - last.location
+                )
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+}
+
 public enum MarkdownStylePlanner {
     private static let linkDataDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
@@ -82,16 +143,23 @@ public enum MarkdownStylePlanner {
             tokens: tokens,
             policy: configuration.performance
         )
+        let scope = MarkdownStyleScope(
+            fullRange: fullRange,
+            scopedRanges: scopedRanges,
+            activeTokenIndices: activeTokenIndices,
+            tokens: tokens
+        )
         var plan: [StyledRangePlan] = []
 
-        appendHeadings(tokens: tokens, nsText: nsText, to: &plan)
-        appendEmphasis(tokens: tokens, codeTokens: codeTokens, to: &plan)
-        appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scopedRanges, codeTokens: codeTokens, to: &plan)
+        appendHeadings(tokens: tokens, nsText: nsText, scope: scope, to: &plan)
+        appendEmphasis(tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
+        appendAutoLinks(text: text, fullRange: fullRange, scopedRanges: scope.ranges, codeTokens: codeTokens, to: &plan)
         appendWikiLinks(
             tokens: tokens,
             nsText: nsText,
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
+            scope: scope,
             resolver: wikiLinkResolver,
             idProvider: wikiLinkIDProvider,
             to: &plan
@@ -101,9 +169,10 @@ public enum MarkdownStylePlanner {
             nsText: nsText,
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
+            scope: scope,
             to: &plan
         )
-        appendFootnotes(text: text, tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
+        appendFootnotes(text: text, tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
         appendCode(
             text: text,
             nsText: nsText,
@@ -112,12 +181,13 @@ public enum MarkdownStylePlanner {
             configuration: configuration,
             performanceDecision: performanceDecision,
             highlighter: syntaxHighlighter,
+            scope: scope,
             to: &plan
         )
-        appendTables(text: text, tokens: tokens, codeTokens: codeTokens, to: &plan)
-        appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
-        appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, to: &plan)
-        appendTaskCheckboxes(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, to: &plan)
+        appendTables(text: text, tokens: tokens, codeTokens: codeTokens, scope: scope, to: &plan)
+        appendImageEmbeds(tokens: tokens, nsText: nsText, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
+        appendLatex(tokens: tokens, codeTokens: codeTokens, activeTokenIndices: activeTokenIndices, scope: scope, to: &plan)
+        appendTaskCheckboxes(text: text, tokens: tokens, codeTokens: codeTokens, configuration: configuration, scope: scope, to: &plan)
         return plan
     }
 
@@ -158,8 +228,13 @@ public enum MarkdownStylePlanner {
         }
     }
 
-    private static func appendHeadings(tokens: [MarkdownToken], nsText: NSString, to plan: inout [StyledRangePlan]) {
-        for token in tokens where token.kind == .heading {
+    private static func appendHeadings(
+        tokens: [MarkdownToken],
+        nsText: NSString,
+        scope: MarkdownStyleScope,
+        to plan: inout [StyledRangePlan]
+    ) {
+        for token in tokens where token.kind == .heading && scope.includes(token.range) {
             let level = token.markerRanges.first?.length ?? 1
             plan.append(StyledRangePlan(range: nsText.paragraphRange(for: token.range), styles: [.paragraph(.heading(level: level))]))
             plan.append(StyledRangePlan(range: token.contentRange, styles: [.font(.heading(level: level))]))
@@ -172,9 +247,11 @@ public enum MarkdownStylePlanner {
     private static func appendEmphasis(
         tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for token in tokens {
+            guard scope.includes(token.range) else { continue }
             guard !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) else { continue }
             switch token.kind {
             case .bold:
@@ -224,11 +301,13 @@ public enum MarkdownStylePlanner {
         nsText: NSString,
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
         resolver: (any WikiLinkResolver)?,
         idProvider: (NSRange) -> String?,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated() where token.kind == .wikiLink {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             let nodeName = nsText.substring(with: token.contentRange)
             let resolution = resolver?.resolve(displayName: nodeName, range: token.contentRange)
@@ -250,9 +329,11 @@ public enum MarkdownStylePlanner {
         nsText: NSString,
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated() where token.kind == .link {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             let fullMatch = nsText.substring(with: token.range)
             guard let urlStart = fullMatch.firstIndex(of: "("),
@@ -277,9 +358,11 @@ public enum MarkdownStylePlanner {
         configuration: MarkdownCoreConfiguration,
         performanceDecision: MarkdownStylingPerformanceDecision,
         highlighter: (any SyntaxHighlightingService)?,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated() {
+            guard scope.includes(token.range) else { continue }
             switch token.kind {
             case .codeBlock, .mermaidBlock:
                 let isActive = activeTokenIndices.contains(index)
@@ -329,10 +412,12 @@ public enum MarkdownStylePlanner {
         tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
         configuration: MarkdownCoreConfiguration,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         guard configuration.lists.helpersEnabled else { return }
         for token in tokens where token.kind == .taskListItem {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             guard let item = MarkdownTokenizer.taskListItem(from: token, in: text) else { continue }
             plan.append(StyledRangePlan(
@@ -350,9 +435,11 @@ public enum MarkdownStylePlanner {
         text: String,
         tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for token in tokens where token.kind == .table {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             guard MarkdownTokenizer.tableStructure(from: token, in: text) != nil else { continue }
             plan.append(StyledRangePlan(range: token.range, styles: [.font(.code), .spellingSuppressed]))
@@ -367,10 +454,12 @@ public enum MarkdownStylePlanner {
         tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated()
         where token.kind == .footnoteDefinition || token.kind == .footnoteReference {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             guard let footnote = MarkdownTokenizer.footnote(from: token, in: text) else { continue }
             plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
@@ -403,9 +492,11 @@ public enum MarkdownStylePlanner {
         nsText: NSString,
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated() where token.kind == .imageEmbed {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             let rawContent = nsText.substring(with: token.contentRange)
             guard let reference = EmbeddedImageRequest(content: rawContent) else {
@@ -433,9 +524,11 @@ public enum MarkdownStylePlanner {
         tokens: [MarkdownToken],
         codeTokens: [MarkdownToken],
         activeTokenIndices: Set<Int>,
+        scope: MarkdownStyleScope,
         to plan: inout [StyledRangePlan]
     ) {
         for (index, token) in tokens.enumerated() where token.kind == .blockLatex || token.kind == .inlineLatex {
+            if !scope.includes(token.range) { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: codeTokens) { continue }
             plan.append(StyledRangePlan(range: token.range, styles: [.spellingSuppressed]))
 

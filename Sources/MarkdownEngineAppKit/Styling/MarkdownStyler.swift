@@ -52,6 +52,7 @@ extension MarkdownStyler {
         let tokens: [MarkdownToken]
         let codeTokens: [MarkdownToken]
         let activeTokenIndices: Set<Int>
+        let performanceDecision: MarkdownStylingPerformanceDecision
         let baseFont: NSFont
         let baseDescriptor: NSFontDescriptor
         let fontName: String
@@ -72,6 +73,20 @@ extension MarkdownStyler {
 }
 
 typealias StyledRange = (range: NSRange, attributes: [NSAttributedString.Key: Any])
+
+extension MarkdownStyler.StylingContext {
+    func includesScopedRange(_ range: NSRange) -> Bool {
+        guard let scopedRanges, !scopedRanges.isEmpty else { return true }
+        return scopedRanges.contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
+    func shouldRunSyntaxHighlighting(for token: MarkdownToken) -> Bool {
+        let policy = configuration.coreConfiguration.performance
+        guard policy.isEnabled else { return true }
+        return !performanceDecision.skipsSyntaxHighlighting
+            && token.contentRange.length <= policy.maxHighlightedCodeBlockLength
+    }
+}
 
 // MARK: - Public API
 
@@ -95,6 +110,11 @@ enum MarkdownStyler {
         let sourceText = displayState?.storage ?? text
         let tokens = precomputedTokens ?? MarkdownTokenizer.parseTokens(in: sourceText)
         let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
+        let performanceDecision = MarkdownStylingPerformanceRules.decision(
+            for: sourceText,
+            tokens: tokens,
+            policy: configuration.coreConfiguration.performance
+        )
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         let baseDefaultLineHeight = ceil(
             layoutBridge?.defaultLineHeight(for: baseFont)
@@ -132,6 +152,7 @@ enum MarkdownStyler {
             tokens: tokens,
             codeTokens: codeTokens,
             activeTokenIndices: activeTokenIndices,
+            performanceDecision: performanceDecision,
             baseFont: baseFont,
             baseDescriptor: baseFont.fontDescriptor,
             fontName: fontName,

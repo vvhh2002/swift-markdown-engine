@@ -49,4 +49,12 @@ public enum MarkdownStylingPerformanceRules {
 
         return .full
     }
+
+    public static func prefersScopedRestyling(
+        for text: String,
+        tokens: [MarkdownToken],
+        policy: StylingPerformancePolicy = .default
+    ) -> Bool {
+        decision(for: text, tokens: tokens, policy: policy).usesSimplifiedStyling
+    }
 }

@@ -133,6 +133,12 @@ extension NativeTextViewCoordinator {
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
         let blockLatexTokens = parsed.blockLatexTokens
+        let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
+            && MarkdownStylingPerformanceRules.prefersScopedRestyling(
+                for: sourceText,
+                tokens: tokens,
+                policy: configuration.coreConfiguration.performance
+            )
         let preEditActiveTokenIndices = pendingPreEditActiveTokenIndices ?? previousActiveTokenIndices
         pendingPreEditActiveTokenIndices = nil
 
@@ -164,10 +170,15 @@ extension NativeTextViewCoordinator {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { fullText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : fullText.paragraphRange(for: $0.range))
+        }.filter { paragraph in
+            !shouldUseScopedWYSIWYGRestyling
+                || paragraphCandidates.contains { NSIntersectionRange($0, paragraph).length > 0 }
         }
         effectiveParagraphCandidates.append(contentsOf: renderedParagraphs)
         if configuration.editingMode == .wysiwyg {
-            effectiveParagraphCandidates.append(NSRange(location: 0, length: fullText.length))
+            if !shouldUseScopedWYSIWYGRestyling {
+                effectiveParagraphCandidates.append(NSRange(location: 0, length: fullText.length))
+            }
         } else {
             effectiveParagraphCandidates.append(contentsOf: tokenRestyleParagraphs(
                 in: fullText,
@@ -216,6 +227,12 @@ extension NativeTextViewCoordinator {
         let latexTokens = parsed.latexTokens
         let blockLatexTokens = parsed.blockLatexTokens
         let nsText = tv.string as NSString
+        let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
+            && MarkdownStylingPerformanceRules.prefersScopedRestyling(
+                for: sourceText,
+                tokens: tokens,
+                policy: configuration.coreConfiguration.performance
+            )
 
         let prevActive = activeTokenIndices
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
@@ -253,10 +270,15 @@ extension NativeTextViewCoordinator {
             activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
                 .map { nsText.paragraphRange(for: $0) }
                 ?? (configuration.editingMode == .wysiwyg ? nil : nsText.paragraphRange(for: $0.range))
+        }.filter { paragraph in
+            !shouldUseScopedWYSIWYGRestyling
+                || paragraphCandidates.contains { NSIntersectionRange($0, paragraph).length > 0 }
         }
         paragraphCandidates.append(contentsOf: renderedParagraphs)
         if configuration.editingMode == .wysiwyg {
-            paragraphCandidates.append(NSRange(location: 0, length: nsText.length))
+            if !shouldUseScopedWYSIWYGRestyling {
+                paragraphCandidates.append(NSRange(location: 0, length: nsText.length))
+            }
         } else {
             paragraphCandidates.append(contentsOf: tokenRestyleParagraphs(
                 in: nsText,

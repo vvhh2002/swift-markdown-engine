@@ -14,6 +14,7 @@ extension MarkdownStyler {
         var attrs: [StyledRange] = []
 
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .mermaidBlock {
+            guard ctx.includesScopedRange(token.range) else { continue }
             let isActive = ctx.activeTokenIndices.contains(idx)
             let source = ctx.nsText.substring(with: token.contentRange)
             attrs.append((token.range, [.spellingState: 0]))
@@ -58,6 +59,7 @@ extension MarkdownStyler {
         ]))
 
         if !codeContent.isEmpty,
+           ctx.shouldRunSyntaxHighlighting(for: token),
            let highlighted = ctx.services.syntaxHighlighter.highlight(code: codeContent, language: language) {
             highlighted.enumerateAttributes(in: NSRange(location: 0, length: highlighted.length)) { highlightAttrs, range, _ in
                 guard let foregroundColor = highlightAttrs[.foregroundColor] else { return }

@@ -18,6 +18,7 @@ extension MarkdownStyler {
     static func styleCodeBlocks(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .codeBlock {
+            guard ctx.includesScopedRange(token.range) else { continue }
             let codeContent = ctx.nsText.substring(with: token.contentRange)
             let isActive = ctx.activeTokenIndices.contains(idx)
             let language = MarkdownTokenizer.extractLanguage(from: token, in: ctx.text)
@@ -28,6 +29,7 @@ extension MarkdownStyler {
             ]))
 
             if !codeContent.isEmpty,
+               ctx.shouldRunSyntaxHighlighting(for: token),
                let highlighted = ctx.services.syntaxHighlighter.highlight(code: codeContent, language: language) {
                 highlighted.enumerateAttributes(in: NSRange(location: 0, length: highlighted.length)) { highlightAttrs, range, _ in
                     guard let foregroundColor = highlightAttrs[.foregroundColor] else { return }
@@ -48,6 +50,7 @@ extension MarkdownStyler {
     static func styleInlineCode(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .inlineCode {
+            guard ctx.includesScopedRange(token.range) else { continue }
             let isActive = ctx.activeTokenIndices.contains(idx)
             attrs.append((token.contentRange, [
                 .font: ctx.codeFont,

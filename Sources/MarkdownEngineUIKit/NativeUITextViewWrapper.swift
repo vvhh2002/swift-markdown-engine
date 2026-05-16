@@ -432,9 +432,105 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:),
-                displayState: activeDisplayStateForStyling()
+                displayState: activeDisplayStateForStyling(),
+                sourceScopedRanges: scopedRestylingRanges(
+                    for: nativeTextView,
+                    sourceText: sourceText,
+                    tokens: tokens
+                )
             )
             applyFindHighlights(to: nativeTextView)
+        }
+
+        private func scopedRestylingRanges(
+            for textView: NativeUITextView,
+            sourceText: String,
+            tokens: [MarkdownToken]
+        ) -> [NSRange]? {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  displayState?.mode == .wysiwyg else {
+                return nil
+            }
+            guard MarkdownStylingPerformanceRules.prefersScopedRestyling(
+                for: sourceText,
+                tokens: tokens,
+                policy: textView.markdownConfiguration.core.performance
+            ) else {
+                return nil
+            }
+
+            let displayText = textView.text ?? ""
+            let nsDisplay = displayText as NSString
+            guard nsDisplay.length > 0 else { return nil }
+
+            var displayRanges: [NSRange] = []
+            let selection = clamped(textView.selectedRange, length: nsDisplay.length)
+            displayRanges.append(expandedParagraphRange(around: selection, in: nsDisplay))
+            if let visibleRange = visibleCharacterRange(in: textView), visibleRange.length > 0 {
+                displayRanges.append(expandedParagraphRange(around: visibleRange, in: nsDisplay))
+            }
+
+            let sourceRanges: [NSRange]
+            if let displayState, displayState.mode == .wysiwyg {
+                sourceRanges = displayRanges.map { displayState.storageRange(forDisplayRange: $0) }
+            } else {
+                sourceRanges = displayRanges
+            }
+
+            let nsSource = sourceText as NSString
+            let clipped = sourceRanges.compactMap { range -> NSRange? in
+                let validSource = NSRange(location: 0, length: nsSource.length)
+                let clipped = NSIntersectionRange(range, validSource)
+                return clipped.length > 0 ? clipped : nil
+            }
+            return clipped.isEmpty ? nil : clipped
+        }
+
+        private func visibleCharacterRange(in textView: NativeUITextView) -> NSRange? {
+            guard textView.bounds.width > 0, textView.bounds.height > 0 else { return nil }
+            textView.layoutIfNeeded()
+            let visibleRect = CGRect(
+                x: textView.contentOffset.x - textView.textContainerInset.left,
+                y: textView.contentOffset.y - textView.textContainerInset.top,
+                width: textView.bounds.width,
+                height: textView.bounds.height
+            )
+            let glyphRange = textView.layoutManager.glyphRange(
+                forBoundingRect: visibleRect,
+                in: textView.textContainer
+            )
+            guard glyphRange.length > 0 else { return nil }
+            return textView.layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        }
+
+        private func expandedParagraphRange(around range: NSRange, in text: NSString) -> NSRange {
+            let safeRange = clamped(range, length: text.length)
+            guard safeRange.location != NSNotFound, text.length > 0 else { return safeRange }
+            var expanded = text.paragraphRange(for: safeRange)
+            for _ in 0..<2 {
+                if expanded.location > 0 {
+                    let previousLocation = max(0, expanded.location - 1)
+                    expanded = NSUnionRange(
+                        expanded,
+                        text.paragraphRange(for: NSRange(location: previousLocation, length: 0))
+                    )
+                }
+                let nextLocation = NSMaxRange(expanded)
+                if nextLocation < text.length {
+                    expanded = NSUnionRange(
+                        expanded,
+                        text.paragraphRange(for: NSRange(location: nextLocation, length: 0))
+                    )
+                }
+            }
+            return expanded
+        }
+
+        private func clamped(_ range: NSRange, length: Int) -> NSRange {
+            guard range.location != NSNotFound else { return NSRange(location: 0, length: 0) }
+            let location = min(max(0, range.location), length)
+            let end = min(max(location, NSMaxRange(range)), length)
+            return NSRange(location: location, length: end - location)
         }
 
         func handleBacktab(in textView: NativeUITextView) {
