@@ -1103,26 +1103,32 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 children: [bullet, numbered]
             )
 
+            let tableAvailability = MarkdownTableEditingRules.availability(
+                for: formatting.text,
+                selectedRange: formatting.selection
+            )
+
             func tableAction(
                 title: String,
                 command: MarkdownTableEditCommand,
-                destructive: Bool = false
+                destructive: Bool = false,
+                state: UIMenuElement.State = .off
             ) -> UIAction {
                 var attributes: UIMenuElement.Attributes = []
                 if destructive {
                     attributes.insert(.destructive)
                 }
-                if MarkdownTableEditingRules.edit(
-                    for: formatting.text,
-                    selectedRange: formatting.selection,
-                    command: command
-                ) == nil {
+                if !tableAvailability.canApply(command) {
                     attributes.insert(.disabled)
                 }
 
                 return UIAction(
                     title: title,
-                    attributes: attributes
+                    image: nil,
+                    identifier: nil,
+                    discoverabilityTitle: nil,
+                    attributes: attributes,
+                    state: state
                 ) { [weak self, weak textView] _ in
                     guard let self, let textView else { return }
                     self.applyFormattingRule({ text, selection in
@@ -1131,13 +1137,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
             }
 
+            func alignmentState(_ alignment: MarkdownTableAlignment) -> UIMenuElement.State {
+                tableAvailability.currentColumnAlignment == alignment ? .on : .off
+            }
+
             let tableAlignmentMenu = UIMenu(
                 title: "Alignment",
                 children: [
-                    tableAction(title: "Default", command: .alignColumnNone),
-                    tableAction(title: "Left", command: .alignColumnLeft),
-                    tableAction(title: "Center", command: .alignColumnCenter),
-                    tableAction(title: "Right", command: .alignColumnRight)
+                    tableAction(title: "Default", command: .alignColumnNone, state: alignmentState(.none)),
+                    tableAction(title: "Left", command: .alignColumnLeft, state: alignmentState(.left)),
+                    tableAction(title: "Center", command: .alignColumnCenter, state: alignmentState(.center)),
+                    tableAction(title: "Right", command: .alignColumnRight, state: alignmentState(.right))
                 ]
             )
 
@@ -1190,14 +1200,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     for: formatting.text,
                     selectedRange: formatting.selection
                 )
+                var userInfo: [AnyHashable: Any] = [
+                    MarkdownTableEditAvailability.notificationUserInfoKey: availability,
+                    MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
+                    MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
+                ]
+                if let currentAlignment = availability.currentColumnAlignmentRawValue {
+                    userInfo[MarkdownTableEditAvailability.currentColumnAlignmentUserInfoKey] = currentAlignment
+                }
                 center.post(
                     name: name,
                     object: nil,
-                    userInfo: [
-                        MarkdownTableEditAvailability.notificationUserInfoKey: availability,
-                        MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
-                        MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
-                    ]
+                    userInfo: userInfo
                 )
             }
         }

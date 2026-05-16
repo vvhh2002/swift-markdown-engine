@@ -172,6 +172,7 @@ public struct MarkdownEditorBus: Sendable {
     ///   ``MarkdownTableEditAvailability``
     /// - `MarkdownTableEditAvailability.availableCommandsUserInfoKey` as `[String]`
     /// - `MarkdownTableEditAvailability.isInTableUserInfoKey` as `Bool`
+    /// - `MarkdownTableEditAvailability.currentColumnAlignmentUserInfoKey` as `String`
     public var selectionTableEditAvailabilityDidChange: Notification.Name?
     /// Posted by the host UI to scroll an in-document find match into view
     /// and highlight all matches. Expected `userInfo["range"] as? NSRange`,

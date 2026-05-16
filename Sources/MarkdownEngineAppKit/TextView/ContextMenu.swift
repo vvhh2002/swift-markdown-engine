@@ -424,27 +424,41 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         case #selector(didMarkdownDeleteTableColumn(_:)):
             return canApplyTableEdit(.deleteColumn, in: tv)
         case #selector(didMarkdownAlignTableColumnDefault(_:)):
-            return canApplyTableEdit(.alignColumnNone, in: tv)
+            return validateTableAlignmentMenuItem(menuItem, command: .alignColumnNone, alignment: .none, in: tv)
         case #selector(didMarkdownAlignTableColumnLeft(_:)):
-            return canApplyTableEdit(.alignColumnLeft, in: tv)
+            return validateTableAlignmentMenuItem(menuItem, command: .alignColumnLeft, alignment: .left, in: tv)
         case #selector(didMarkdownAlignTableColumnCenter(_:)):
-            return canApplyTableEdit(.alignColumnCenter, in: tv)
+            return validateTableAlignmentMenuItem(menuItem, command: .alignColumnCenter, alignment: .center, in: tv)
         case #selector(didMarkdownAlignTableColumnRight(_:)):
-            return canApplyTableEdit(.alignColumnRight, in: tv)
+            return validateTableAlignmentMenuItem(menuItem, command: .alignColumnRight, alignment: .right, in: tv)
         default:
             return true
         }
     }
 
     private func canApplyTableEdit(_ command: MarkdownTableEditCommand, in textView: NSTextView) -> Bool {
+        tableEditAvailability(in: textView).canApply(command)
+    }
+
+    private func validateTableAlignmentMenuItem(
+        _ menuItem: NSMenuItem,
+        command: MarkdownTableEditCommand,
+        alignment: MarkdownTableAlignment,
+        in textView: NSTextView
+    ) -> Bool {
+        let availability = tableEditAvailability(in: textView)
+        menuItem.state = availability.currentColumnAlignment == alignment ? .on : .off
+        return availability.canApply(command)
+    }
+
+    private func tableEditAvailability(in textView: NSTextView) -> MarkdownTableEditAvailability {
         let source = formattingSourceAndSelection(
             fallbackText: textView.string,
             fallbackSelection: textView.selectedRange()
         )
-        return MarkdownTableEditingRules.edit(
+        return MarkdownTableEditingRules.availability(
             for: source.text,
-            selectedRange: source.selection,
-            command: command
-        ) != nil
+            selectedRange: source.selection
+        )
     }
 }

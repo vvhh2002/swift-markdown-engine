@@ -188,12 +188,12 @@ struct MarkdownEngineAppKitTests {
 
         let text = """
         | Name | Count |
-        | --- | --- |
+        | --- | ---: |
         | A | 1 |
         """
         let textView = NSTextView()
         textView.string = text
-        textView.setSelectedRange((text as NSString).range(of: "A"))
+        textView.setSelectedRange((text as NSString).range(of: "1"))
 
         coordinator.updateSelectionStates(textView)
 
@@ -206,8 +206,49 @@ struct MarkdownEngineAppKitTests {
         )
 
         #expect(availability.canApply(.deleteRow))
+        #expect(availability.currentColumnAlignment == .right)
         #expect(rawValues.contains(MarkdownTableEditCommand.deleteRow.rawValue))
         #expect(userInfo[MarkdownTableEditAvailability.isInTableUserInfoKey] as? Bool == true)
+        #expect(userInfo[MarkdownTableEditAvailability.currentColumnAlignmentUserInfoKey] as? String == "right")
+    }
+
+    @MainActor
+    @Test func appKitTableAlignmentMenuReflectsCurrentColumnAlignment() {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let text = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        let textView = NSTextView()
+        textView.string = text
+        textView.setSelectedRange((text as NSString).range(of: "1"))
+        coordinator.textView = textView
+
+        let rightItem = NSMenuItem(
+            title: "Right",
+            action: #selector(NativeTextViewCoordinator.didMarkdownAlignTableColumnRight(_:)),
+            keyEquivalent: ""
+        )
+        let centerItem = NSMenuItem(
+            title: "Center",
+            action: #selector(NativeTextViewCoordinator.didMarkdownAlignTableColumnCenter(_:)),
+            keyEquivalent: ""
+        )
+
+        #expect(coordinator.validateMenuItem(rightItem))
+        #expect(rightItem.state == .on)
+        #expect(coordinator.validateMenuItem(centerItem))
+        #expect(centerItem.state == .off)
     }
 
     @Test func appKitStyleApplierMapsMermaidDiagramAttachment() {

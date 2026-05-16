@@ -511,14 +511,18 @@ extension NativeTextViewCoordinator {
                 for: sourceText,
                 selectedRange: sourceSelection
             )
+            var userInfo: [AnyHashable: Any] = [
+                MarkdownTableEditAvailability.notificationUserInfoKey: availability,
+                MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
+                MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
+            ]
+            if let currentAlignment = availability.currentColumnAlignmentRawValue {
+                userInfo[MarkdownTableEditAvailability.currentColumnAlignmentUserInfoKey] = currentAlignment
+            }
             center.post(
                 name: name,
                 object: nil,
-                userInfo: [
-                    MarkdownTableEditAvailability.notificationUserInfoKey: availability,
-                    MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,
-                    MarkdownTableEditAvailability.isInTableUserInfoKey: availability.isInTable
-                ]
+                userInfo: userInfo
             )
         }
     }

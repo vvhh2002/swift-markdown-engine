@@ -594,7 +594,7 @@ struct MarkdownEngineCoreTests {
     @Test func tableEditAvailabilityReportsApplicableCommands() {
         let text = """
         | Name | Count |
-        | --- | --- |
+        | --- | ---: |
         | A | 1 |
         """
         let nsText = text as NSString
@@ -614,6 +614,15 @@ struct MarkdownEngineCoreTests {
         #expect(bodyAvailability.canApply(.alignColumnCenter))
         #expect(bodyAvailability.canApply(.alignColumnRight))
         #expect(bodyAvailability.availableCommandRawValues.contains("deleteRow"))
+        #expect(bodyAvailability.currentColumnAlignment == MarkdownTableAlignment.none)
+        #expect(bodyAvailability.currentColumnAlignmentRawValue == "none")
+
+        let rightColumnAvailability = MarkdownTableEditingRules.availability(
+            for: text,
+            selectedRange: nsText.range(of: "1")
+        )
+        #expect(rightColumnAvailability.currentColumnAlignment == .right)
+        #expect(rightColumnAvailability.currentColumnAlignmentRawValue == "right")
 
         let headerAvailability = MarkdownTableEditingRules.availability(
             for: text,

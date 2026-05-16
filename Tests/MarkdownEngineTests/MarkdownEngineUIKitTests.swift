@@ -330,6 +330,39 @@ struct MarkdownEngineUIKitTests {
         #expect(menuTitles.contains("Table"))
     }
 
+    @MainActor
+    @Test func uiKitTableAlignmentMenuReflectsCurrentColumnAlignment() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let text = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        let textView = NativeUITextView()
+        textView.text = text
+        textView.selectedRange = (text as NSString).range(of: "1")
+
+        let menu = try #require(coordinator.textView(
+            textView,
+            editMenuForTextIn: textView.selectedRange,
+            suggestedActions: []
+        ))
+        let tableMenu = try #require(menu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Table" })
+        let alignmentMenu = try #require(tableMenu.children.compactMap { $0 as? UIMenu }.first { $0.title == "Alignment" })
+        let rightAction = try #require(alignmentMenu.children.compactMap { $0 as? UIAction }.first { $0.title == "Right" })
+        let centerAction = try #require(alignmentMenu.children.compactMap { $0 as? UIAction }.first { $0.title == "Center" })
+
+        #expect(rightAction.state == .on)
+        #expect(centerAction.state == .off)
+    }
+
     @Test func uiKitAppliesImageLatexAndMermaidAttachments() throws {
         let imageAttributed = NSMutableAttributedString(string: "![[Diagram]]")
         MarkdownStyleApplierUIKit.apply(

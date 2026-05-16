@@ -7,7 +7,7 @@
 
 import Foundation
 
-public enum MarkdownTableAlignment: Sendable, Equatable {
+public enum MarkdownTableAlignment: String, Sendable, Equatable, Hashable, CaseIterable {
     case none
     case left
     case center

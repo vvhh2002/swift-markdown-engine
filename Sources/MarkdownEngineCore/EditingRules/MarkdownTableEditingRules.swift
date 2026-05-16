@@ -37,8 +37,10 @@ public struct MarkdownTableEditAvailability: Sendable, Equatable {
     public static let notificationUserInfoKey = "tableEditAvailability"
     public static let availableCommandsUserInfoKey = "availableCommands"
     public static let isInTableUserInfoKey = "isInTable"
+    public static let currentColumnAlignmentUserInfoKey = "currentColumnAlignment"
 
     public let availableCommands: Set<MarkdownTableEditCommand>
+    public let currentColumnAlignment: MarkdownTableAlignment?
 
     public var isInTable: Bool {
         !availableCommands.isEmpty
@@ -50,8 +52,16 @@ public struct MarkdownTableEditAvailability: Sendable, Equatable {
             .map(\.rawValue)
     }
 
-    public init(availableCommands: Set<MarkdownTableEditCommand>) {
+    public var currentColumnAlignmentRawValue: String? {
+        currentColumnAlignment?.rawValue
+    }
+
+    public init(
+        availableCommands: Set<MarkdownTableEditCommand>,
+        currentColumnAlignment: MarkdownTableAlignment? = nil
+    ) {
         self.availableCommands = availableCommands
+        self.currentColumnAlignment = currentColumnAlignment
     }
 
     public func canApply(_ command: MarkdownTableEditCommand) -> Bool {
@@ -94,7 +104,13 @@ public enum MarkdownTableEditingRules {
         if columnCount > 1 {
             commands.insert(.deleteColumn)
         }
-        return MarkdownTableEditAvailability(availableCommands: commands)
+        let alignment = located.structure.columns
+            .first { $0.index == located.cell.columnIndex }?
+            .alignment ?? .none
+        return MarkdownTableEditAvailability(
+            availableCommands: commands,
+            currentColumnAlignment: alignment
+        )
     }
 
     public static func edit(
