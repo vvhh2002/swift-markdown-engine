@@ -43,6 +43,11 @@ extension NativeTextView {
             return nil
         }
 
+        if let coord = delegate as? NativeTextViewCoordinator,
+           coord.applyTaskCheckboxToggle(displayRange: effectiveRange, in: self) {
+            return true
+        }
+
         let replacement = usesDisplayGlyph
             ? (isChecked ? MarkdownDisplayService.uncheckedTaskCharacter : MarkdownDisplayService.checkedTaskCharacter)
             : (isChecked ? "[ ]" : "[x]")

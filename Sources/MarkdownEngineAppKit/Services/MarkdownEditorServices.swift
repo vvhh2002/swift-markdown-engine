@@ -157,6 +157,8 @@ public struct MarkdownEditorBus: Sendable {
     /// Posted by the host UI to request the engine apply a heading level.
     /// Expected `userInfo["level"] as? Int`.
     public var applyHeadingRequest: Notification.Name?
+    /// Posted by the host UI to toggle the task-list checkbox under the current selection.
+    public var applyTaskCheckboxToggleRequest: Notification.Name?
     /// Posted by the host UI to request a table edit command.
     /// Expected `userInfo["command"]` as either ``MarkdownTableEditCommand``
     /// or the command's raw string value.
@@ -185,6 +187,7 @@ public struct MarkdownEditorBus: Sendable {
         applyBoldRequest: Notification.Name? = nil,
         applyItalicRequest: Notification.Name? = nil,
         applyHeadingRequest: Notification.Name? = nil,
+        applyTaskCheckboxToggleRequest: Notification.Name? = nil,
         applyTableEditRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
@@ -195,6 +198,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyBoldRequest = applyBoldRequest
         self.applyItalicRequest = applyItalicRequest
         self.applyHeadingRequest = applyHeadingRequest
+        self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
         self.applyTableEditRequest = applyTableEditRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange

@@ -80,7 +80,10 @@ struct MarkdownEngineAppKitTests {
         let customMenu = try #require(coordinator.textView(textView, menu: menu, for: event, at: 0))
         let tableMenu = try #require(customMenu.items.first { $0.title == "Table" }?.submenu)
         let tableActions = tableMenu.items.map(\.title)
+        let listMenu = try #require(customMenu.items.first { $0.title == "Lists" }?.submenu)
+        let listActions = listMenu.items.map(\.title)
 
+        #expect(listActions.contains("Toggle Task"))
         #expect(tableActions.contains("Insert Row Above"))
         #expect(tableActions.contains("Insert Row Below"))
         #expect(tableActions.contains("Delete Row"))
@@ -119,6 +122,32 @@ struct MarkdownEngineAppKitTests {
         #expect(storageText.contains("|  |  |"))
         #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
         #expect(textView.selectedRange().length == 0)
+    }
+
+    @MainActor
+    @Test func appKitTaskCheckboxToggleUsesCoreEditInWysiwyg() throws {
+        var storageText = "- [ ] todo"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: MarkdownDisplayService.uncheckedTaskCharacter))
+        coordinator.textView = textView
+
+        #expect(coordinator.applyTaskCheckboxToggle(displayRange: textView.selectedRange(), in: textView))
+        #expect(storageText == "- [x] todo")
+        #expect(textView.string == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
     }
 
     @MainActor

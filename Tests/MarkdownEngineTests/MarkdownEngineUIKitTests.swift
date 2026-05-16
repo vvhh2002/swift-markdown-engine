@@ -85,10 +85,12 @@ struct MarkdownEngineUIKitTests {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
         let boldName = Notification.Name("format.bold")
+        let taskName = Notification.Name("format.task")
         let tableName = Notification.Name("format.table")
         let tableAvailabilityName = Notification.Name("format.table.availability")
         let bus = MarkdownEditorBus(
             applyBoldRequest: boldName,
+            applyTaskCheckboxToggleRequest: taskName,
             applyTableEditRequest: tableName,
             selectionTableEditAvailabilityDidChange: tableAvailabilityName,
             findScrollToRange: scrollName,
@@ -101,6 +103,7 @@ struct MarkdownEngineUIKitTests {
         let services = MarkdownEditorServices(bus: bus)
 
         #expect(services.bus.applyBoldRequest == boldName)
+        #expect(services.bus.applyTaskCheckboxToggleRequest == taskName)
         #expect(services.bus.applyTableEditRequest == tableName)
         #expect(services.bus.selectionTableEditAvailabilityDidChange == tableAvailabilityName)
         #expect(services.bus.findScrollToRange == scrollName)

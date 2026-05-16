@@ -50,6 +50,9 @@ extension NativeTextViewWrapper.Coordinator {
             let orderedItem = NSMenuItem(title: "Numbered", action: #selector(didMarkdownOrderedList(_:)), keyEquivalent: "")
             orderedItem.target = self
             listSubmenu.addItem(orderedItem)
+            let taskItem = NSMenuItem(title: "Toggle Task", action: #selector(didMarkdownToggleTaskCheckbox(_:)), keyEquivalent: "")
+            taskItem.target = self
+            listSubmenu.addItem(taskItem)
             listItem.submenu = listSubmenu
             customMenu.insertItem(listItem, at: fontIndex + 2)
 
@@ -225,6 +228,11 @@ extension NativeTextViewWrapper.Coordinator {
 
     @objc func didMarkdownOrderedList(_ sender: Any?) {
         applyList(prefix: "1. ")
+    }
+
+    @objc func didMarkdownToggleTaskCheckbox(_ sender: Any?) {
+        guard let tv = textView else { return }
+        applyTaskCheckboxToggle(displayRange: tv.selectedRange(), in: tv)
     }
 
     @objc func didMarkdownBold(_ sender: Any?) {
@@ -413,6 +421,8 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
         case #selector(didMarkdownUnorderedList(_:)),
              #selector(didMarkdownOrderedList(_:)):
             return !isSelectionList(in: nsText, range: range)
+        case #selector(didMarkdownToggleTaskCheckbox(_:)):
+            return canToggleTaskCheckbox(in: tv)
         case #selector(didMarkdownInsertTableRowAbove(_:)):
             return canApplyTableEdit(.insertRowAbove, in: tv)
         case #selector(didMarkdownInsertTableRowBelow(_:)):
@@ -438,6 +448,17 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
 
     private func canApplyTableEdit(_ command: MarkdownTableEditCommand, in textView: NSTextView) -> Bool {
         tableEditAvailability(in: textView).canApply(command)
+    }
+
+    private func canToggleTaskCheckbox(in textView: NSTextView) -> Bool {
+        let source = formattingSourceAndSelection(
+            fallbackText: textView.string,
+            fallbackSelection: textView.selectedRange()
+        )
+        return MarkdownTaskEditingRules.canToggleCheckbox(
+            for: source.text,
+            selectedRange: source.selection
+        )
     }
 
     private func validateTableAlignmentMenuItem(

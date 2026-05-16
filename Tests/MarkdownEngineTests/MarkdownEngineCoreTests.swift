@@ -213,6 +213,30 @@ struct MarkdownEngineCoreTests {
         #expect(edited.display == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
     }
 
+    @Test func taskEditingRulesToggleTaskCheckboxes() throws {
+        let text = "- [ ] todo\n- [x] done"
+        let nsText = text as NSString
+
+        let checkedEdit = try #require(MarkdownTaskEditingRules.toggleCheckboxEdit(
+            for: text,
+            selectedRange: nsText.range(of: "todo")
+        ))
+        #expect(checkedEdit.range == nsText.range(of: "[ ]"))
+        #expect(checkedEdit.replacement == "[x]")
+        #expect(nsText.replacingCharacters(in: checkedEdit.range, with: checkedEdit.replacement) == "- [x] todo\n- [x] done")
+
+        let uncheckedEdit = try #require(MarkdownTaskEditingRules.toggleCheckboxEdit(
+            for: text,
+            selectedRange: nsText.range(of: "done")
+        ))
+        #expect(uncheckedEdit.range == nsText.range(of: "[x]"))
+        #expect(uncheckedEdit.replacement == "[ ]")
+        #expect(MarkdownTaskEditingRules.toggleCheckboxEdit(
+            for: "plain",
+            selectedRange: NSRange(location: 0, length: 0)
+        ) == nil)
+    }
+
     @Test func wysiwygDisplayStateHidesFootnoteReferenceMarkers() {
         let initial = MarkdownDisplayService.makeDisplayState(
             from: "See [^note].\n\n[^note]: Footnote body",

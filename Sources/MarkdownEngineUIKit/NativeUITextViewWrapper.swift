@@ -241,6 +241,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.applyTaskCheckboxToggleRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] _ in
+                    guard let self, let textView else { return }
+                    self.applyTaskCheckboxToggle(displayRange: textView.selectedRange, to: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.applyTableEditRequest {
                 let token = center.addObserver(
                     forName: name,
@@ -398,11 +410,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard characterIndex < textView.textStorage.length else { return }
 
             var effectiveRange = NSRange(location: 0, length: 0)
-            guard let isChecked = textView.textStorage.attribute(
+            guard textView.textStorage.attribute(
                 .taskCheckbox,
                 at: characterIndex,
                 effectiveRange: &effectiveRange
-            ) as? Bool else { return }
+            ) is Bool else { return }
 
             let nsText = textView.textStorage.string as NSString
             let marker = nsText.substring(with: effectiveRange)
@@ -413,18 +425,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return
             }
 
-            let replacement = usesDisplayGlyph
-                ? (isChecked ? MarkdownDisplayService.uncheckedTaskCharacter : MarkdownDisplayService.checkedTaskCharacter)
-                : (isChecked ? "[ ]" : "[x]")
-            textView.textStorage.replaceCharacters(in: effectiveRange, with: replacement)
-            textView.selectedRange = NSRange(
-                location: effectiveRange.location + replacement.utf16.count,
-                length: 0
-            )
-            syncStorageState(from: textView)
-            restyle(textView)
-            updateInlineSelectionState(in: textView)
-            updateCodeBlockSelections(in: textView)
+            applyTaskCheckboxToggle(displayRange: effectiveRange, to: textView)
         }
 
         func restyle(_ nativeTextView: NativeUITextView) {
@@ -1007,6 +1008,25 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             applyFormattingEdit(makeEdit(input.text, input.selection), to: textView)
         }
 
+        private func applyTaskCheckboxToggle(displayRange: NSRange, to textView: NativeUITextView) {
+            let input: (text: String, selection: NSRange)
+            if let displayState, displayState.mode == .wysiwyg {
+                input = (
+                    displayState.storage,
+                    displayState.storageRange(forDisplayRange: displayRange)
+                )
+            } else {
+                input = (textView.text ?? "", displayRange)
+            }
+            applyFormattingEdit(
+                MarkdownTaskEditingRules.toggleCheckboxEdit(
+                    for: input.text,
+                    selectedRange: input.selection
+                ),
+                to: textView
+            )
+        }
+
         private func formattingInput(for textView: NativeUITextView) -> (text: String, selection: NSRange) {
             if let displayState, displayState.mode == .wysiwyg {
                 return (
@@ -1098,9 +1118,20 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 guard let self, let textView else { return }
                 self.applyFormattingRule(MarkdownFormattingRules.applyOrderedList, to: textView)
             }
+            let toggleTask = UIAction(
+                title: "Toggle Task",
+                image: UIImage(systemName: "checklist"),
+                attributes: MarkdownTaskEditingRules.canToggleCheckbox(
+                    for: formatting.text,
+                    selectedRange: formatting.selection
+                ) ? [] : [.disabled]
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.applyTaskCheckboxToggle(displayRange: textView.selectedRange, to: textView)
+            }
             let listMenu = UIMenu(
                 title: "Lists",
-                children: [bullet, numbered]
+                children: [bullet, numbered, toggleTask]
             )
 
             let tableAvailability = MarkdownTableEditingRules.availability(

@@ -29,6 +29,11 @@ extension NativeTextViewCoordinator {
         didMarkdownHeading(item)
     }
 
+    @objc func handleTaskCheckboxToggleNotification(_ notification: Notification) {
+        guard let tv = textView else { return }
+        applyTaskCheckboxToggle(displayRange: tv.selectedRange(), in: tv)
+    }
+
     @objc func handleTableEditNotification(_ notification: Notification) {
         guard let command = MarkdownTableEditCommand(
             userInfoValue: notification.userInfo?[MarkdownTableEditCommand.notificationUserInfoKey]
