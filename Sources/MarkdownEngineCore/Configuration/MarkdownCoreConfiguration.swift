@@ -12,6 +12,7 @@ import Foundation
 /// editing rules. Platform targets wrap this with their own themes and
 /// renderer services.
 public struct MarkdownCoreConfiguration: Sendable {
+    public var editingMode: MarkdownEditingMode
     public var markers: MarkerStyle
     public var codeBlock: CodeBlockStyle
     public var inlineCode: InlineCodeStyle
@@ -30,6 +31,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var textInsets: TextInsets
 
     public init(
+        editingMode: MarkdownEditingMode = .source,
         markers: MarkerStyle = .default,
         codeBlock: CodeBlockStyle = .default,
         inlineCode: InlineCodeStyle = .default,
@@ -47,6 +49,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default
     ) {
+        self.editingMode = editingMode
         self.markers = markers
         self.codeBlock = codeBlock
         self.inlineCode = inlineCode

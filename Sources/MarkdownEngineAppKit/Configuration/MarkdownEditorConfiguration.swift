@@ -29,6 +29,7 @@ public struct MarkdownEditorConfiguration: Sendable {
 
     public var theme: MarkdownEditorTheme
     public var services: MarkdownEditorServices
+    public var editingMode: MarkdownEditingMode
     public var markers: MarkerStyle
     public var codeBlock: CodeBlockStyle
     public var inlineCode: InlineCodeStyle
@@ -49,6 +50,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public init(
         theme: MarkdownEditorTheme = .default,
         services: MarkdownEditorServices = .default,
+        editingMode: MarkdownEditingMode = .source,
         markers: MarkerStyle = .default,
         codeBlock: CodeBlockStyle = .default,
         inlineCode: InlineCodeStyle = .default,
@@ -68,6 +70,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     ) {
         self.theme = theme
         self.services = services
+        self.editingMode = editingMode
         self.markers = markers
         self.codeBlock = codeBlock
         self.inlineCode = inlineCode
@@ -90,6 +93,7 @@ public struct MarkdownEditorConfiguration: Sendable {
 
     public var coreConfiguration: MarkdownCoreConfiguration {
         MarkdownCoreConfiguration(
+            editingMode: editingMode,
             markers: markers,
             codeBlock: codeBlock,
             inlineCode: inlineCode,

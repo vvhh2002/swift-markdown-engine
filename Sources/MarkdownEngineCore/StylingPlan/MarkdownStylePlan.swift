@@ -115,6 +115,37 @@ public enum MarkdownStylePlanner {
         return plan
     }
 
+    /// Build a style plan for display text whose ranges no longer match the
+    /// Markdown storage string. Source-coordinate plans are generated first,
+    /// then projected through `MarkdownDisplayState`.
+    public static func makePlan(
+        displayState: MarkdownDisplayState,
+        activeTokenIndices: Set<Int> = [],
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        scopedRanges: [NSRange]? = nil,
+        configuration: MarkdownCoreConfiguration = .default,
+        wikiLinkResolver: (any WikiLinkResolver)? = nil,
+        wikiLinkIDProvider: (NSRange) -> String? = { _ in nil },
+        syntaxHighlighter: (any SyntaxHighlightingService)? = nil
+    ) -> [StyledRangePlan] {
+        let sourcePlan = makePlan(
+            text: displayState.storage,
+            activeTokenIndices: activeTokenIndices,
+            tokens: precomputedTokens,
+            scopedRanges: scopedRanges,
+            configuration: configuration,
+            wikiLinkResolver: wikiLinkResolver,
+            wikiLinkIDProvider: wikiLinkIDProvider,
+            syntaxHighlighter: syntaxHighlighter
+        )
+
+        return sourcePlan.flatMap { plan in
+            displayState.displayRanges(intersectingStorageRange: plan.range).map { displayRange in
+                StyledRangePlan(range: displayRange, styles: plan.styles)
+            }
+        }
+    }
+
     private static func appendHeadings(tokens: [MarkdownToken], nsText: NSString, to plan: inout [StyledRangePlan]) {
         for token in tokens where token.kind == .heading {
             let level = token.markerRanges.first?.length ?? 1

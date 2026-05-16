@@ -1,0 +1,418 @@
+//
+//  MarkdownDisplayState.swift
+//  MarkdownEngineCore
+//
+//  Display/storage mapping for WYSIWYG-style Markdown editing.
+//
+
+import Foundation
+
+/// How the editor projects Markdown storage text into editable display text.
+public enum MarkdownEditingMode: Sendable, Equatable {
+    /// Keep Markdown source visible, with the existing wiki-link storage/display
+    /// shortening (`[[Name|id]]` -> `[[Name]]`).
+    case source
+    /// Hide Markdown syntax markers and expose a semantic display string that
+    /// can be mapped back to Markdown storage.
+    case wysiwyg
+}
+
+/// Atomic display objects that occupy one character in the editable display
+/// string but map back to a larger Markdown source range.
+public enum MarkdownDisplayAtomRole: Sendable, Equatable {
+    case taskCheckbox(checked: Bool)
+    case embeddedImage(EmbeddedImageRequest)
+    case latexBlock
+    case latexInline
+}
+
+public enum MarkdownDisplaySegmentKind: Sendable, Equatable {
+    case text
+    case atom(MarkdownDisplayAtomRole)
+}
+
+/// A visible display range and the Markdown storage range that produced it.
+public struct MarkdownDisplaySegment: Sendable, Equatable {
+    public let displayRange: NSRange
+    public let storageRange: NSRange
+    public let kind: MarkdownDisplaySegmentKind
+
+    public init(displayRange: NSRange, storageRange: NSRange, kind: MarkdownDisplaySegmentKind) {
+        self.displayRange = displayRange
+        self.storageRange = storageRange
+        self.kind = kind
+    }
+}
+
+public enum MarkdownRangeEdge: Sendable, Equatable {
+    case start
+    case end
+}
+
+/// The editable text shown to a user, plus enough mapping information to turn
+/// edits in display coordinates back into Markdown storage coordinates.
+public struct MarkdownDisplayState: Sendable, Equatable {
+    public let mode: MarkdownEditingMode
+    public let storage: String
+    public let display: String
+    public let segments: [MarkdownDisplaySegment]
+    public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
+
+    public init(
+        mode: MarkdownEditingMode,
+        storage: String,
+        display: String,
+        segments: [MarkdownDisplaySegment],
+        wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
+    ) {
+        self.mode = mode
+        self.storage = storage
+        self.display = display
+        self.segments = segments
+        self.wikiLinkMetadata = wikiLinkMetadata
+    }
+
+    public func storageLocation(forDisplayLocation location: Int, edge: MarkdownRangeEdge) -> Int {
+        let displayLength = (display as NSString).length
+        let clamped = max(0, min(location, displayLength))
+        guard !segments.isEmpty else {
+            return max(0, min(clamped, (storage as NSString).length))
+        }
+
+        if clamped == 0 {
+            return segments.first?.storageRange.location ?? 0
+        }
+        if clamped == displayLength {
+            return segments.last.map { NSMaxRange($0.storageRange) } ?? (storage as NSString).length
+        }
+
+        for segment in segments {
+            let displayStart = segment.displayRange.location
+            let displayEnd = NSMaxRange(segment.displayRange)
+
+            if clamped < displayStart {
+                return segment.storageRange.location
+            }
+
+            if clamped >= displayStart && clamped <= displayEnd {
+                switch segment.kind {
+                case .text:
+                    let offset = clamped - displayStart
+                    return segment.storageRange.location + min(offset, segment.storageRange.length)
+                case .atom:
+                    if clamped == displayStart {
+                        return edge == .start ? segment.storageRange.location : NSMaxRange(segment.storageRange)
+                    }
+                    return NSMaxRange(segment.storageRange)
+                }
+            }
+        }
+
+        return (storage as NSString).length
+    }
+
+    public func storageRange(forDisplayRange displayRange: NSRange) -> NSRange {
+        let start = storageLocation(forDisplayLocation: displayRange.location, edge: .start)
+        let end = storageLocation(forDisplayLocation: NSMaxRange(displayRange), edge: .end)
+        return NSRange(location: min(start, end), length: abs(end - start))
+    }
+
+    public func displayRanges(intersectingStorageRange storageRange: NSRange) -> [NSRange] {
+        guard storageRange.location != NSNotFound else { return [] }
+        var ranges: [NSRange] = []
+
+        for segment in segments {
+            let intersection = NSIntersectionRange(segment.storageRange, storageRange)
+            guard intersection.length > 0 else { continue }
+
+            switch segment.kind {
+            case .text:
+                let offset = intersection.location - segment.storageRange.location
+                ranges.append(NSRange(
+                    location: segment.displayRange.location + offset,
+                    length: min(intersection.length, segment.displayRange.length - offset)
+                ))
+            case .atom:
+                ranges.append(segment.displayRange)
+            }
+        }
+
+        return ranges
+    }
+
+    public func mergedDisplayRange(intersectingStorageRange storageRange: NSRange) -> NSRange? {
+        let ranges = displayRanges(intersectingStorageRange: storageRange)
+        guard let first = ranges.first else { return nil }
+        var lower = first.location
+        var upper = NSMaxRange(first)
+        for range in ranges.dropFirst() {
+            lower = min(lower, range.location)
+            upper = max(upper, NSMaxRange(range))
+        }
+        return NSRange(location: lower, length: upper - lower)
+    }
+}
+
+public enum MarkdownDisplayService {
+    public static let objectReplacementCharacter = "\u{FFFC}"
+    public static let uncheckedTaskCharacter = "\u{2610}"
+    public static let checkedTaskCharacter = "\u{2611}"
+
+    private struct DisplayOperation {
+        let storageRange: NSRange
+        let replacement: String?
+        let kind: MarkdownDisplaySegmentKind?
+    }
+
+    private static let taskListRegex: NSRegularExpression = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
+        options: [.anchorsMatchLines]
+    )
+
+    public static func makeDisplayState(
+        from storageText: String,
+        mode: MarkdownEditingMode = .source
+    ) -> MarkdownDisplayState {
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let state = buildDisplayState(storageText: storageText, mode: mode, tokens: tokens)
+        let metadata = wikiLinkMetadata(in: storageText, tokens: tokens, state: state)
+        return MarkdownDisplayState(
+            mode: mode,
+            storage: state.storage,
+            display: state.display,
+            segments: state.segments,
+            wikiLinkMetadata: metadata
+        )
+    }
+
+    public static func makeStorageState(
+        from editedDisplayText: String,
+        previousState: MarkdownDisplayState
+    ) -> MarkdownDisplayState {
+        guard editedDisplayText != previousState.display else { return previousState }
+
+        let oldDisplay = previousState.display as NSString
+        let newDisplay = editedDisplayText as NSString
+        let oldLength = oldDisplay.length
+        let newLength = newDisplay.length
+
+        var prefix = 0
+        while prefix < oldLength,
+              prefix < newLength,
+              oldDisplay.character(at: prefix) == newDisplay.character(at: prefix) {
+            prefix += 1
+        }
+
+        var suffix = 0
+        while suffix < oldLength - prefix,
+              suffix < newLength - prefix,
+              oldDisplay.character(at: oldLength - suffix - 1) == newDisplay.character(at: newLength - suffix - 1) {
+            suffix += 1
+        }
+
+        let displayEditRange = NSRange(location: prefix, length: oldLength - prefix - suffix)
+        let replacementRange = NSRange(location: prefix, length: newLength - prefix - suffix)
+        let replacement = newDisplay.substring(with: replacementRange)
+        let storageEditRange = previousState.storageRange(forDisplayRange: displayEditRange)
+        let storage = previousState.storage as NSString
+        let newStorage = storage.replacingCharacters(in: storageEditRange, with: replacement)
+        return makeDisplayState(from: newStorage, mode: previousState.mode)
+    }
+
+    private static func buildDisplayState(
+        storageText: String,
+        mode: MarkdownEditingMode,
+        tokens: [MarkdownToken]
+    ) -> MarkdownDisplayState {
+        let nsStorage = storageText as NSString
+        let fullRange = NSRange(location: 0, length: nsStorage.length)
+        var operations: [DisplayOperation] = []
+
+        for token in tokens {
+            guard isValid(token.range, in: nsStorage) else { continue }
+
+            switch mode {
+            case .source:
+                if token.kind == .wikiLink, let idTail = wikiLinkIdentifierTailRange(for: token) {
+                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
+                }
+
+            case .wysiwyg:
+                switch token.kind {
+                case .imageEmbed:
+                    if let reference = EmbeddedImageRequest(content: nsStorage.substring(with: token.contentRange)) {
+                        operations.append(DisplayOperation(
+                            storageRange: token.range,
+                            replacement: objectReplacementCharacter,
+                            kind: .atom(.embeddedImage(reference))
+                        ))
+                    }
+                case .blockLatex:
+                    operations.append(DisplayOperation(
+                        storageRange: token.range,
+                        replacement: objectReplacementCharacter,
+                        kind: .atom(.latexBlock)
+                    ))
+                case .inlineLatex:
+                    operations.append(DisplayOperation(
+                        storageRange: token.range,
+                        replacement: objectReplacementCharacter,
+                        kind: .atom(.latexInline)
+                    ))
+                case .link:
+                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
+                case .wikiLink:
+                    operations.append(contentsOf: hiddenRangesAroundContent(for: token))
+                case .heading, .bold, .boldItalic, .italic, .codeBlock, .inlineCode:
+                    operations.append(contentsOf: token.markerRanges.map {
+                        DisplayOperation(storageRange: $0, replacement: "", kind: nil)
+                    })
+                }
+            }
+        }
+
+        if mode == .wysiwyg {
+            for match in taskListRegex.matches(in: storageText, options: [], range: fullRange) {
+                let markerRange = match.range(at: 4)
+                let marker = nsStorage.substring(with: markerRange)
+                let checked = marker.range(of: "[x]", options: [.caseInsensitive]) != nil
+                operations.append(DisplayOperation(
+                    storageRange: markerRange,
+                    replacement: checked ? checkedTaskCharacter : uncheckedTaskCharacter,
+                    kind: .atom(.taskCheckbox(checked: checked))
+                ))
+            }
+        }
+
+        return applyOperations(operations, to: storageText, mode: mode)
+    }
+
+    private static func applyOperations(
+        _ operations: [DisplayOperation],
+        to storageText: String,
+        mode: MarkdownEditingMode
+    ) -> MarkdownDisplayState {
+        let nsStorage = storageText as NSString
+        let storageLength = nsStorage.length
+        let sorted = operations
+            .filter { isValid($0.storageRange, in: nsStorage) }
+            .sorted { lhs, rhs in
+                if lhs.storageRange.location != rhs.storageRange.location {
+                    return lhs.storageRange.location < rhs.storageRange.location
+                }
+                if (lhs.replacement != nil) != (rhs.replacement != nil) {
+                    return lhs.replacement != nil
+                }
+                return lhs.storageRange.length > rhs.storageRange.length
+            }
+
+        var display = ""
+        var segments: [MarkdownDisplaySegment] = []
+        var cursor = 0
+        var displayLocation = 0
+
+        func appendVisibleStorage(_ range: NSRange) {
+            guard range.length > 0 else { return }
+            display.append(nsStorage.substring(with: range))
+            segments.append(MarkdownDisplaySegment(
+                displayRange: NSRange(location: displayLocation, length: range.length),
+                storageRange: range,
+                kind: .text
+            ))
+            displayLocation += range.length
+        }
+
+        for operation in sorted {
+            if operation.storageRange.location < cursor { continue }
+            if operation.storageRange.location > cursor {
+                appendVisibleStorage(NSRange(
+                    location: cursor,
+                    length: operation.storageRange.location - cursor
+                ))
+            }
+
+            if let replacement = operation.replacement, !replacement.isEmpty {
+                let replacementLength = (replacement as NSString).length
+                display.append(replacement)
+                segments.append(MarkdownDisplaySegment(
+                    displayRange: NSRange(location: displayLocation, length: replacementLength),
+                    storageRange: operation.storageRange,
+                    kind: operation.kind ?? .text
+                ))
+                displayLocation += replacementLength
+            }
+            cursor = NSMaxRange(operation.storageRange)
+        }
+
+        if cursor < storageLength {
+            appendVisibleStorage(NSRange(location: cursor, length: storageLength - cursor))
+        }
+
+        return MarkdownDisplayState(mode: mode, storage: storageText, display: display, segments: segments)
+    }
+
+    private static func hiddenRangesAroundContent(for token: MarkdownToken) -> [DisplayOperation] {
+        let beforeLength = token.contentRange.location - token.range.location
+        let afterStart = NSMaxRange(token.contentRange)
+        let afterLength = NSMaxRange(token.range) - afterStart
+        var operations: [DisplayOperation] = []
+        if beforeLength > 0 {
+            operations.append(DisplayOperation(
+                storageRange: NSRange(location: token.range.location, length: beforeLength),
+                replacement: "",
+                kind: nil
+            ))
+        }
+        if afterLength > 0 {
+            operations.append(DisplayOperation(
+                storageRange: NSRange(location: afterStart, length: afterLength),
+                replacement: "",
+                kind: nil
+            ))
+        }
+        return operations
+    }
+
+    private static func wikiLinkIdentifierTailRange(for token: MarkdownToken) -> NSRange? {
+        guard token.kind == .wikiLink,
+              let closingMarker = token.markerRanges.last else { return nil }
+        let tailStart = NSMaxRange(token.contentRange)
+        guard tailStart < closingMarker.location else { return nil }
+        return NSRange(location: tailStart, length: closingMarker.location - tailStart)
+    }
+
+    private static func wikiLinkMetadata(
+        in storageText: String,
+        tokens: [MarkdownToken],
+        state: MarkdownDisplayState
+    ) -> [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
+        let nsStorage = storageText as NSString
+        var metadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
+
+        for token in tokens where token.kind == .wikiLink {
+            guard let displayRange = state.mergedDisplayRange(intersectingStorageRange: token.range) else {
+                continue
+            }
+            var id: String?
+            if let idTail = wikiLinkIdentifierTailRange(for: token), idTail.length > 1 {
+                let raw = nsStorage.substring(with: idTail)
+                if raw.hasPrefix("|") {
+                    id = String(raw.dropFirst())
+                }
+            }
+            metadata[WikiLinkService.RangeKey(displayRange)] = WikiLinkService.LinkMetadata(
+                id: id,
+                storageRange: token.range
+            )
+        }
+
+        return metadata
+    }
+
+    private static func isValid(_ range: NSRange, in text: NSString) -> Bool {
+        range.location != NSNotFound
+            && range.location >= 0
+            && range.length >= 0
+            && NSMaxRange(range) <= text.length
+    }
+}

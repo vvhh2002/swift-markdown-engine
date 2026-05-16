@@ -60,6 +60,86 @@ struct MarkdownEngineCoreTests {
         #expect(result.metadata.values.first?.id == "node-1")
     }
 
+    @Test func sourceDisplayStatePreservesWikiLinkStorageIDsAcrossDisplayEdits() {
+        let initial = MarkdownDisplayService.makeDisplayState(
+            from: "Open [[Old|node-1]] today",
+            mode: .source
+        )
+        #expect(initial.display == "Open [[Old]] today")
+        #expect(initial.wikiLinkMetadata.values.first?.id == "node-1")
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: "Open [[New]] today",
+            previousState: initial
+        )
+        #expect(edited.storage == "Open [[New|node-1]] today")
+        #expect(edited.display == "Open [[New]] today")
+    }
+
+    @Test func wysiwygDisplayStateHidesMarkdownMarkersAndKeepsSourceMapping() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "# Title\n\n**bold** and [site](https://example.com) with `code`",
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == "Title\n\nbold and site with code")
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 5)) == NSRange(location: 2, length: 5))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: "Title\n\nboldtext and site with code",
+            previousState: state
+        )
+        #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
+    }
+
+    @Test func wysiwygDisplayStateUsesAtomicSegmentsForEmbedsAndTaskCheckboxes() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "- [x] done\n![[Image|320]]\n$x^2$",
+            mode: .wysiwyg
+        )
+
+        #expect(state.display.contains(MarkdownDisplayService.checkedTaskCharacter))
+        #expect(state.display.contains(MarkdownDisplayService.objectReplacementCharacter))
+        #expect(state.segments.contains { segment in
+            segment.kind == .atom(.taskCheckbox(checked: true))
+        })
+        #expect(state.segments.contains { segment in
+            if case .atom(.embeddedImage(let request)) = segment.kind {
+                return request.name == "Image" && request.requestedWidth == 320
+            }
+            return false
+        })
+        #expect(state.segments.contains { segment in
+            segment.kind == .atom(.latexInline)
+        })
+    }
+
+    @Test func stylePlannerProjectsSourcePlansIntoWysiwygDisplayCoordinates() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "# Title\n\n**bold** and [site](https://example.com)",
+            mode: .wysiwyg
+        )
+        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 5)
+                && $0.styles.contains(.font(.heading(level: 1)))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 7, length: 4)
+                && $0.styles.contains(.font(.bold))
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 16, length: 4)
+                && $0.styles.contains { style in
+                    if case .link(let url) = style {
+                        return url?.absoluteString == "https://example.com"
+                    }
+                    return false
+                }
+        })
+    }
+
     @Test func listRulesComputeIndentAndContinuation() {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")

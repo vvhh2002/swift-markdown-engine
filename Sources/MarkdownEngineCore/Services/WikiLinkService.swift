@@ -35,7 +35,7 @@ public enum WikiLinkService {
     }
 
     /// Identifier and storage-side range associated with a display occurrence.
-    public struct LinkMetadata: Sendable {
+    public struct LinkMetadata: Sendable, Equatable {
         public let id: String?
         public let storageRange: NSRange
 
