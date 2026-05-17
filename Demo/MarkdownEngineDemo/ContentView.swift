@@ -39,7 +39,12 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-demo-root")
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-                resetDocument()
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click") {
+                    text = DemoMarkdownFixture.codeBlockClickDocument
+                    status = "Ready"
+                } else {
+                    resetDocument()
+                }
             }
         }
     }
@@ -328,6 +333,17 @@ private enum DemoMarkdownFixture {
     graph TD
       A[Demo] --> B[Rendered placeholder]
     ```
+    """
+
+    static let codeBlockClickDocument = """
+    Before code block
+
+    ```swift
+    let sample = "code block"
+    print(sample)
+    ```
+
+    After code block
     """
 }
 

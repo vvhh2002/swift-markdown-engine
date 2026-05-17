@@ -95,9 +95,66 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         XCTAssertEqual(try readCharacterCount(from: characterCount), initialCount)
     }
 
-    private func launchDemo() -> XCUIApplication {
+    func testClickingInactiveCodeBlockOpensSourceEditingAtClickedBlock() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-code-block-click"])
+        let window = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+
+        XCTAssertTrue(
+            waitForEditorValue(containing: "let sample", in: editor, timeout: 2),
+            "Code block fixture did not load"
+        )
+        XCTAssertFalse(editorValue(editor).contains("```swift"), "Inactive WYSIWYG code block should hide fences before click")
+
+        let beforeClick = window.screenshot()
+        try assertScreenshotHasVisibleContent(beforeClick, context: "code block before click")
+
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 470, dy: 175))
+            .click()
+
+        XCTAssertTrue(
+            waitForEditorValue(containing: "```swift", in: editor, timeout: 3),
+            "Clicking inactive code block did not expose source fences"
+        )
+
+        let afterClick = window.screenshot()
+        try assertScreenshotHasVisibleContent(afterClick, context: "code block after click")
+
+        let insertionMarker = "CODEBLOCKCLICKTEST"
+        editor.typeText("\n\(insertionMarker)")
+        XCTAssertTrue(
+            waitForEditorValue(containing: insertionMarker, in: editor, timeout: 2),
+            "Typed text did not land in the editor after code block click"
+        )
+
+        let value = editorValue(editor) as NSString
+        let inserted = value.range(of: insertionMarker)
+        let openingFence = value.range(of: "```swift")
+        XCTAssertNotEqual(inserted.location, NSNotFound)
+        XCTAssertNotEqual(openingFence.location, NSNotFound)
+        guard inserted.location != NSNotFound,
+              openingFence.location != NSNotFound else {
+            return
+        }
+        let closingSearchRange = NSRange(
+            location: NSMaxRange(openingFence),
+            length: max(0, value.length - NSMaxRange(openingFence))
+        )
+        let closingFence = value.range(of: "```", options: [], range: closingSearchRange)
+        let afterText = value.range(of: "After code block")
+
+        XCTAssertNotEqual(closingFence.location, NSNotFound)
+        XCTAssertNotEqual(afterText.location, NSNotFound)
+        XCTAssertGreaterThan(inserted.location, openingFence.location)
+        XCTAssertLessThan(inserted.location, closingFence.location)
+        XCTAssertLessThan(inserted.location, afterText.location)
+    }
+
+    private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = ["--ui-testing"] + extraArguments
         app.launch()
         app.activate()
         return app
@@ -133,11 +190,37 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Characters:")).firstMatch
     }
 
+    private func editorElement(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.textViews["markdown-native-text-view"]
+        if identifierMatch.waitForExistence(timeout: 1) {
+            return identifierMatch
+        }
+        return app.textViews.firstMatch
+    }
+
     private func waitForStatus(_ expected: String, in app: XCUIApplication) -> Bool {
         if app.staticTexts[expected].waitForExistence(timeout: 2) {
             return true
         }
         return app.descendants(matching: .any)["markdown-demo-status"].waitForLabel(expected, timeout: 0.5)
+    }
+
+    private func waitForEditorValue(containing expected: String, in editor: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if editorValue(editor).contains(expected) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return editorValue(editor).contains(expected)
+    }
+
+    private func editorValue(_ editor: XCUIElement) -> String {
+        if let value = editor.value as? String {
+            return value
+        }
+        return editor.label
     }
 
     private func readCharacterCount(from element: XCUIElement) throws -> Int {

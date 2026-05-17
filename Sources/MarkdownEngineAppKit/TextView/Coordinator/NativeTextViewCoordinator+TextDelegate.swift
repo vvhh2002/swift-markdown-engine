@@ -41,6 +41,12 @@ extension NativeTextViewCoordinator {
     public func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
         let wtActive = isWritingToolsActive
+        if configuration.editingMode == .wysiwyg,
+           tv.string.contains("```") || displayState?.display.contains("```") == true {
+            markdownEditorLogger.debug(
+                "textDidChange entered. programmatic=\(self.isProgrammaticEdit, privacy: .public), textViewContainsFence=\(tv.string.contains("```"), privacy: .public), stateContainsFence=\((self.displayState?.display.contains("```") ?? false), privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
+            )
+        }
         if wtActive, wtDetectedMode == .unknown {
             let firstEditLen = tv.textStorage?.editedRange.length ?? 0
             if let sel = wtInitialSelectionRange, sel.length > 0 {
@@ -76,6 +82,9 @@ extension NativeTextViewCoordinator {
                tv.string != storageState.display {
                 let selection = tv.selectedRange()
                 let displayLength = (storageState.display as NSString).length
+                markdownEditorLogger.debug(
+                    "textDidChange normalizing WYSIWYG display. textViewContainsFence=\(tv.string.contains("```"), privacy: .public), storageStateContainsFence=\(storageState.display.contains("```"), privacy: .public), selected=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"
+                )
                 isProgrammaticEdit = true
                 tv.string = storageState.display
                 tv.setSelectedRange(NSRange(
@@ -232,6 +241,13 @@ extension NativeTextViewCoordinator {
         guard let tv = notification.object as? NSTextView else { return }
         if isWritingToolsActive { return }
         let selRange = tv.selectedRange()
+        if configuration.editingMode == .wysiwyg,
+           tv.string.contains("```") || displayState?.display.contains("```") == true {
+            markdownEditorLogger.debug(
+                "selection changed. programmatic=\(self.isProgrammaticEdit, privacy: .public), selected=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), textViewContainsFence=\(tv.string.contains("```"), privacy: .public), stateContainsFence=\((self.displayState?.display.contains("```") ?? false), privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
+            )
+        }
+        if isProgrammaticEdit { return }
         let currentEventType = NSApp.currentEvent?.type
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.
         if currentEventType != .keyDown,

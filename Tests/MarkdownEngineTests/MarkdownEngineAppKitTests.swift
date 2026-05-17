@@ -1189,6 +1189,79 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitCodeBlockActivationExpandsNoSpaceInfoStringFence() throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let sampleLocation = (state.display as NSString).range(of: "let sample").location
+        let activated = coordinator.activateWYSIWYGCodeBlockForEditing(
+            displayRange: NSRange(location: sampleLocation, length: 0),
+            in: textView
+        )
+
+        #expect(activated)
+        #expect(textView.string.contains("```swift"))
+        #expect(textView.string.contains("After code block"))
+        let selectedLocation = textView.selectedRange().location
+        let codeStart = (textView.string as NSString).range(of: "```swift")
+        let afterRange = (textView.string as NSString).range(of: "After code block")
+        #expect(codeStart.location != NSNotFound)
+        #expect(afterRange.location != NSNotFound)
+        #expect(selectedLocation >= codeStart.location)
+        #expect(selectedLocation < afterRange.location)
+    }
+
+    @MainActor
+    @Test func appKitProgrammaticSelectionDuringCodeBlockActivationDoesNotCollapseSourceView() throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+        coordinator.isProgrammaticEdit = true
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.displayState?.display.contains("```swift") == true)
+        #expect(coordinator.displayState?.activeTokenIndices == [codeIndex])
+        #expect(coordinator.activeTokenIndices == [codeIndex])
+    }
+
+    @MainActor
     @Test func appKitSelectionRestyleClampsStaleDisplayParagraphRanges() throws {
         var storageText = "Before\n\n![Alt](https://example.com/image.png)"
         var isWikiLinkActive = false

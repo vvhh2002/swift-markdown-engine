@@ -30,7 +30,13 @@ extension NativeTextViewCoordinator {
         }
         lastSyncedText = text
         let nsDisplay = displayText as NSString
-        let fullRange = NSRange(location: 0, length: nsDisplay.length)
+        guard let textStorage = textView.textStorage else { return }
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        if fullRange.length != nsDisplay.length {
+            markdownEditorLogger.debug(
+                "Rebuild text storage length mismatch. displayLength=\(nsDisplay.length, privacy: .public), textStorageLength=\(fullRange.length, privacy: .public)"
+            )
+        }
 
         let (baseFont, paragraph) = TextStylingService.makeBaseFontAndStyle(
             fontName: fontName,
@@ -43,9 +49,11 @@ extension NativeTextViewCoordinator {
             .foregroundColor: configuration.theme.bodyText,
             .paragraphStyle: paragraph
         ]
-        textView.textStorage?.beginEditing()
-        textView.textStorage?.removeAttribute(.link, range: fullRange)
-        textView.textStorage?.setAttributes(baseAttrs, range: fullRange)
+        textStorage.beginEditing()
+        if fullRange.length > 0 {
+            textStorage.removeAttribute(.link, range: fullRange)
+            textStorage.setAttributes(baseAttrs, range: fullRange)
+        }
 
         let sourceText = styleSourceText(for: displayText)
         let sourceSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
@@ -72,11 +80,13 @@ extension NativeTextViewCoordinator {
             configuration: configuration
         )
         for (range, attrs) in ranges {
+            let safeRange = NSIntersectionRange(range, fullRange)
+            guard safeRange.length > 0 else { continue }
             for (key, value) in attrs {
-                textView.textStorage?.addAttribute(key, value: value, range: range)
+                textStorage.addAttribute(key, value: value, range: safeRange)
             }
         }
-        textView.textStorage?.endEditing()
+        textStorage.endEditing()
 
         textView.typingAttributes = TextStylingService.makeBaseTypingAttributes(
             font: baseFont,
@@ -236,11 +246,15 @@ extension NativeTextViewCoordinator {
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens
         )
+        let containsFence = nextState.display.contains("```")
         let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
         let displayLength = (nextState.display as NSString).length
         let safeSelection = NSRange(
             location: min(displaySelection.location, displayLength),
             length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
+        )
+        markdownEditorLogger.debug(
+            "WYSIWYG source block refresh applying. visibleTokens=\(sourceVisibleTokens.count, privacy: .public), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), safeSelection=(\(safeSelection.location, privacy: .public), \(safeSelection.length, privacy: .public)), displayLength=\(displayLength, privacy: .public), containsFence=\(containsFence, privacy: .public)"
         )
 
         isProgrammaticEdit = true
@@ -252,6 +266,9 @@ extension NativeTextViewCoordinator {
         }
         textView.setSelectedRange(safeSelection)
         isProgrammaticEdit = false
+        markdownEditorLogger.debug(
+            "WYSIWYG source block refresh complete. textViewLength=\((textView.string as NSString).length, privacy: .public), textViewContainsFence=\(textView.string.contains("```"), privacy: .public), selected=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public))"
+        )
         return true
     }
 
@@ -280,8 +297,12 @@ extension NativeTextViewCoordinator {
             from: nextActiveTokens,
             markup: parsed.markup
         )
+        markdownEditorLogger.debug(
+            "Activate WYSIWYG code block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
+        )
         guard !sourceVisibleTokens.isEmpty,
               currentState.activeTokenIndices != sourceVisibleTokens else {
+            markdownEditorLogger.debug("Activate WYSIWYG code block rejected before refresh")
             return false
         }
 

@@ -9,7 +9,13 @@
 // links, and other editing behavior in one place.
 import AppKit
 import MarkdownEngineCore
+import OSLog
 import SwiftUI
+
+let markdownEditorLogger = Logger(
+    subsystem: "MarkdownEngineAppKit",
+    category: "EditorState"
+)
 
 /// `NSTextViewDelegate` that bridges ``NativeTextViewWrapper`` and the
 /// underlying `NSTextView`.
