@@ -1096,6 +1096,33 @@ struct MarkdownEngineUIKitTests {
         )
         #expect(markdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
+        let expectedURL = try #require(URL(string: "https://octodex.github.com/images/dojocat.jpg"))
+        let loader = RecordingUIKitDataLoader(data: try onePixelPNGData())
+        let urlLoadedMarkdownImageAttributed = NSMutableAttributedString(string: "![Dojocat](\(expectedURL.absoluteString))")
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: urlLoadedMarkdownImageAttributed.length),
+                    styles: [.imageAttachment(.markdownImage(MarkdownImageRequest(
+                        altText: "Dojocat",
+                        source: expectedURL.absoluteString
+                    )))]
+                )
+            ],
+            to: urlLoadedMarkdownImageAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(
+                    images: URLLoadingEmbeddedImageProvider(dataLoader: { url in
+                        loader.load(url)
+                    })
+                )
+            )
+        )
+        #expect(loader.loadedURLs == [expectedURL])
+        #expect(urlLoadedMarkdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
         let latexAttributed = NSMutableAttributedString(string: "$x$")
         MarkdownStyleApplierUIKit.apply(
             plans: [
@@ -1162,6 +1189,29 @@ private struct FixedUIKitImageProvider: EmbeddedImageProvider {
     func fingerprint() -> AnyHashable { 1 }
 }
 
+private final class RecordingUIKitDataLoader: @unchecked Sendable {
+    private let data: Data
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    func load(_ url: URL) -> Data? {
+        lock.lock()
+        urls.append(url)
+        lock.unlock()
+        return data
+    }
+
+    var loadedURLs: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
+    }
+}
+
 private struct FixedUIKitLatexRenderer: LatexRenderer {
     func render(latex: String, fontSize: CGFloat, theme: UIKitTheme) -> UIKitLatexRenderResult? {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 8)).image { context in
@@ -1214,5 +1264,9 @@ private final class CountingUIKitSyntaxHighlighter: SyntaxHighlightingService,
             tokenKind: "keyword"
         )]
     }
+}
+
+private func onePixelPNGData() throws -> Data {
+    try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="))
 }
 #endif

@@ -351,7 +351,7 @@ public final class NativeUITextView: UITextView {
     private func tableRowRect(forUsedRect usedRect: CGRect) -> CGRect {
         let x = textContainerInset.left + usedRect.minX - 6
         let containerRight = textContainerInset.left + textContainer.size.width
-        CGRect(
+        return CGRect(
             x: x,
             y: textContainerInset.top + usedRect.minY + 1,
             width: max(containerRight - x, usedRect.width + 12, 72),
@@ -441,10 +441,10 @@ public final class NativeUITextView: UITextView {
                 }
                 drawnLineStarts.insert(lineGlyphRange.location)
                 let rowRect = CGRect(
-                    x: textContainerInset.left,
-                    y: textContainerInset.top + usedRect.minY,
-                    width: textContainer.size.width,
-                    height: max(usedRect.height, ceil(baseMarkdownFont.lineHeight))
+                    x: self.textContainerInset.left,
+                    y: self.textContainerInset.top + usedRect.minY,
+                    width: self.textContainer.size.width,
+                    height: max(usedRect.height, ceil(self.baseMarkdownFont.lineHeight))
                 ).integral
                 guard rowRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { return }
                 color.setFill()

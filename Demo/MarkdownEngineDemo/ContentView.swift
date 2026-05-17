@@ -253,7 +253,7 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
             | engine | Inserted table engine | 108 |
             """
         case .image:
-            return "![Inserted image](https://example.com/image.png \"Inserted image\")"
+            return "![Inserted image](https://octodex.github.com/images/dojocat.jpg \"Inserted image\")"
         case .horizontalRule:
             return "---"
         case .mermaid:
@@ -274,6 +274,7 @@ private enum DemoMarkdownFixture {
         configuration.textInsets = TextInsets(horizontal: 24, vertical: 22)
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
+        configuration.services.images = URLLoadingEmbeddedImageProvider()
         return configuration
     }()
 
@@ -321,7 +322,7 @@ private enum DemoMarkdownFixture {
     | data | path to data files |
     | engine | template processor |
 
-    ![Image sample](https://example.com/image.png "Image sample")
+    ![Image sample](https://octodex.github.com/images/minion.png "Image sample")
 
     ```mermaid
     graph TD

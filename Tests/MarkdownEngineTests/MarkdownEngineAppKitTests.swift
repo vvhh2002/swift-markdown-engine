@@ -1412,6 +1412,58 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[1].attributes[.foregroundColor] as? NSColor == NSColor.clear)
     }
 
+    @Test func appKitURLImageProviderLoadsMarkdownImageSourceURL() throws {
+        let expectedURL = try #require(URL(string: "https://octodex.github.com/images/minion.png"))
+        let loader = RecordingAppKitDataLoader(data: try onePixelPNGData())
+        let provider = URLLoadingEmbeddedImageProvider(dataLoader: { url in
+            loader.load(url)
+        })
+        let request = MarkdownImageRequest(altText: "Minion", source: expectedURL.absoluteString)
+
+        let image = try #require(provider.image(for: request))
+        _ = provider.image(for: request)
+
+        #expect(image.size.width > 0)
+        #expect(image.size.height > 0)
+        #expect(loader.loadedURLs == [expectedURL])
+    }
+
+    @Test func appKitWYSIWYGMarkdownImageLoadsURLAndCreatesAttachment() throws {
+        let expectedURL = try #require(URL(string: "https://octodex.github.com/images/minion.png"))
+        let loader = RecordingAppKitDataLoader(data: try onePixelPNGData())
+        let configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                images: URLLoadingEmbeddedImageProvider(dataLoader: { url in
+                    loader.load(url)
+                })
+            ),
+            editingMode: .wysiwyg
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: "![Minion](\(expectedURL.absoluteString))",
+            mode: .wysiwyg
+        )
+        let display = displayState.display as NSString
+        let imageRange = display.range(of: MarkdownDisplayService.objectReplacementCharacter)
+        try #require(imageRange.location != NSNotFound)
+
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: configuration
+        )
+
+        #expect(loader.loadedURLs == [expectedURL])
+        #expect(attrs.contains { styledRange in
+            styledRange.range == imageRange
+                && styledRange.attributes[.attachment] is NSTextAttachment
+        })
+    }
+
     @Test func appKitMermaidPlaceholderRendererProducesImage() throws {
         let renderer = AppKitMermaidPlaceholderRenderer()
         let result = try #require(renderer.render(
@@ -1483,6 +1535,29 @@ private struct FixedAppKitImageProvider: EmbeddedImageProvider {
     func fingerprint() -> AnyHashable { 1 }
 }
 
+private final class RecordingAppKitDataLoader: @unchecked Sendable {
+    private let data: Data
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    func load(_ url: URL) -> Data? {
+        lock.lock()
+        urls.append(url)
+        lock.unlock()
+        return data
+    }
+
+    var loadedURLs: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
+    }
+}
+
 private final class CountingAppKitMermaidRenderer: MermaidDiagramRenderer, @unchecked Sendable {
     private(set) var callCount = 0
 
@@ -1503,5 +1578,9 @@ private final class TrackingTextView: NSTextView {
     override func scrollRangeToVisible(_ range: NSRange) {
         scrolledRange = range
     }
+}
+
+private func onePixelPNGData() throws -> Data {
+    try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="))
 }
 #endif
