@@ -1092,6 +1092,42 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionOpensWysiwygFencedCodeBlockSourceForEditing() throws {
+        var storageText = "Before\n\n``` js\nvar foo = function (bar) {\n  return bar++;\n};\n```\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "return bar++;"))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(textView.string.contains("``` js"))
+        #expect(textView.string.contains("return bar++;"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        let languageRange = (textView.string as NSString).range(of: "js")
+        #expect(languageRange.location != NSNotFound)
+
+        textView.setSelectedRange((textView.string as NSString).range(of: "After"))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(!textView.string.contains("``` js"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+    }
+
+    @MainActor
     @Test func appKitSelectionPostsLinkStateInWysiwyg() throws {
         let stateName = Notification.Name("link.state.\(UUID().uuidString)")
         let capture = NotificationUserInfoCapture()

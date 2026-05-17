@@ -499,6 +499,40 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitSelectionOpensWysiwygFencedCodeBlockSourceForEditing() throws {
+        var storageText = "Before\n\n``` js\nvar foo = function (bar) {\n  return bar++;\n};\n```\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = displayState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "return bar++;")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        coordinator.textViewDidChangeSelection(textView)
+
+        #expect(textView.text.contains("``` js"))
+        #expect(textView.text.contains("return bar++;"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        #expect((textView.text as NSString).range(of: "js").location != NSNotFound)
+
+        textView.selectedRange = (textView.text as NSString).range(of: "After")
+        coordinator.textViewDidChangeSelection(textView)
+
+        #expect(!textView.text.contains("``` js"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+    }
+
+    @MainActor
     @Test func uiKitSelectionPostsInlineCodeStateInWysiwyg() throws {
         let stateName = Notification.Name("inline-code.state.\(UUID().uuidString)")
         let capture = UIKitNotificationUserInfoCapture()

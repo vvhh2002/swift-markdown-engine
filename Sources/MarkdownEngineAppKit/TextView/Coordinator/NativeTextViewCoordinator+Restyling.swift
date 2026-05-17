@@ -126,7 +126,8 @@ extension NativeTextViewCoordinator {
     func makeDisplayState(fromStorageText storageText: String) -> MarkdownDisplayState {
         MarkdownDisplayService.makeDisplayState(
             from: storageText,
-            mode: configuration.editingMode
+            mode: configuration.editingMode,
+            activeTokenIndices: displayState?.activeTokenIndices ?? []
         )
     }
 
@@ -197,6 +198,61 @@ extension NativeTextViewCoordinator {
         default:
             return false
         }
+    }
+
+    func activeWYSIWYGSourceVisibleTokenIndices(
+        from activeTokens: Set<Int>,
+        markup: MarkdownMarkupNode
+    ) -> Set<Int> {
+        guard configuration.editingMode == .wysiwyg else { return [] }
+        var visible: Set<Int> = []
+        for node in markup.descendants(includingSelf: true) {
+            guard case .codeBlock = node.kind,
+                  let tokenIndex = node.tokenIndex,
+                  activeTokens.contains(tokenIndex) else {
+                continue
+            }
+            visible.insert(tokenIndex)
+        }
+        return visible
+    }
+
+    func refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+        _ textView: NSTextView,
+        sourceText: String,
+        sourceSelection: NSRange,
+        parsed: ParsedDocument,
+        activeTokenIndices: Set<Int>
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg else { return false }
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: activeTokenIndices,
+            markup: parsed.markup
+        )
+        guard displayState?.activeTokenIndices != sourceVisibleTokens else { return false }
+
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: sourceText,
+            mode: .wysiwyg,
+            activeTokenIndices: sourceVisibleTokens
+        )
+        let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+        let displayLength = (nextState.display as NSString).length
+        let safeSelection = NSRange(
+            location: min(displaySelection.location, displayLength),
+            length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
+        )
+
+        isProgrammaticEdit = true
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        if textView.string != nextState.display {
+            textView.string = nextState.display
+        }
+        textView.setSelectedRange(safeSelection)
+        isProgrammaticEdit = false
+        return true
     }
 
     func applyWYSIWYGStorageEdit(

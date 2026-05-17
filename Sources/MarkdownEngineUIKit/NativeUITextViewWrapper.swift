@@ -552,6 +552,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
             }
             updateAutocorrectionSettings(nativeTextView, caretLocation: selectionRange.location, markup: markup)
+            _ = refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+                in: nativeTextView,
+                sourceText: sourceText,
+                sourceSelection: selectionRange,
+                markup: markup,
+                activeTokenIndices: activeTokens
+            )
             nativeTextView.restyleMarkdown(
                 activeTokenIndices: activeTokens,
                 wikiLinkIDProvider: wikiLinkID(for:),
@@ -869,6 +876,65 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
             guard let displayState, displayState.mode == .wysiwyg else { return selection }
             return displayState.storageRange(forDisplayRange: selection)
+        }
+
+        private func activeWYSIWYGSourceVisibleTokenIndices(
+            from activeTokens: Set<Int>,
+            markup: MarkdownMarkupNode
+        ) -> Set<Int> {
+            var visible: Set<Int> = []
+            for node in markup.descendants(includingSelf: true) {
+                guard case .codeBlock = node.kind,
+                      let tokenIndex = node.tokenIndex,
+                      activeTokens.contains(tokenIndex) else {
+                    continue
+                }
+                visible.insert(tokenIndex)
+            }
+            return visible
+        }
+
+        private func refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            in textView: NativeUITextView,
+            sourceText: String,
+            sourceSelection: NSRange,
+            markup: MarkdownMarkupNode,
+            activeTokenIndices: Set<Int>
+        ) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  displayState?.mode == .wysiwyg else {
+                return false
+            }
+            let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                from: activeTokenIndices,
+                markup: markup
+            )
+            guard displayState?.activeTokenIndices != sourceVisibleTokens else { return false }
+
+            let nextState = MarkdownDisplayService.makeDisplayState(
+                from: sourceText,
+                mode: .wysiwyg,
+                activeTokenIndices: sourceVisibleTokens
+            )
+            let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+            let displayLength = (nextState.display as NSString).length
+            let safeLocation = min(displaySelection.location, displayLength)
+            let safeSelection = NSRange(
+                location: safeLocation,
+                length: min(displaySelection.length, max(0, displayLength - safeLocation))
+            )
+
+            displayState = nextState
+            wikiLinkMetadata = nextState.wikiLinkMetadata
+            lastSyncedText = nextState.storage
+            isApplyingText = true
+            text = nextState.storage
+            if textView.text != nextState.display {
+                textView.text = nextState.display
+            }
+            textView.selectedRange = safeSelection
+            isApplyingText = false
+            return true
         }
 
         private func apply(_ edit: MarkdownTextEdit, to textView: NativeUITextView) {

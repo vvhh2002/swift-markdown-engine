@@ -60,19 +60,22 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     public let display: String
     public let segments: [MarkdownDisplaySegment]
     public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
+    public let activeTokenIndices: Set<Int>
 
     public init(
         mode: MarkdownEditingMode,
         storage: String,
         display: String,
         segments: [MarkdownDisplaySegment],
-        wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
+        wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:],
+        activeTokenIndices: Set<Int> = []
     ) {
         self.mode = mode
         self.storage = storage
         self.display = display
         self.segments = segments
         self.wikiLinkMetadata = wikiLinkMetadata
+        self.activeTokenIndices = activeTokenIndices
     }
 
     public func storageLocation(forDisplayLocation location: Int, edge: MarkdownRangeEdge) -> Int {
@@ -242,6 +245,7 @@ public enum MarkdownDisplayService {
         let nsStorage: NSString
         let markupRoot: MarkdownMarkupNode
         let listMarkerReplacements: [String: String]
+        let activeTokenIndices: Set<Int>
         var operations: [DisplayOperation] = []
 
         mutating func defaultVisit(_ node: MarkdownMarkupNode) {
@@ -270,7 +274,9 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
-            appendMarkerHiding(for: node)
+            if !isActiveSourceVisibleBlock(node) {
+                appendMarkerHiding(for: node)
+            }
             defaultVisit(node)
         }
 
@@ -386,17 +392,28 @@ public enum MarkdownDisplayService {
             }
         }
 
+        private func isActiveSourceVisibleBlock(_ node: MarkdownMarkupNode) -> Bool {
+            guard mode == .wysiwyg,
+                  case .codeBlock = node.kind,
+                  let tokenIndex = node.tokenIndex else {
+                return false
+            }
+            return activeTokenIndices.contains(tokenIndex)
+        }
+
     }
 
     public static func makeDisplayState(
         from storageText: String,
-        mode: MarkdownEditingMode = .source
+        mode: MarkdownEditingMode = .source,
+        activeTokenIndices: Set<Int> = []
     ) -> MarkdownDisplayState {
         let document = MarkdownParsedDocument.parse(storageText)
         let state = buildDisplayState(
             storageText: storageText,
             mode: mode,
-            markup: document.markup
+            markup: document.markup,
+            activeTokenIndices: activeTokenIndices
         )
         let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
         return MarkdownDisplayState(
@@ -404,7 +421,8 @@ public enum MarkdownDisplayService {
             storage: state.storage,
             display: state.display,
             segments: state.segments,
-            wikiLinkMetadata: metadata
+            wikiLinkMetadata: metadata,
+            activeTokenIndices: activeTokenIndices
         )
     }
 
@@ -444,7 +462,11 @@ public enum MarkdownDisplayService {
         let storageEditRange = previousState.storageRange(forDisplayRange: displayEditRange)
         let storage = previousState.storage as NSString
         let newStorage = storage.replacingCharacters(in: storageEditRange, with: replacement)
-        return makeDisplayState(from: newStorage, mode: previousState.mode)
+        return makeDisplayState(
+            from: newStorage,
+            mode: previousState.mode,
+            activeTokenIndices: previousState.activeTokenIndices
+        )
     }
 
     private static func storageReplacement(
@@ -486,7 +508,8 @@ public enum MarkdownDisplayService {
     private static func buildDisplayState(
         storageText: String,
         mode: MarkdownEditingMode,
-        markup: MarkdownMarkupNode
+        markup: MarkdownMarkupNode,
+        activeTokenIndices: Set<Int>
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
@@ -495,12 +518,18 @@ public enum MarkdownDisplayService {
             sourceText: storageText,
             nsStorage: nsStorage,
             markupRoot: markup,
-            listMarkerReplacements: listMarkerReplacements
+            listMarkerReplacements: listMarkerReplacements,
+            activeTokenIndices: activeTokenIndices
         )
         collector.visit(markup)
         let operations = collector.operations
 
-        return applyOperations(operations, to: storageText, mode: mode)
+        return applyOperations(
+            operations,
+            to: storageText,
+            mode: mode,
+            activeTokenIndices: activeTokenIndices
+        )
     }
 
     private struct ListDisplayState {
@@ -613,7 +642,8 @@ public enum MarkdownDisplayService {
     private static func applyOperations(
         _ operations: [DisplayOperation],
         to storageText: String,
-        mode: MarkdownEditingMode
+        mode: MarkdownEditingMode,
+        activeTokenIndices: Set<Int> = []
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let storageLength = nsStorage.length
@@ -674,7 +704,13 @@ public enum MarkdownDisplayService {
             appendVisibleStorage(NSRange(location: cursor, length: storageLength - cursor))
         }
 
-        return MarkdownDisplayState(mode: mode, storage: storageText, display: display, segments: segments)
+        return MarkdownDisplayState(
+            mode: mode,
+            storage: storageText,
+            display: display,
+            segments: segments,
+            activeTokenIndices: activeTokenIndices
+        )
     }
 
     private static func tableDisplayOperations(

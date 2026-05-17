@@ -469,6 +469,32 @@ struct MarkdownEngineCoreTests {
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
     }
 
+    @Test func wysiwygDisplayStateShowsActiveFencedCodeBlockSourceMarkers() throws {
+        let text = "Before\n\n``` js\nlet value = 1\n```\n\nAfter"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+
+        #expect(!inactive.display.contains("```"))
+        #expect(active.display.contains("``` js"))
+        #expect(active.display.contains("```"))
+        #expect(active.activeTokenIndices == [codeIndex])
+        #expect(active.storageRange(forDisplayRange: (active.display as NSString).range(of: "js")) == (text as NSString).range(of: "js"))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: active.display.replacingOccurrences(of: "js", with: "swift"),
+            previousState: active
+        )
+        #expect(edited.storage.contains("``` swift"))
+        #expect(edited.display.contains("``` swift"))
+        #expect(edited.activeTokenIndices == [codeIndex])
+    }
+
     @Test func wysiwygDisplayStateHidesStrikethroughMarkers() {
         let state = MarkdownDisplayService.makeDisplayState(
             from: "~~Strikethrough~~",

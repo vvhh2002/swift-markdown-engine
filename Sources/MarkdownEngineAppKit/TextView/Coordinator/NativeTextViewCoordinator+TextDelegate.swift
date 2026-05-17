@@ -158,6 +158,23 @@ extension NativeTextViewCoordinator {
             latexTokens: latexTokens,
             allTokens: tokens
         )
+        if refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            tv,
+            sourceText: sourceText,
+            sourceSelection: sourceSelectionRange,
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices
+        ) {
+            restyleTextView(
+                tv,
+                paragraphCandidates: [NSRange(location: 0, length: (tv.string as NSString).length)],
+                tokens: tokens,
+                document: parsed.document
+            )
+            updateCodeBlockSelection(textView: tv, tokens: tokens)
+            previousActiveTokenIndices = activeTokenIndices
+            return
+        }
 
         var effectiveParagraphCandidates = paragraphCandidates
         if codeBlockStructureChanged {
@@ -255,6 +272,29 @@ extension NativeTextViewCoordinator {
             latexTokens: latexTokens,
             allTokens: tokens
         )
+        if refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            tv,
+            sourceText: sourceText,
+            sourceSelection: sourceSelectionRange,
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices
+        ) {
+            restyleTextView(
+                tv,
+                paragraphCandidates: [NSRange(location: 0, length: (tv.string as NSString).length)],
+                tokens: tokens,
+                document: parsed.document
+            )
+            DispatchQueue.main.async {
+                self.isWikiLinkActive = false
+                self.isImageEmbedActive = false
+                self.onInlineSelectionChange?(nil)
+            }
+            previousActiveTokenIndices = activeTokenIndices
+            previousCaretLocation = tv.selectedRange().location
+            updateCodeBlockSelection(textView: tv, tokens: tokens)
+            return
+        }
         let caretLoc = selRange.location
         let paragraphRange = nsText.paragraphRange(for: NSRange(location: caretLoc, length: 0))
 
