@@ -39,11 +39,18 @@ public struct MarkdownDisplaySegment: Sendable, Equatable {
     public let displayRange: NSRange
     public let storageRange: NSRange
     public let kind: MarkdownDisplaySegmentKind
+    public let blockID: MarkdownBlockID?
 
-    public init(displayRange: NSRange, storageRange: NSRange, kind: MarkdownDisplaySegmentKind) {
+    public init(
+        displayRange: NSRange,
+        storageRange: NSRange,
+        kind: MarkdownDisplaySegmentKind,
+        blockID: MarkdownBlockID? = nil
+    ) {
         self.displayRange = displayRange
         self.storageRange = storageRange
         self.kind = kind
+        self.blockID = blockID
     }
 }
 
@@ -234,13 +241,37 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     }
 
     public func displayRanges(forBlockID blockID: MarkdownBlockID) -> [NSRange] {
+        let directRanges = displaySegments(forBlockID: blockID).map(\.displayRange)
+        if !directRanges.isEmpty {
+            return directRanges
+        }
         guard let storageRange = storageRange(forBlockID: blockID) else { return [] }
         return displayRanges(intersectingStorageRange: storageRange)
     }
 
+    public func displaySegments(forBlockID blockID: MarkdownBlockID) -> [MarkdownDisplaySegment] {
+        segments.filter { $0.blockID == blockID }
+    }
+
     public func block(containingDisplayLocation location: Int) -> BlockNode? {
-        let storageLocation = storageLocation(forDisplayLocation: location, edge: .start)
-        return documentModel.block(containingStorageLocation: storageLocation)
+        if let blockID = blockID(containingDisplayLocation: location) {
+            return documentModel.block(for: blockID)
+        }
+        return nil
+    }
+
+    public func blockID(containingDisplayLocation location: Int) -> MarkdownBlockID? {
+        let displayLength = (display as NSString).length
+        let clamped = max(0, min(location, displayLength))
+        for segment in segments {
+            let start = segment.displayRange.location
+            let end = NSMaxRange(segment.displayRange)
+            if clamped >= start && (clamped < end || (clamped == end && segment.displayRange.length == 0)) {
+                return segment.blockID
+            }
+        }
+        let storageLocation = storageLocation(forDisplayLocation: clamped, edge: .start)
+        return documentModel.block(containingStorageLocation: storageLocation)?.id
     }
 }
 
@@ -716,13 +747,17 @@ public enum MarkdownDisplayService {
 
         func appendVisibleStorage(_ range: NSRange) {
             guard range.length > 0 else { return }
-            display.append(nsStorage.substring(with: range))
-            segments.append(MarkdownDisplaySegment(
-                displayRange: NSRange(location: displayLocation, length: range.length),
-                storageRange: range,
-                kind: .text
-            ))
-            displayLocation += range.length
+            for blockRange in blockAwareStorageRanges(intersecting: range, documentModel: documentModel) {
+                guard blockRange.range.length > 0 else { continue }
+                display.append(nsStorage.substring(with: blockRange.range))
+                segments.append(MarkdownDisplaySegment(
+                    displayRange: NSRange(location: displayLocation, length: blockRange.range.length),
+                    storageRange: blockRange.range,
+                    kind: .text,
+                    blockID: blockRange.blockID
+                ))
+                displayLocation += blockRange.range.length
+            }
         }
 
         for operation in sorted {
@@ -740,7 +775,11 @@ public enum MarkdownDisplayService {
                 segments.append(MarkdownDisplaySegment(
                     displayRange: NSRange(location: displayLocation, length: replacementLength),
                     storageRange: operation.storageRange,
-                    kind: operation.kind ?? .text
+                    kind: operation.kind ?? .text,
+                    blockID: blockID(
+                        for: operation.storageRange,
+                        documentModel: documentModel
+                    )
                 ))
                 displayLocation += replacementLength
             }
@@ -759,6 +798,51 @@ public enum MarkdownDisplayService {
             activeTokenIndices: activeTokenIndices,
             documentModel: documentModel
         )
+    }
+
+    private static func blockAwareStorageRanges(
+        intersecting range: NSRange,
+        documentModel: MarkdownDocumentModel
+    ) -> [(range: NSRange, blockID: MarkdownBlockID?)] {
+        guard range.location != NSNotFound, range.length > 0 else { return [] }
+        let lower = range.location
+        let upper = NSMaxRange(range)
+        var boundaries: Set<Int> = [lower, upper]
+        for entry in documentModel.sourceMapping.entries {
+            let sourceRange = entry.sourceRange.nsRange
+            guard NSIntersectionRange(sourceRange, range).length > 0 else { continue }
+            boundaries.insert(max(lower, sourceRange.location))
+            boundaries.insert(min(upper, NSMaxRange(sourceRange)))
+        }
+        let sorted = boundaries.sorted()
+        var result: [(range: NSRange, blockID: MarkdownBlockID?)] = []
+        for index in sorted.indices.dropLast() {
+            let start = sorted[index]
+            let end = sorted[sorted.index(after: index)]
+            guard end > start else { continue }
+            let piece = NSRange(location: start, length: end - start)
+            result.append((
+                range: piece,
+                blockID: blockID(for: piece, documentModel: documentModel)
+            ))
+        }
+        return result
+    }
+
+    private static func blockID(
+        for storageRange: NSRange,
+        documentModel: MarkdownDocumentModel
+    ) -> MarkdownBlockID? {
+        guard storageRange.location != NSNotFound else { return nil }
+        if storageRange.length == 0 {
+            return documentModel.block(containingStorageLocation: storageRange.location)?.id
+        }
+        let location = storageRange.location
+        if let block = documentModel.block(containingStorageLocation: location) {
+            return block.id
+        }
+        let endLocation = max(storageRange.location, NSMaxRange(storageRange) - 1)
+        return documentModel.block(containingStorageLocation: endLocation)?.id
     }
 
     private static func tableDisplayOperations(

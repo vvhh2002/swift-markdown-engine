@@ -468,6 +468,44 @@ struct MarkdownEngineCoreTests {
         #expect(mermaidBlock.renderedRuntime?.state == .sourceExpanded)
     }
 
+    @Test func markdownDisplaySegmentsCarryBlockIdentityAcrossWysiwygProjection() throws {
+        let text = """
+        Intro
+
+        | Option | Description |
+        | ------ | ----------- |
+        | data   | path        |
+
+        ![Alt](https://example.com/image.png)
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let paragraph = try #require(state.documentModel.flattenedBlocks.first {
+            $0.kind == .paragraph && (text as NSString).substring(with: $0.range).contains("Intro")
+        })
+        let tableCell = try #require(state.documentModel.flattenedBlocks.first {
+            if case .tableCell(row: 1, column: 0, alignment: .none) = $0.kind { return true }
+            return false
+        })
+        let imageBlock = try #require(state.documentModel.flattenedBlocks.first {
+            if case .markdownImage = $0.renderedRuntime?.kind { return true }
+            return false
+        })
+
+        #expect(state.displaySegments(forBlockID: paragraph.id).contains {
+            (state.display as NSString).substring(with: $0.displayRange).contains("Intro")
+        })
+        #expect(state.displaySegments(forBlockID: tableCell.id).contains {
+            (state.display as NSString).substring(with: $0.displayRange) == "data"
+        })
+        let imageSegments = state.displaySegments(forBlockID: imageBlock.id)
+        #expect(imageSegments.count == 1)
+        #expect(imageSegments.first?.kind == .atom(.markdownImage(MarkdownImageRequest(
+            altText: "Alt",
+            source: "https://example.com/image.png"
+        ))))
+        #expect(state.blockID(containingDisplayLocation: try #require(imageSegments.first).displayRange.location) == imageBlock.id)
+    }
+
     @Test func markdownMarkupParserBuildsVisitorFriendlyGFMTree() throws {
         let text = """
         # Title
