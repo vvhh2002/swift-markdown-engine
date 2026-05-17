@@ -146,6 +146,8 @@ public enum MarkdownStyleApplierAppKit {
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
+                    attrs[.foregroundColor] = NSColor.clear
+                    attrs[.spellingState] = 0
                 }
             case .table(let role):
                 attrs[.markdownTable] = true

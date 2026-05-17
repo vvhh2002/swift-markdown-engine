@@ -57,6 +57,30 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[4].attributes[.strikethroughColor] is NSColor)
     }
 
+    @Test func appKitStyleApplierHidesWysiwygTaskCheckboxAnchor() {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let plans = [
+            StyledRangePlan(range: NSRange(location: 0, length: 1), styles: [
+                .imageAttachment(.taskCheckbox(checked: true))
+            ])
+        ]
+
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: plans,
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: .red,
+            configuration: .default
+        )
+
+        #expect(attrs.count == 1)
+        #expect(attrs[0].attributes[.taskCheckbox] as? Bool == true)
+        #expect((attrs[0].attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.clear) == true)
+        #expect(attrs[0].attributes[.spellingState] as? Int == 0)
+    }
+
     @Test func appKitStylerKeepsCommonMarkListMarkersVisible() {
         let text = "+ First\n* Star\n57. Offset"
         let ranges = MarkdownStyler.styleAttributes(
@@ -514,7 +538,7 @@ struct MarkdownEngineAppKitTests {
 
         #expect(coordinator.applyTaskCheckboxToggle(displayRange: textView.selectedRange(), in: textView))
         #expect(storageText == "- [x] todo")
-        #expect(textView.string == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
+        #expect(textView.string == "\(MarkdownDisplayService.checkedTaskCharacter) todo")
     }
 
     @MainActor
@@ -1125,6 +1149,43 @@ struct MarkdownEngineAppKitTests {
 
         #expect(!textView.string.contains("``` js"))
         #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+    }
+
+    @MainActor
+    @Test func appKitCodeBlockActivationKeepsCaretInsideOpenedSourceBlock() throws {
+        var storageText = "Before\n\n``` js\nvar foo = function (bar) {\n  return bar++;\n};\n```\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let returnLocation = (state.display as NSString).range(of: "return bar++;").location
+        let activated = coordinator.activateWYSIWYGCodeBlockForEditing(
+            displayRange: NSRange(location: returnLocation, length: 0),
+            in: textView
+        )
+
+        #expect(activated)
+        #expect(textView.string.contains("``` js"))
+        let selectedLocation = textView.selectedRange().location
+        let codeStart = (textView.string as NSString).range(of: "``` js")
+        let afterRange = (textView.string as NSString).range(of: "After")
+        #expect(codeStart.location != NSNotFound)
+        #expect(afterRange.location != NSNotFound)
+        #expect(selectedLocation >= codeStart.location)
+        #expect(selectedLocation < afterRange.location)
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
     }
 
     @MainActor

@@ -689,6 +689,20 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func wysiwygDisplayStateUsesCheckboxAsTaskListMarker() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "- [ ] Open task\n- [x] Done task",
+            mode: .wysiwyg
+        )
+
+        #expect(state.display == """
+        \(MarkdownDisplayService.uncheckedTaskCharacter) Open task
+        \(MarkdownDisplayService.checkedTaskCharacter) Done task
+        """)
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 0, length: 1)) == NSRange(location: 2, length: 3))
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 12, length: 1)) == NSRange(location: 18, length: 3))
+    }
+
     @Test func wysiwygStorageStateMapsTaskCheckboxGlyphTogglesBackToMarkdownMarkers() {
         let initial = MarkdownDisplayService.makeDisplayState(
             from: "- [ ] todo",
@@ -705,7 +719,7 @@ struct MarkdownEngineCoreTests {
         )
 
         #expect(edited.storage == "- [x] todo")
-        #expect(edited.display == "- \(MarkdownDisplayService.checkedTaskCharacter) todo")
+        #expect(edited.display == "\(MarkdownDisplayService.checkedTaskCharacter) todo")
     }
 
     @Test func taskEditingRulesToggleTaskCheckboxes() throws {

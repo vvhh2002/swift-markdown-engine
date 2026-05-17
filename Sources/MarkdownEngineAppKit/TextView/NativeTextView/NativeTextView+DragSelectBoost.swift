@@ -16,6 +16,9 @@ extension NativeTextView {
         if let toggled = toggleTaskCheckboxIfHit(event: event), toggled {
             return
         }
+        if activateWYSIWYGCodeBlockIfHit(event: event) {
+            return
+        }
         if remapClickInParagraphSpacing(event: event) {
             return
         }

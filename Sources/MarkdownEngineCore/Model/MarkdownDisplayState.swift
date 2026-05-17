@@ -298,6 +298,19 @@ public enum MarkdownDisplayService {
             }
 
             if let checked, let checkboxRange = node.markerRanges.last {
+                if let markerRange = node.markerRanges.first {
+                    let markerAndGapRange = NSRange(
+                        location: markerRange.location,
+                        length: max(0, checkboxRange.location - markerRange.location)
+                    )
+                    if markerAndGapRange.length > 0 {
+                        operations.append(DisplayOperation(
+                            storageRange: markerAndGapRange,
+                            replacement: "",
+                            kind: nil
+                        ))
+                    }
+                }
                 operations.append(DisplayOperation(
                     storageRange: checkboxRange,
                     replacement: checked ? checkedTaskCharacter : uncheckedTaskCharacter,

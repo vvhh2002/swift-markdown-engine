@@ -255,6 +255,60 @@ extension NativeTextViewCoordinator {
         return true
     }
 
+    @discardableResult
+    func activateWYSIWYGCodeBlockForEditing(
+        displayRange: NSRange,
+        in textView: NSTextView
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg else {
+            return false
+        }
+
+        let sourceText = currentState.storage
+        let parsed = parsedDocument(for: sourceText)
+        let sourceSelection = currentState.storageRange(forDisplayRange: displayRange)
+        var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceSelection,
+            markup: parsed.markup,
+            in: sourceText as NSString
+        )
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
+
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: nextActiveTokens,
+            markup: parsed.markup
+        )
+        guard !sourceVisibleTokens.isEmpty,
+              currentState.activeTokenIndices != sourceVisibleTokens else {
+            return false
+        }
+
+        activeTokenIndices = nextActiveTokens
+        guard refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            textView,
+            sourceText: sourceText,
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            activeTokenIndices: nextActiveTokens
+        ) else {
+            return false
+        }
+
+        textView.window?.makeFirstResponder(textView)
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: (textView.string as NSString).length)],
+            tokens: parsed.tokens,
+            document: parsed.document
+        )
+        previousActiveTokenIndices = activeTokenIndices
+        previousCaretLocation = textView.selectedRange().location
+        updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+        return true
+    }
+
     func applyWYSIWYGStorageEdit(
         _ edit: MarkdownTextEdit,
         to textView: NSTextView,
