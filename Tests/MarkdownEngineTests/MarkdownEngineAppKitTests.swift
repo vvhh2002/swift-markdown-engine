@@ -246,6 +246,41 @@ struct MarkdownEngineAppKitTests {
         #expect(abs(tabStops[2].location - (tabInterval * 3 - 18)) < 0.5)
     }
 
+    @MainActor
+    @Test func appKitStyleApplierExpandsTrailingRightAlignedTableColumnToContainerWidth() throws {
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.size = NSSize(width: 900, height: CGFloat.greatestFiniteMagnitude)
+        let layoutManager = try #require(textView.textLayoutManager)
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 20), styles: [
+                    .table(.columnLayout(columns: [
+                        MarkdownTableColumn(index: 0, alignment: .right),
+                        MarkdownTableColumn(index: 1, alignment: .right)
+                    ]))
+                ])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            layoutBridge: LayoutBridge(layoutManager),
+            configuration: .default
+        )
+        let paragraph = try #require(attrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let tabStops = paragraph.tabStops
+        let tabInterval = paragraph.defaultTabInterval
+
+        #expect(tabStops[0].alignment == .right)
+        #expect(tabStops[1].alignment == .right)
+        #expect(abs(tabStops[0].location - (tabInterval - 18)) < 0.5)
+        #expect(abs(tabStops[1].location - (900 - 18)) < 0.5)
+    }
+
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])

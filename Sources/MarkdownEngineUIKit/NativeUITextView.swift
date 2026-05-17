@@ -170,7 +170,8 @@ public final class NativeUITextView: UITextView {
             to: attributed,
             baseFont: baseMarkdownFont,
             codeFont: codeFont,
-            configuration: markdownConfiguration
+            configuration: markdownConfiguration,
+            tableLayoutWidth: textContainer.size.width
         )
 
         let selectedRange = self.selectedRange

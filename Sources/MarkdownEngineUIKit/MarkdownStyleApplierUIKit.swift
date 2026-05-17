@@ -8,14 +8,16 @@ public enum MarkdownStyleApplierUIKit {
         to attributedString: NSMutableAttributedString,
         baseFont: UIFont,
         codeFont: UIFont,
-        configuration: MarkdownEditorConfiguration
+        configuration: MarkdownEditorConfiguration,
+        tableLayoutWidth: CGFloat? = nil
     ) {
         for plan in plans {
             let attrs = attributes(
                 for: plan.styles,
                 baseFont: baseFont,
                 codeFont: codeFont,
-                configuration: configuration
+                configuration: configuration,
+                tableLayoutWidth: tableLayoutWidth
             )
             if !attrs.isEmpty {
                 attributedString.addAttributes(attrs, range: plan.range)
@@ -34,7 +36,8 @@ public enum MarkdownStyleApplierUIKit {
         for styles: [MarkdownStyleValue],
         baseFont: UIFont,
         codeFont: UIFont,
-        configuration: MarkdownEditorConfiguration
+        configuration: MarkdownEditorConfiguration,
+        tableLayoutWidth: CGFloat? = nil
     ) -> [NSAttributedString.Key: Any] {
         var attrs: [NSAttributedString.Key: Any] = [:]
 
@@ -91,11 +94,16 @@ public enum MarkdownStyleApplierUIKit {
                 attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
                 switch role {
                 case .table:
-                    attrs[.paragraphStyle] = tableParagraphStyle(baseFont: baseFont, configuration: configuration)
+                    attrs[.paragraphStyle] = tableParagraphStyle(
+                        baseFont: baseFont,
+                        configuration: configuration,
+                        tableLayoutWidth: tableLayoutWidth
+                    )
                 case .columnLayout(let columns):
                     attrs[.paragraphStyle] = tableParagraphStyle(
                         baseFont: baseFont,
                         configuration: configuration,
+                        tableLayoutWidth: tableLayoutWidth,
                         columns: columns
                     )
                 case .headerRow, .headerCell:
@@ -402,6 +410,7 @@ public enum MarkdownStyleApplierUIKit {
     private static func tableParagraphStyle(
         baseFont: UIFont,
         configuration: MarkdownEditorConfiguration,
+        tableLayoutWidth: CGFloat?,
         columns: [MarkdownTableColumn] = []
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -412,12 +421,19 @@ public enum MarkdownStyleApplierUIKit {
         style.paragraphSpacing = 0
         style.defaultTabInterval = tabInterval
         let alignmentByColumn = Dictionary(uniqueKeysWithValues: columns.map { ($0.index, $0.alignment) })
-        let columnCount = max(12, (columns.map(\.index).max() ?? 11) + 1)
-        style.tabStops = (0..<columnCount).map { column in
+        let actualColumnCount = (columns.map(\.index).max() ?? -1) + 1
+        let tabStopCount = max(12, actualColumnCount)
+        style.tabStops = (0..<tabStopCount).map { column in
             let alignment = alignmentByColumn[column] ?? .none
             return NSTextTab(
                 textAlignment: textAlignment(for: alignment),
-                location: tableTabLocation(column: column, alignment: alignment, tabInterval: tabInterval)
+                location: tableTabLocation(
+                    column: column,
+                    alignment: alignment,
+                    tabInterval: tabInterval,
+                    actualColumnCount: actualColumnCount,
+                    tableLayoutWidth: tableLayoutWidth
+                )
             )
         }
         return style
@@ -437,10 +453,16 @@ public enum MarkdownStyleApplierUIKit {
     private static func tableTabLocation(
         column: Int,
         alignment: MarkdownTableAlignment,
-        tabInterval: CGFloat
+        tabInterval: CGFloat,
+        actualColumnCount: Int,
+        tableLayoutWidth: CGFloat?
     ) -> CGFloat {
         let left = CGFloat(column) * tabInterval + 6
-        let right = CGFloat(column + 1) * tabInterval - 18
+        let fixedRight = CGFloat(column + 1) * tabInterval - 18
+        let isTrailingActualColumn = actualColumnCount > 0 && column == actualColumnCount - 1
+        let right = isTrailingActualColumn
+            ? max(fixedRight, (tableLayoutWidth ?? fixedRight) - 18)
+            : fixedRight
         switch alignment {
         case .right:
             return right

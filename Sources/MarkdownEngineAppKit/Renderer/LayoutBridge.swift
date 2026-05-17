@@ -102,4 +102,13 @@ final class LayoutBridge {
     var firstTextContainer: NSTextContainer? {
         textLayoutManager.textContainer
     }
+
+    var tableLayoutWidth: CGFloat? {
+        guard let width = textLayoutManager.textContainer?.size.width,
+              width.isFinite,
+              width > 0 else {
+            return nil
+        }
+        return width
+    }
 }

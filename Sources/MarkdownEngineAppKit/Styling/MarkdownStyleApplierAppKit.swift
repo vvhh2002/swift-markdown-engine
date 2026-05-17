@@ -152,10 +152,15 @@ public enum MarkdownStyleApplierAppKit {
                 attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
                 switch role {
                 case .table:
-                    attrs[.paragraphStyle] = tableParagraphStyle(baseFont: baseFont, configuration: configuration)
+                    attrs[.paragraphStyle] = tableParagraphStyle(
+                        baseFont: baseFont,
+                        layoutBridge: layoutBridge,
+                        configuration: configuration
+                    )
                 case .columnLayout(let columns):
                     attrs[.paragraphStyle] = tableParagraphStyle(
                         baseFont: baseFont,
+                        layoutBridge: layoutBridge,
                         configuration: configuration,
                         columns: columns
                     )
@@ -404,6 +409,7 @@ public enum MarkdownStyleApplierAppKit {
 
     private static func tableParagraphStyle(
         baseFont: NSFont,
+        layoutBridge: LayoutBridge?,
         configuration: MarkdownEditorConfiguration,
         columns: [MarkdownTableColumn] = []
     ) -> NSParagraphStyle {
@@ -411,17 +417,25 @@ public enum MarkdownStyleApplierAppKit {
         let lineHeight = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
             + configuration.paragraph.lineHeightExtraSpacing
         let tabInterval = max(128, ceil(baseFont.pointSize * 10))
+        let tableWidth = layoutBridge?.tableLayoutWidth
         style.minimumLineHeight = lineHeight + 4
         style.maximumLineHeight = lineHeight + 4
         style.paragraphSpacing = 0
         style.defaultTabInterval = tabInterval
         let alignmentByColumn = Dictionary(uniqueKeysWithValues: columns.map { ($0.index, $0.alignment) })
-        let columnCount = max(12, (columns.map(\.index).max() ?? 11) + 1)
-        style.tabStops = (0..<columnCount).map { column in
+        let actualColumnCount = (columns.map(\.index).max() ?? -1) + 1
+        let tabStopCount = max(12, actualColumnCount)
+        style.tabStops = (0..<tabStopCount).map { column in
             let alignment = alignmentByColumn[column] ?? .none
             return NSTextTab(
                 textAlignment: textAlignment(for: alignment),
-                location: tableTabLocation(column: column, alignment: alignment, tabInterval: tabInterval)
+                location: tableTabLocation(
+                    column: column,
+                    alignment: alignment,
+                    tabInterval: tabInterval,
+                    actualColumnCount: actualColumnCount,
+                    tableWidth: tableWidth
+                )
             )
         }
         return style
@@ -441,10 +455,16 @@ public enum MarkdownStyleApplierAppKit {
     private static func tableTabLocation(
         column: Int,
         alignment: MarkdownTableAlignment,
-        tabInterval: CGFloat
+        tabInterval: CGFloat,
+        actualColumnCount: Int,
+        tableWidth: CGFloat?
     ) -> CGFloat {
         let left = CGFloat(column) * tabInterval + 6
-        let right = CGFloat(column + 1) * tabInterval - 18
+        let fixedRight = CGFloat(column + 1) * tabInterval - 18
+        let isTrailingActualColumn = actualColumnCount > 0 && column == actualColumnCount - 1
+        let right = isTrailingActualColumn
+            ? max(fixedRight, (tableWidth ?? fixedRight) - 18)
+            : fixedRight
         switch alignment {
         case .right:
             return right
