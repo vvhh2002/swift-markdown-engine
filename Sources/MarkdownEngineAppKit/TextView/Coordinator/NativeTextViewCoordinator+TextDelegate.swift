@@ -92,14 +92,17 @@ extension NativeTextViewCoordinator {
             length: 0
         )
         previousCaretLocation = currentSelectionRange.location
-        let paragraphRange = fullText.paragraphRange(for: currentSelectionRange)
+        let paragraphRange = safeParagraphRange(in: fullText, for: currentSelectionRange)
+            ?? NSRange(location: 0, length: fullText.length)
         let documentLength = fullText.length
         let nextLocation = min(documentLength, NSMaxRange(paragraphRange))
         let previousParagraph = paragraphRange.location > 0
-            ? fullText.paragraphRange(for: NSRange(location: max(0, paragraphRange.location - 1), length: 0))
+            ? safeParagraphRange(in: fullText, for: NSRange(location: max(0, paragraphRange.location - 1), length: 0))
+                ?? NSRange(location: NSNotFound, length: 0)
             : NSRange(location: NSNotFound, length: 0)
         let nextParagraph = nextLocation < documentLength
-            ? fullText.paragraphRange(for: NSRange(location: nextLocation, length: 0))
+            ? safeParagraphRange(in: fullText, for: NSRange(location: nextLocation, length: 0))
+                ?? NSRange(location: NSNotFound, length: 0)
             : NSRange(location: NSNotFound, length: 0)
         let editedRange = pendingEditedRange ?? tv.textStorage?.editedRange ?? currentSelectionRange
         pendingEditedRange = nil
@@ -183,9 +186,11 @@ extension NativeTextViewCoordinator {
         // Always restyle paragraphs containing rendered block tokens to avoid stale raw text.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
         let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens + parsed.markdownImageTokens).compactMap {
-            activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
-                .map { fullText.paragraphRange(for: $0) }
-                ?? (configuration.editingMode == .wysiwyg ? nil : fullText.paragraphRange(for: $0.range))
+            if let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range) {
+                return safeParagraphRange(in: fullText, for: displayRange)
+            }
+            guard configuration.editingMode != .wysiwyg else { return nil }
+            return safeParagraphRange(in: fullText, for: $0.range)
         }.filter { paragraph in
             !shouldUseScopedWYSIWYGRestyling
                 || paragraphCandidates.contains { NSIntersectionRange($0, paragraph).length > 0 }
@@ -296,23 +301,29 @@ extension NativeTextViewCoordinator {
             return
         }
         let caretLoc = selRange.location
-        let paragraphRange = nsText.paragraphRange(for: NSRange(location: caretLoc, length: 0))
+        let paragraphRange = safeParagraphRange(in: nsText, for: NSRange(location: caretLoc, length: 0))
+            ?? NSRange(location: 0, length: nsText.length)
 
         var paragraphCandidates: [NSRange] = [paragraphRange]
         if paragraphRange.length == 0 && caretLoc > 0 {
-            paragraphCandidates.append(nsText.paragraphRange(for: NSRange(location: max(0, caretLoc - 1), length: 0)))
+            if let previousParagraph = safeParagraphRange(in: nsText, for: NSRange(location: max(0, caretLoc - 1), length: 0)) {
+                paragraphCandidates.append(previousParagraph)
+            }
         }
         if let prevLoc = previousCaretLocation, prevLoc != caretLoc {
             let safePrev = min(prevLoc, nsText.length)
-            let prevPara = nsText.paragraphRange(for: NSRange(location: safePrev, length: 0))
-            paragraphCandidates.append(prevPara)
+            if let prevPara = safeParagraphRange(in: nsText, for: NSRange(location: safePrev, length: 0)) {
+                paragraphCandidates.append(prevPara)
+            }
         }
         // Also restyle paragraphs containing rendered block tokens to refresh rendering.
         let activeDisplayState = configuration.editingMode == .wysiwyg ? displayState : nil
         let renderedParagraphs = (latexTokens + blockLatexTokens + parsed.mermaidTokens + parsed.imageEmbedTokens + parsed.markdownImageTokens).compactMap {
-            activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range)
-                .map { nsText.paragraphRange(for: $0) }
-                ?? (configuration.editingMode == .wysiwyg ? nil : nsText.paragraphRange(for: $0.range))
+            if let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: $0.range) {
+                return safeParagraphRange(in: nsText, for: displayRange)
+            }
+            guard configuration.editingMode != .wysiwyg else { return nil }
+            return safeParagraphRange(in: nsText, for: $0.range)
         }.filter { paragraph in
             !shouldUseScopedWYSIWYGRestyling
                 || paragraphCandidates.contains { NSIntersectionRange($0, paragraph).length > 0 }

@@ -435,19 +435,42 @@ extension NativeTextViewCoordinator {
             start = max(0, text.length - 1)
         }
         if end <= start {
-            return [text.paragraphRange(for: NSRange(location: start, length: 0))]
+            return safeParagraphRange(in: text, for: NSRange(location: start, length: 0)).map { [$0] } ?? []
         }
 
         var ranges: [NSRange] = []
         var cursor = start
         while cursor < end {
-            let paragraph = text.paragraphRange(for: NSRange(location: cursor, length: 0))
+            guard let paragraph = safeParagraphRange(in: text, for: NSRange(location: cursor, length: 0)) else {
+                break
+            }
             ranges.append(paragraph)
             let next = NSMaxRange(paragraph)
             if next <= cursor { break }
             cursor = next
         }
         return ranges
+    }
+
+    func safeParagraphRange(in text: NSString, for range: NSRange) -> NSRange? {
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length >= 0 else {
+            return nil
+        }
+        guard text.length > 0 else {
+            return NSRange(location: 0, length: 0)
+        }
+
+        let lowerBound = min(range.location, text.length)
+        let requestedUpperBound = range.length > Int.max - range.location
+            ? text.length
+            : range.location + range.length
+        let upperBound = min(max(requestedUpperBound, lowerBound), text.length)
+        if lowerBound == text.length {
+            return text.paragraphRange(for: NSRange(location: text.length - 1, length: 1))
+        }
+        return text.paragraphRange(for: NSRange(location: lowerBound, length: upperBound - lowerBound))
     }
 
     func tokenRestyleParagraphs(
@@ -461,11 +484,15 @@ extension NativeTextViewCoordinator {
 
         for idx in indicesToStyle where idx >= 0 && idx < tokens.count {
             let token = tokens[idx]
-            paragraphs.append(text.paragraphRange(for: token.range))
+            if let paragraph = safeParagraphRange(in: text, for: token.range) {
+                paragraphs.append(paragraph)
+            }
 
             if token.kind.isFencedCodeBlock || token.kind == .blockLatex {
                 for markerRange in token.markerRanges {
-                    paragraphs.append(text.paragraphRange(for: markerRange))
+                    if let paragraph = safeParagraphRange(in: text, for: markerRange) {
+                        paragraphs.append(paragraph)
+                    }
                 }
             }
         }

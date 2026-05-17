@@ -1189,6 +1189,55 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionRestyleClampsStaleDisplayParagraphRanges() throws {
+        var storageText = "Before\n\n![Alt](https://example.com/image.png)"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = "Before"
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.displayState?.storage == storageText)
+    }
+
+    @MainActor
+    @Test func appKitSafeParagraphRangeClampsOutOfBoundsLocation() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let text = "first\nsecond" as NSString
+
+        let paragraph = try #require(coordinator.safeParagraphRange(
+            in: text,
+            for: NSRange(location: text.length + 8, length: 1)
+        ))
+
+        #expect((text.substring(with: paragraph) as String) == "second")
+        #expect(coordinator.safeParagraphRange(in: "" as NSString, for: NSRange(location: 4, length: 1)) == NSRange(location: 0, length: 0))
+    }
+
+    @MainActor
     @Test func appKitSelectionPostsLinkStateInWysiwyg() throws {
         let stateName = Notification.Name("link.state.\(UUID().uuidString)")
         let capture = NotificationUserInfoCapture()
