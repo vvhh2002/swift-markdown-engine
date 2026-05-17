@@ -376,6 +376,49 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitNativeTextViewCentersSelectionAfterInput() throws {
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        let font = NSFont.systemFont(ofSize: 14)
+        textView.baseFont = font
+        textView.font = font
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+
+        let text = (1...80)
+            .map { String(format: "Line %03d for caret centering", $0) }
+            .joined(separator: "\n")
+        textView.string = text
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        textView.recalcOverscroll(for: scrollView)
+
+        let selectedText = "Line 070"
+        let selectedRange = (text as NSString).range(of: selectedText)
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(selectedRange), length: 0))
+
+        #expect(textView.centerSelectionInVisibleRect(reason: "unit-test"))
+        guard let viewportRect = textView.viewRect(forCharacterRange: selectedRange, using: bridge) else {
+            Issue.record("Could not resolve centered text viewport rect")
+            return
+        }
+
+        let viewportMidY = scrollView.contentView.bounds.height / 2
+        #expect(abs(viewportRect.midY - viewportMidY) < 35)
+    }
+
+    @MainActor
     @Test func appKitExternalLinkClickUsesDefaultHandling() {
         var storageText = ""
         var isWikiLinkActive = true

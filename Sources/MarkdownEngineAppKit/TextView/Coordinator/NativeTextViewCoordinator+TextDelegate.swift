@@ -185,6 +185,7 @@ extension NativeTextViewCoordinator {
             )
             updateCodeBlockSelection(textView: tv, tokens: tokens)
             previousActiveTokenIndices = activeTokenIndices
+            (tv as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "textDidChange-sourceBlockRefresh")
             return
         }
 
@@ -233,6 +234,7 @@ extension NativeTextViewCoordinator {
            let scrollView = tv.enclosingScrollView {
             bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
             (scrollView as? ClampedScrollView)?.clampToInsets()
+            bottomTextView.scheduleCenterSelectionInVisibleRect(reason: "textDidChange")
         }
         previousActiveTokenIndices = activeTokenIndices
     }

@@ -45,6 +45,7 @@ extension NativeTextViewCoordinator {
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
+        (textView as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "sourceTextEdit")
         DispatchQueue.main.async { self.text = textView.string }
         return true
     }

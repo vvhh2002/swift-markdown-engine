@@ -152,6 +152,39 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         XCTAssertLessThan(inserted.location, afterText.location)
     }
 
+    func testInsertAndTypingKeepCaretNearEditorCenter() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-caret-centering"])
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+
+        button(for: DemoFeature(identifier: "markdown-tag-heading1", title: "Heading 1"), in: app).click()
+        XCTAssertTrue(waitForStatus("Inserted Heading 1", in: app))
+        XCTAssertTrue(
+            waitForEditorValue(containing: "Inserted H1 Heading", in: editor, timeout: 3),
+            "Inserted heading did not land in the editor"
+        )
+        let insertDelta = try waitForCaretCenteringDelta(reason: "externalAppend", in: app, timeout: 3)
+        XCTAssertLessThanOrEqual(abs(insertDelta), 90, "External insert caret is not centered enough")
+
+        let typedMarker = "CENTERINGTYPETEST"
+        app.typeText("\n\(typedMarker)")
+        XCTAssertTrue(
+            waitForEditorValue(containing: typedMarker, in: editor, timeout: 3),
+            "Typed centering marker did not land in the editor"
+        )
+
+        let valueAfterTyping = editorValue(editor) as NSString
+        let headingRange = valueAfterTyping.range(of: "Inserted H1 Heading")
+        let markerRange = valueAfterTyping.range(of: typedMarker)
+        XCTAssertNotEqual(headingRange.location, NSNotFound)
+        XCTAssertNotEqual(markerRange.location, NSNotFound)
+        XCTAssertGreaterThan(markerRange.location, headingRange.location)
+
+        let typingDelta = try waitForCaretCenteringDelta(reason: "textDidChange", in: app, timeout: 3)
+        XCTAssertLessThanOrEqual(abs(typingDelta), 90, "Typing caret is not centered enough")
+    }
+
     private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + extraArguments
@@ -223,6 +256,37 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return editor.label
     }
 
+    private func waitForCaretCenteringDelta(
+        reason expectedReason: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) throws -> Double {
+        let element = app.descendants(matching: .any)["markdown-demo-caret-centering-debug"]
+        XCTAssertTrue(element.waitForExistence(timeout: 2), "Caret centering debug label is missing")
+
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+            if raw.contains("reason=\(expectedReason)"),
+               let delta = caretCenteringDelta(from: raw) {
+                return delta
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+        XCTFail("Caret centering debug did not reach reason=\(expectedReason). Last value: \(raw)")
+        return .infinity
+    }
+
+    private func caretCenteringDelta(from rawValue: String) -> Double? {
+        guard let deltaPart = rawValue.components(separatedBy: "delta=").dropFirst().first else {
+            return nil
+        }
+        let token = deltaPart.split(separator: " ").first.map(String.init) ?? ""
+        return Double(token)
+    }
+
     private func readCharacterCount(from element: XCUIElement) throws -> Int {
         XCTAssertTrue(element.waitForExistence(timeout: 2), "Character count label is missing")
         let rawText = element.label.isEmpty ? (element.value as? String ?? "") : element.label
@@ -281,6 +345,7 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         XCTAssertGreaterThan(nonBlankPixels, 50, "Screenshot for \(context) appears blank", file: file, line: line)
         XCTAssertGreaterThan(colorBuckets.count, 4, "Screenshot for \(context) has too little visual variation", file: file, line: line)
     }
+
 }
 
 private struct DemoFeature {

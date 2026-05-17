@@ -13,8 +13,12 @@ struct ContentView: View {
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
     @State private var status = "Ready"
+    @State private var caretCenteringDebug = "Caret center: pending"
 
     private let configuration = DemoMarkdownFixture.editorConfiguration
+    private var isCaretCenteringUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,10 +46,25 @@ struct ContentView: View {
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click") {
                     text = DemoMarkdownFixture.codeBlockClickDocument
                     status = "Ready"
+                } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering") {
+                    text = DemoMarkdownFixture.caretCenteringDocument
+                    status = "Ready"
                 } else {
                     resetDocument()
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineCaretCenteringDebug"))) { notification in
+            guard isCaretCenteringUITest else { return }
+            let reason = notification.userInfo?["reason"] as? String ?? "unknown"
+            let delta = notification.userInfo?["delta"] as? Double ?? .nan
+            let scrollY = notification.userInfo?["scrollY"] as? Double ?? .nan
+            caretCenteringDebug = String(
+                format: "Caret center: reason=%@ delta=%.2f scrollY=%.2f",
+                reason,
+                delta,
+                scrollY
+            )
         }
     }
 
@@ -87,6 +106,15 @@ struct ContentView: View {
                     .accessibilityLabel(characterCountText)
                     .accessibilityValue(characterCountText)
                     .accessibilityIdentifier("markdown-demo-character-count")
+
+                if isCaretCenteringUITest {
+                    Text(caretCenteringDebug)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(caretCenteringDebug)
+                        .accessibilityValue(caretCenteringDebug)
+                        .accessibilityIdentifier("markdown-demo-caret-centering-debug")
+                }
 
                 ForEach(DemoMarkdownTag.allCases) { tag in
                     Button {
@@ -345,6 +373,10 @@ private enum DemoMarkdownFixture {
 
     After code block
     """
+
+    static let caretCenteringDocument = (1...90)
+        .map { String(format: "Caret centering fixture line %03d", $0) }
+        .joined(separator: "\n")
 }
 
 private struct DemoWikiLinkResolver: WikiLinkResolver {

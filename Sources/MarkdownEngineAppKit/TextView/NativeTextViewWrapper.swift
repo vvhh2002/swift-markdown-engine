@@ -307,6 +307,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         if fontChanged || editingModeChanged {
             context.coordinator.didInitialFormatting = false
         }
+        let previousSyncedText = context.coordinator.lastSyncedText
+        let shouldCenterExternalAppend = !isNodeSwitch
+            && !fontChanged
+            && !editingModeChanged
+            && text.hasPrefix(previousSyncedText)
+            && (text as NSString).length > (previousSyncedText as NSString).length
         if isNodeSwitch {
             context.coordinator.documentId = documentId
             textView.undoManager?.removeAllActions()
@@ -337,9 +343,19 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             from: text,
             invalidateLayout: isNodeSwitch
         )
+        if shouldCenterExternalAppend {
+            let displayLength = (textView.string as NSString).length
+            context.coordinator.isProgrammaticEdit = true
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: displayLength, length: 0))
+            context.coordinator.isProgrammaticEdit = false
+        }
         if let tv = nsView.documentView as? NativeTextView {
             tv.recalcOverscroll(for: nsView)
             (nsView as? ClampedScrollView)?.clampToInsets()
+            if shouldCenterExternalAppend {
+                tv.scheduleCenterSelectionInVisibleRect(reason: "externalAppend")
+            }
         }
         DispatchQueue.main.async {
             if let tv = nsView.documentView as? NativeTextView {

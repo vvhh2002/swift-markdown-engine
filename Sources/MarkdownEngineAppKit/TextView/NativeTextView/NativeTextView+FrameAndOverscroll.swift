@@ -13,6 +13,8 @@ import AppKit
 import MarkdownEngineCore
 
 extension NativeTextView {
+    static let caretCenteringDebugNotification = Notification.Name("MarkdownEngineCaretCenteringDebug")
+
     /// Real content height including overscroll, excluding the click-below-text inflation.
     var scrollableContentHeight: CGFloat {
         max(ceil(baseContentHeight + activeBottomOverscroll), 0)
@@ -138,6 +140,124 @@ extension NativeTextView {
             return
         }
         super.scrollRangeToVisible(range)
+    }
+
+    func scheduleCenterSelectionInVisibleRect(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.centerSelectionInVisibleRect(reason: reason)
+        }
+    }
+
+    @discardableResult
+    func centerSelectionInVisibleRect(reason: String) -> Bool {
+        guard let scrollView = enclosingScrollView,
+              let bridge = layoutBridge,
+              let textContainer,
+              scrollView.contentView.bounds.height > 0 else {
+            markdownEditorLogger.debug("Caret centering skipped. reason=\(reason, privacy: .public)")
+            return false
+        }
+
+        let documentLength = (string as NSString).length
+        let selection = selectedRange()
+        let caretLocation = min(max(selection.location + selection.length, 0), documentLength)
+        let queryRange: NSRange
+        if documentLength > 0 {
+            let queryLocation = caretLocation < documentLength ? caretLocation : max(0, documentLength - 1)
+            queryRange = NSRange(location: queryLocation, length: 1)
+        } else {
+            queryRange = NSRange(location: 0, length: 0)
+        }
+        ensureLayoutForCaretCentering(queryRange)
+
+        var caretRect = bridge.boundingRect(forCharacterRange: queryRange, in: textContainer)
+        if caretRect.isNull || caretRect.isInfinite || !caretRect.midY.isFinite {
+            caretRect = CGRect(
+                x: 0,
+                y: textContainerInset.height,
+                width: 1,
+                height: layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
+            )
+        }
+        caretRect.origin.x += textContainerOrigin.x
+        caretRect.origin.y += textContainerOrigin.y
+        if caretRect.height <= 0 || !caretRect.height.isFinite {
+            caretRect.size.height = layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
+        }
+
+        let visibleHeight = scrollView.contentView.bounds.height
+        let minY = -scrollView.contentInsets.top
+        let maxY = max(minY, scrollableContentHeight - visibleHeight)
+        let targetY = caretRect.midY - (visibleHeight / 2)
+        let clampedY = min(max(targetY, minY), maxY)
+        let currentY = scrollView.contentView.bounds.origin.y
+        guard abs(clampedY - currentY) > 0.5 else {
+            publishCaretCenteringDebug(
+                reason: reason,
+                selection: selection,
+                caretMidY: caretRect.midY,
+                scrollY: currentY,
+                visibleHeight: visibleHeight
+            )
+            markdownEditorLogger.debug(
+                "Caret centering already satisfied. reason=\(reason, privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            )
+            return false
+        }
+
+        scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        (scrollView as? ClampedScrollView)?.clampToInsets()
+        let finalY = scrollView.contentView.bounds.origin.y
+        publishCaretCenteringDebug(
+            reason: reason,
+            selection: selection,
+            caretMidY: caretRect.midY,
+            scrollY: finalY,
+            visibleHeight: visibleHeight
+        )
+        markdownEditorLogger.debug(
+            "Caret centered after edit. reason=\(reason, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+        )
+        return true
+    }
+
+    private func publishCaretCenteringDebug(
+        reason: String,
+        selection: NSRange,
+        caretMidY: CGFloat,
+        scrollY: CGFloat,
+        visibleHeight: CGFloat
+    ) {
+        let visibleMidY = scrollY + (visibleHeight / 2)
+        let delta = caretMidY - visibleMidY
+        NotificationCenter.default.post(
+            name: Self.caretCenteringDebugNotification,
+            object: self,
+            userInfo: [
+                "reason": reason,
+                "selectionLocation": selection.location,
+                "selectionLength": selection.length,
+                "caretMidY": Double(caretMidY),
+                "scrollY": Double(scrollY),
+                "visibleHeight": Double(visibleHeight),
+                "delta": Double(delta)
+            ]
+        )
+    }
+
+    private func ensureLayoutForCaretCentering(_ range: NSRange) {
+        guard let textLayoutManager,
+              let textContentStorage = textLayoutManager.textContentManager as? NSTextContentStorage,
+              let start = textContentStorage.location(
+                textContentStorage.documentRange.location,
+                offsetBy: range.location
+              ),
+              let end = textContentStorage.location(start, offsetBy: range.length) else {
+            return
+        }
+        guard let textRange = NSTextRange(location: start, end: end) else { return }
+        textLayoutManager.ensureLayout(for: textRange)
     }
 
     /// Force TextKit 2 to lay out all fragments within the current visible rect.
