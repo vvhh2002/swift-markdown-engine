@@ -1,14 +1,25 @@
 #if canImport(UIKit)
 import UIKit
 import MarkdownEngineCore
+import OSLog
+
+private let markdownEditorUIKitLogger = Logger(
+    subsystem: "MarkdownEngineUIKit",
+    category: "EditorState"
+)
 
 public final class NativeUITextView: UITextView {
+    static let caretCenteringDebugNotification = Notification.Name("MarkdownEngineCaretCenteringDebug")
+    static let editorDebugNotification = Notification.Name("MarkdownEngineEditorDebug")
+
     public var markdownConfiguration: MarkdownEditorConfiguration = .default
     public var baseMarkdownFont: UIFont = .preferredFont(forTextStyle: .body)
     public var isRestylingMarkdown = false
     public var performMarkdownBacktab: (() -> Void)?
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onColorAppearanceChange: (() -> Void)?
+    public var centersSelectionAfterEdit = true
+    private var managedCaretCenteringBottomInset: CGFloat = 0
 
     public override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
@@ -18,6 +29,11 @@ public final class NativeUITextView: UITextView {
             action: #selector(handleMarkdownBacktabCommand(_:))
         ))
         return commands
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateCaretCenteringBottomInset()
     }
 
     @objc private func handleMarkdownBacktabCommand(_ command: UIKeyCommand) {
@@ -492,6 +508,142 @@ public final class NativeUITextView: UITextView {
             guard lineRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { return }
             UIBezierPath(roundedRect: lineRect, cornerRadius: lineHeight / 2).fill()
         }
+    }
+
+    func scheduleCenterSelectionInVisibleRect(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.centerSelectionInVisibleRect(reason: reason)
+        }
+    }
+
+    @discardableResult
+    func centerSelectionInVisibleRect(reason: String) -> Bool {
+        guard centersSelectionAfterEdit,
+              bounds.height > 0,
+              textContainer.size.height > 0 else {
+            markdownEditorUIKitLogger.debug("Caret centering skipped. reason=\(reason, privacy: .public)")
+            return false
+        }
+
+        updateCaretCenteringBottomInset()
+        layoutIfNeeded()
+        layoutManager.ensureLayout(for: textContainer)
+
+        let documentLength = ((text ?? "") as NSString).length
+        let selection = selectedRange
+        let caretLocation = min(max(selection.location + selection.length, 0), documentLength)
+        let queryRange: NSRange
+        if documentLength > 0 {
+            queryRange = NSRange(
+                location: caretLocation < documentLength ? caretLocation : max(0, documentLength - 1),
+                length: 1
+            )
+        } else {
+            queryRange = NSRange(location: 0, length: 0)
+        }
+
+        var caretRect = CGRect(
+            x: textContainerInset.left,
+            y: textContainerInset.top,
+            width: 1,
+            height: baseMarkdownFont.lineHeight
+        )
+        if queryRange.length > 0 {
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: queryRange,
+                actualCharacterRange: nil
+            )
+            if glyphRange.length > 0 {
+                caretRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+                caretRect.origin.x += textContainerInset.left
+                caretRect.origin.y += textContainerInset.top
+            }
+        }
+        if caretRect.height <= 0 || !caretRect.height.isFinite {
+            caretRect.size.height = baseMarkdownFont.lineHeight
+        }
+
+        let visibleHeight = bounds.height
+        let minY = -adjustedContentInset.top
+        let maxY = max(minY, contentSize.height + adjustedContentInset.bottom - visibleHeight)
+        let targetY = caretRect.midY - (visibleHeight / 2)
+        let clampedY = min(max(targetY, minY), maxY)
+        let currentY = contentOffset.y
+        guard abs(clampedY - currentY) > 0.5 else {
+            publishCaretCenteringDebug(
+                reason: reason,
+                selection: selection,
+                caretMidY: caretRect.midY,
+                scrollY: currentY,
+                visibleHeight: visibleHeight
+            )
+            markdownEditorUIKitLogger.debug(
+                "Caret centering already satisfied. reason=\(reason, privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            )
+            return false
+        }
+
+        setContentOffset(CGPoint(x: contentOffset.x, y: clampedY), animated: false)
+        publishCaretCenteringDebug(
+            reason: reason,
+            selection: selection,
+            caretMidY: caretRect.midY,
+            scrollY: contentOffset.y,
+            visibleHeight: visibleHeight
+        )
+        markdownEditorUIKitLogger.debug(
+            "Caret centered after edit. reason=\(reason, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(self.contentOffset.y, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+        )
+        return true
+    }
+
+    private func updateCaretCenteringBottomInset() {
+        let desiredManagedInset = centersSelectionAfterEdit && bounds.height > 0 ? bounds.height / 2 : 0
+        guard abs(desiredManagedInset - managedCaretCenteringBottomInset) > 0.5 else { return }
+
+        let baseBottomInset = max(0, contentInset.bottom - managedCaretCenteringBottomInset)
+        managedCaretCenteringBottomInset = desiredManagedInset
+        contentInset.bottom = baseBottomInset + desiredManagedInset
+        scrollIndicatorInsets.bottom = contentInset.bottom
+    }
+
+    private func publishCaretCenteringDebug(
+        reason: String,
+        selection: NSRange,
+        caretMidY: CGFloat,
+        scrollY: CGFloat,
+        visibleHeight: CGFloat
+    ) {
+        let visibleMidY = scrollY + (visibleHeight / 2)
+        let delta = caretMidY - visibleMidY
+        NotificationCenter.default.post(
+            name: Self.caretCenteringDebugNotification,
+            object: self,
+            userInfo: [
+                "reason": reason,
+                "selectionLocation": selection.location,
+                "selectionLength": selection.length,
+                "caretMidY": Double(caretMidY),
+                "scrollY": Double(scrollY),
+                "visibleHeight": Double(visibleHeight),
+                "delta": Double(delta)
+            ]
+        )
+    }
+
+    func publishEditorDebug(reason: String) {
+        NotificationCenter.default.post(
+            name: Self.editorDebugNotification,
+            object: self,
+            userInfo: [
+                "reason": reason,
+                "selectionLocation": selectedRange.location,
+                "selectionLength": selectedRange.length,
+                "textLength": ((text ?? "") as NSString).length,
+                "isFirstResponder": isFirstResponder,
+                "containsFence": (text ?? "").contains("```")
+            ]
+        )
     }
 }
 #endif

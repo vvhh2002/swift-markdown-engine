@@ -2,6 +2,12 @@
 import SwiftUI
 import UIKit
 import MarkdownEngineCore
+import OSLog
+
+private let markdownEditorUIKitCoordinatorLogger = Logger(
+    subsystem: "MarkdownEngineUIKit",
+    category: "Coordinator"
+)
 
 public struct NativeUITextViewWrapper: UIViewRepresentable {
     @Binding public var text: String
@@ -47,6 +53,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> NativeUITextView {
         let textView = NativeUITextView()
+        textView.accessibilityIdentifier = "markdown-native-text-view"
         textView.delegate = context.coordinator
         textView.performMarkdownBacktab = { [weak textView, weak coordinator = context.coordinator] in
             guard let textView, let coordinator else { return }
@@ -99,6 +106,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
     public func updateUIView(_ uiView: NativeUITextView, context: Context) {
         let isDocumentSwitch = context.coordinator.documentId != documentId
+        let previousSyncedText = context.coordinator.lastSyncedText
+        let shouldCenterExternalAppend = !isDocumentSwitch
+            && text.hasPrefix(previousSyncedText)
+            && (text as NSString).length > (previousSyncedText as NSString).length
         uiView.markdownConfiguration = configuration
         uiView.baseMarkdownFont = font
         uiView.isEditable = isEditable
@@ -144,6 +155,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
             context.coordinator.lastSyncedText = text
             uiView.text = displayState.display
+            if shouldCenterExternalAppend {
+                let displayLength = (displayState.display as NSString).length
+                uiView.becomeFirstResponder()
+                uiView.selectedRange = NSRange(location: displayLength, length: 0)
+                uiView.scheduleCenterSelectionInVisibleRect(reason: "externalAppend")
+            }
         }
         context.coordinator.restyle(uiView)
         context.coordinator.updateInlineSelectionState(in: uiView)
@@ -409,9 +426,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             findHighlightRanges = []
             currentFindHighlightIndex = nil
             cachedSpellingDisabled = nil
-            isWikiLinkActive = false
-            onInlineSelectionChange?(nil)
-            onCodeBlockSelectionChange?([])
+            publishInlineSelectionState(nil, caretRect: nil)
+            publishCodeBlockSelections([])
         }
 
         func handleColorAppearanceChange(in textView: NativeUITextView) {
@@ -423,16 +439,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         public func textViewDidChange(_ textView: UITextView) {
             guard let nativeTextView = textView as? NativeUITextView else { return }
+            guard !isApplyingText else { return }
             guard !nativeTextView.isRestylingMarkdown else { return }
+            nativeTextView.publishEditorDebug(reason: "textDidChange-beforeSync")
             syncStorageState(from: nativeTextView)
             restyle(nativeTextView)
             postSelectionStates(from: nativeTextView)
             updateInlineSelectionState(in: nativeTextView)
             updateCodeBlockSelections(in: nativeTextView)
+            nativeTextView.publishEditorDebug(reason: "textDidChange-afterRestyle")
+            nativeTextView.scheduleCenterSelectionInVisibleRect(reason: "textDidChange")
         }
 
         public func textViewDidChangeSelection(_ textView: UITextView) {
             guard let nativeTextView = textView as? NativeUITextView else { return }
+            guard !isApplyingText else { return }
             guard !nativeTextView.isRestylingMarkdown else { return }
             restyle(nativeTextView)
             postSelectionStates(from: nativeTextView)
@@ -446,6 +467,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             replacementText text: String
         ) -> Bool {
             guard let nativeTextView = textView as? NativeUITextView else { return true }
+            nativeTextView.publishEditorDebug(reason: "shouldChangeText")
             let input = typingInput(for: nativeTextView, affectedRange: range)
             if let edit = MarkdownTypingRules.edit(
                 for: input.text,
@@ -500,7 +522,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard recognizer.state == .ended,
                   let textView = recognizer.view as? NativeUITextView else { return }
 
-            var point = recognizer.location(in: textView)
+            let viewPoint = recognizer.location(in: textView)
+            var point = viewPoint
             point.x -= textView.textContainerInset.left
             point.y -= textView.textContainerInset.top
 
@@ -511,6 +534,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard glyphIndex < textView.layoutManager.numberOfGlyphs else { return }
             let characterIndex = textView.layoutManager.characterIndexForGlyph(at: glyphIndex)
             guard characterIndex < textView.textStorage.length else { return }
+
+            if activateInactiveWYSIWYGCodeBlockIfHit(
+                characterIndex: characterIndex,
+                point: viewPoint,
+                in: textView
+            ) {
+                return
+            }
 
             var effectiveRange = NSRange(location: 0, length: 0)
             guard textView.textStorage.attribute(
@@ -543,14 +574,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 markup: markup,
                 in: nsSourceText
             )
-            if displayState?.mode == .wysiwyg {
-                for node in markup.descendants(includingSelf: true)
-                where node.kind.isWYSIWYGAtomMarkup {
-                    if let tokenIndex = node.tokenIndex {
-                        activeTokens.remove(tokenIndex)
-                    }
-                }
-            }
+            removeWYSIWYGAtomActiveTokens(from: &activeTokens, markup: markup)
             updateAutocorrectionSettings(nativeTextView, caretLocation: selectionRange.location, markup: markup)
             _ = refreshWYSIWYGDisplayStateForActiveSourceBlocks(
                 in: nativeTextView,
@@ -724,6 +748,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
+            textView.scheduleCenterSelectionInVisibleRect(reason: "inlineReplacement")
         }
 
         private func applyWYSIWYGInlineReplacement(
@@ -760,26 +785,29 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             wikiLinkMetadata = nextState.wikiLinkMetadata
             lastSyncedText = nextState.storage
             isApplyingText = true
+            defer { isApplyingText = false }
             text = nextState.storage
             textView.text = nextState.display
             textView.selectedRange = NSRange(location: caretLocation, length: 0)
-            isApplyingText = false
 
             restyle(textView)
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
+            textView.scheduleCenterSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
             return true
         }
 
         func updateInlineSelectionState(in textView: NativeUITextView) {
             let state = inlineSelectionState(in: textView)
-            isWikiLinkActive = state?.kind == .wikiLink
-            onInlineSelectionChange?(state)
+            let caretRect: CGRect?
             if let range = state?.selection.displayRange,
                let rect = rect(forCharacterRange: range, in: textView) {
-                onCaretRectChange?(rect)
+                caretRect = rect
+            } else {
+                caretRect = nil
             }
+            publishInlineSelectionState(state, caretRect: caretRect)
         }
 
         func updateCodeBlockSelections(
@@ -818,7 +846,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     code: nsSourceText.substring(with: contentRange)
                 )
             }
-            onCodeBlockSelectionChange?(selections)
+            publishCodeBlockSelections(selections)
+        }
+
+        private func publishInlineSelectionState(_ state: InlineSelectionState?, caretRect: CGRect?) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isWikiLinkActive = state?.kind == .wikiLink
+                self.onInlineSelectionChange?(state)
+                if let caretRect {
+                    self.onCaretRectChange?(caretRect)
+                }
+            }
+        }
+
+        private func publishCodeBlockSelections(_ selections: [CodeBlockSelection]) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onCodeBlockSelectionChange?(selections)
+            }
         }
 
         private func syncStorageState(from textView: NativeUITextView) {
@@ -854,6 +899,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             wikiLinkMetadata = storageState.wikiLinkMetadata
             lastSyncedText = storageState.storage
             isApplyingText = true
+            defer { isApplyingText = false }
             text = storageState.storage
             if textView.markdownConfiguration.core.editingMode == .wysiwyg,
                textView.text != storageState.display {
@@ -865,7 +911,6 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     length: 0
                 )
             }
-            isApplyingText = false
         }
 
         private func activeDisplayStateForStyling() -> MarkdownDisplayState? {
@@ -892,6 +937,196 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 visible.insert(tokenIndex)
             }
             return visible
+        }
+
+        private func removeWYSIWYGAtomActiveTokens(
+            from activeTokens: inout Set<Int>,
+            markup: MarkdownMarkupNode
+        ) {
+            guard displayState?.mode == .wysiwyg else { return }
+            for node in markup.descendants(includingSelf: true) where node.kind.isWYSIWYGAtomMarkup {
+                if let tokenIndex = node.tokenIndex {
+                    activeTokens.remove(tokenIndex)
+                }
+            }
+        }
+
+        @discardableResult
+        private func activateInactiveWYSIWYGCodeBlockIfHit(
+            characterIndex: Int,
+            point: CGPoint,
+            in textView: NativeUITextView
+        ) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  let currentState = displayState,
+                  currentState.mode == .wysiwyg else {
+                return false
+            }
+
+            let inactiveRanges = inactiveCodeBlockDisplayRanges(displayState: currentState)
+            guard !inactiveRanges.isEmpty else { return false }
+
+            let displayRange = inactiveRanges.first(where: { contains(characterIndex, in: $0) })
+                ?? inactiveRanges.first(where: { range in
+                    guard let rect = codeBlockHitRect(for: range, in: textView) else { return false }
+                    return rect.contains(point)
+                })
+            guard let displayRange else {
+                markdownEditorUIKitCoordinatorLogger.debug(
+                    "Code block tap missed inactive ranges. characterIndex=\(characterIndex, privacy: .public), point=(\(point.x, privacy: .public), \(point.y, privacy: .public)), inactiveRanges=\(inactiveRanges.count, privacy: .public)"
+                )
+                return false
+            }
+
+            let lower = displayRange.location
+            let upper = max(lower, NSMaxRange(displayRange) - 1)
+            let displayLocation = min(max(characterIndex, lower), upper)
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.activateWYSIWYGCodeBlockForEditing(
+                    displayRange: NSRange(location: displayLocation, length: 0),
+                    inactiveDisplayRange: displayRange,
+                    in: textView
+                )
+            }
+            return true
+        }
+
+        private func inactiveCodeBlockDisplayRanges(displayState: MarkdownDisplayState) -> [NSRange] {
+            let parsedDocument = MarkdownParsedDocument.parse(displayState.storage)
+            return parsedDocument.markup.descendants(includingSelf: true).compactMap { node -> NSRange? in
+                guard case .codeBlock = node.kind,
+                      let tokenIndex = node.tokenIndex,
+                      !displayState.activeTokenIndices.contains(tokenIndex),
+                      let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                      displayRange.length > 0 else {
+                    return nil
+                }
+                return displayRange
+            }
+        }
+
+        private func contains(_ location: Int, in range: NSRange) -> Bool {
+            location >= range.location && location < NSMaxRange(range)
+        }
+
+        private func codeBlockHitRect(
+            for displayRange: NSRange,
+            in textView: NativeUITextView
+        ) -> CGRect? {
+            guard var rect = rect(forCharacterRange: displayRange, in: textView) else {
+                return nil
+            }
+            let contentMinX = textView.textContainerInset.left
+            let contentWidth = max(
+                0,
+                textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right
+            )
+            rect.origin.x = contentMinX
+            rect.size.width = contentWidth
+            return rect.insetBy(dx: -2, dy: -8)
+        }
+
+        @discardableResult
+        private func activateWYSIWYGCodeBlockForEditing(
+            displayRange: NSRange,
+            inactiveDisplayRange: NSRange,
+            in textView: NativeUITextView
+        ) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  let currentState = displayState,
+                  currentState.mode == .wysiwyg else {
+                return false
+            }
+
+            let sourceText = currentState.storage
+            let parsedDocument = MarkdownParsedDocument.parse(sourceText)
+            let markup = parsedDocument.markup
+            let mappedSourceSelection = currentState.storageRange(forDisplayRange: displayRange)
+            let sourceSelection = codeBlockContentSelection(
+                mappedSourceSelection,
+                inactiveDisplayRange: inactiveDisplayRange,
+                displayState: currentState,
+                markup: markup
+            )
+            var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: sourceSelection,
+                markup: markup,
+                in: sourceText as NSString
+            )
+            removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: markup)
+
+            let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                from: nextActiveTokens,
+                markup: markup
+            )
+            markdownEditorUIKitCoordinatorLogger.debug(
+                "Activate WYSIWYG code block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), inactiveDisplayRange=(\(inactiveDisplayRange.location, privacy: .public), \(inactiveDisplayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
+            )
+            guard !sourceVisibleTokens.isEmpty,
+                  currentState.activeTokenIndices != sourceVisibleTokens else {
+                markdownEditorUIKitCoordinatorLogger.debug("Activate WYSIWYG code block rejected before refresh")
+                return false
+            }
+
+            guard refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+                in: textView,
+                sourceText: sourceText,
+                sourceSelection: sourceSelection,
+                markup: markup,
+                activeTokenIndices: nextActiveTokens
+            ) else {
+                return false
+            }
+
+            textView.becomeFirstResponder()
+            restyle(textView)
+            postSelectionStates(from: textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
+            textView.publishEditorDebug(reason: "codeBlockActivation")
+            textView.scheduleCenterSelectionInVisibleRect(reason: "codeBlockActivation")
+            let finalDisplayState = displayState
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                let activeState = self.displayState ?? finalDisplayState
+                if let activeState, activeState.mode == .wysiwyg {
+                    let displaySelection = activeState.displayRange(forStorageRange: sourceSelection)
+                    let displayLength = (activeState.display as NSString).length
+                    let location = min(displaySelection.location, displayLength)
+                    textView.selectedRange = NSRange(
+                        location: location,
+                        length: min(displaySelection.length, max(0, displayLength - location))
+                    )
+                }
+                textView.becomeFirstResponder()
+                textView.publishEditorDebug(reason: "codeBlockActivation-finalFocus")
+                textView.scheduleCenterSelectionInVisibleRect(reason: "codeBlockActivation")
+            }
+            return true
+        }
+
+        private func codeBlockContentSelection(
+            _ mappedSelection: NSRange,
+            inactiveDisplayRange: NSRange,
+            displayState: MarkdownDisplayState,
+            markup: MarkdownMarkupNode
+        ) -> NSRange {
+            guard let node = markup.descendants(includingSelf: true).first(where: { node in
+                guard case .codeBlock = node.kind,
+                      let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
+                    return false
+                }
+                return displayRange == inactiveDisplayRange
+            }),
+                  let contentRange = node.contentRange else {
+                return mappedSelection
+            }
+
+            let lower = contentRange.location
+            let upper = NSMaxRange(contentRange)
+            let location = min(max(mappedSelection.location, lower), upper)
+            return NSRange(location: location, length: 0)
         }
 
         private func refreshWYSIWYGDisplayStateForActiveSourceBlocks(
@@ -928,12 +1163,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             wikiLinkMetadata = nextState.wikiLinkMetadata
             lastSyncedText = nextState.storage
             isApplyingText = true
+            defer { isApplyingText = false }
             text = nextState.storage
             if textView.text != nextState.display {
                 textView.text = nextState.display
             }
             textView.selectedRange = safeSelection
-            isApplyingText = false
             return true
         }
 
@@ -945,6 +1180,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
+            textView.scheduleCenterSelectionInVisibleRect(reason: "formattingEdit")
         }
 
         private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
@@ -1212,15 +1448,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 wikiLinkMetadata = nextState.wikiLinkMetadata
                 lastSyncedText = nextState.storage
                 isApplyingText = true
+                defer { isApplyingText = false }
                 text = nextState.storage
                 textView.text = nextState.display
                 textView.selectedRange = safeSelection
-                isApplyingText = false
 
                 restyle(textView)
                 postSelectionStates(from: textView)
                 updateInlineSelectionState(in: textView)
                 updateCodeBlockSelections(in: textView)
+                textView.scheduleCenterSelectionInVisibleRect(reason: "wysiwygFormattingEdit")
                 return
             }
             apply(edit, to: textView)
