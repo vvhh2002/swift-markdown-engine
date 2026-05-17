@@ -867,6 +867,17 @@ enum MarkdownASTParser {
             paragraphRanges[key] = paragraphRange
         }
 
+        for line in sourceLines(in: nsText) {
+            guard line.contentRange.length > 0,
+                  !rangeOverlaps(line.contentRange, coveredRanges) else {
+                continue
+            }
+            let key = rangeKey(line.contentRange)
+            if paragraphRanges[key] == nil {
+                paragraphRanges[key] = line.contentRange
+            }
+        }
+
         return paragraphRanges.values
             .sorted { $0.location < $1.location }
             .map { range in

@@ -61,6 +61,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     public let segments: [MarkdownDisplaySegment]
     public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
     public let activeTokenIndices: Set<Int>
+    public let documentModel: MarkdownDocumentModel
 
     public init(
         mode: MarkdownEditingMode,
@@ -68,7 +69,8 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         display: String,
         segments: [MarkdownDisplaySegment],
         wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:],
-        activeTokenIndices: Set<Int> = []
+        activeTokenIndices: Set<Int> = [],
+        documentModel: MarkdownDocumentModel? = nil
     ) {
         self.mode = mode
         self.storage = storage
@@ -76,6 +78,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         self.segments = segments
         self.wikiLinkMetadata = wikiLinkMetadata
         self.activeTokenIndices = activeTokenIndices
+        self.documentModel = documentModel ?? MarkdownDocumentModel.build(from: storage)
     }
 
     public func storageLocation(forDisplayLocation location: Int, edge: MarkdownRangeEdge) -> Int {
@@ -224,6 +227,20 @@ public struct MarkdownDisplayState: Sendable, Equatable {
             upper = max(upper, NSMaxRange(range))
         }
         return NSRange(location: lower, length: upper - lower)
+    }
+
+    public func storageRange(forBlockID blockID: MarkdownBlockID) -> NSRange? {
+        documentModel.sourceMapping.sourceRange(for: blockID)
+    }
+
+    public func displayRanges(forBlockID blockID: MarkdownBlockID) -> [NSRange] {
+        guard let storageRange = storageRange(forBlockID: blockID) else { return [] }
+        return displayRanges(intersectingStorageRange: storageRange)
+    }
+
+    public func block(containingDisplayLocation location: Int) -> BlockNode? {
+        let storageLocation = storageLocation(forDisplayLocation: location, edge: .start)
+        return documentModel.block(containingStorageLocation: storageLocation)
     }
 }
 
@@ -422,11 +439,24 @@ public enum MarkdownDisplayService {
         activeTokenIndices: Set<Int> = []
     ) -> MarkdownDisplayState {
         let document = MarkdownParsedDocument.parse(storageText)
+        let expandedBlockIDs = Set(document.markup.descendants(includingSelf: true).compactMap { node -> MarkdownBlockID? in
+            guard let tokenIndex = node.tokenIndex,
+                  activeTokenIndices.contains(tokenIndex) else {
+                return nil
+            }
+            return MarkdownBlockID(node.range)
+        })
+        let documentModel = MarkdownDocumentModel.build(
+            from: storageText,
+            markup: document.markup,
+            expandedBlockIDs: expandedBlockIDs
+        )
         let state = buildDisplayState(
             storageText: storageText,
             mode: mode,
             markup: document.markup,
-            activeTokenIndices: activeTokenIndices
+            activeTokenIndices: activeTokenIndices,
+            documentModel: documentModel
         )
         let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
         return MarkdownDisplayState(
@@ -435,7 +465,8 @@ public enum MarkdownDisplayService {
             display: state.display,
             segments: state.segments,
             wikiLinkMetadata: metadata,
-            activeTokenIndices: activeTokenIndices
+            activeTokenIndices: activeTokenIndices,
+            documentModel: documentModel
         )
     }
 
@@ -522,7 +553,8 @@ public enum MarkdownDisplayService {
         storageText: String,
         mode: MarkdownEditingMode,
         markup: MarkdownMarkupNode,
-        activeTokenIndices: Set<Int>
+        activeTokenIndices: Set<Int>,
+        documentModel: MarkdownDocumentModel
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
@@ -541,7 +573,8 @@ public enum MarkdownDisplayService {
             operations,
             to: storageText,
             mode: mode,
-            activeTokenIndices: activeTokenIndices
+            activeTokenIndices: activeTokenIndices,
+            documentModel: documentModel
         )
     }
 
@@ -656,7 +689,8 @@ public enum MarkdownDisplayService {
         _ operations: [DisplayOperation],
         to storageText: String,
         mode: MarkdownEditingMode,
-        activeTokenIndices: Set<Int> = []
+        activeTokenIndices: Set<Int> = [],
+        documentModel: MarkdownDocumentModel
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let storageLength = nsStorage.length
@@ -722,7 +756,8 @@ public enum MarkdownDisplayService {
             storage: storageText,
             display: display,
             segments: segments,
-            activeTokenIndices: activeTokenIndices
+            activeTokenIndices: activeTokenIndices,
+            documentModel: documentModel
         )
     }
 

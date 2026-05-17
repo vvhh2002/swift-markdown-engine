@@ -11,11 +11,18 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
     public let text: String
     public let tokens: [MarkdownToken]
     public let markup: MarkdownMarkupNode
+    public let model: MarkdownDocumentModel
 
-    public init(text: String, tokens: [MarkdownToken], markup: MarkdownMarkupNode) {
+    public init(
+        text: String,
+        tokens: [MarkdownToken],
+        markup: MarkdownMarkupNode,
+        model: MarkdownDocumentModel? = nil
+    ) {
         self.text = text
         self.tokens = tokens
         self.markup = markup
+        self.model = model ?? MarkdownDocumentModel.build(from: text, markup: markup)
     }
 
     public static func parse(_ text: String) -> MarkdownParsedDocument {
@@ -23,7 +30,8 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         return MarkdownParsedDocument(
             text: text,
             tokens: MarkdownTokenCompatibility.tokens(from: markup),
-            markup: markup
+            markup: markup,
+            model: MarkdownDocumentModel.build(from: text, markup: markup)
         )
     }
 

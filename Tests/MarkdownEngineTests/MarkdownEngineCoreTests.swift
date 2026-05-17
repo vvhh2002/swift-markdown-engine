@@ -336,6 +336,138 @@ struct MarkdownEngineCoreTests {
         #expect(sourceMap.nsRange(from: cjkSourceRange) == cjkRange)
     }
 
+    @Test func markdownDocumentModelBuildsBlockInlineAndSourceMapping() throws {
+        let text = """
+        # **Title**
+
+        | Option | Description |
+        | :----- | ----------: |
+        | data   | path        |
+
+        - [ ] 任务
+
+        <div>HTML</div>
+
+        See [link](https://example.com) and `code`.
+        """
+        let nsText = text as NSString
+        let model = MarkdownDocumentModel.build(from: text)
+
+        let heading = try #require(model.flattenedBlocks.first { $0.kind == .heading(level: 1) })
+        #expect(heading.inlineTree.flattened().contains { $0.kind == .strong })
+
+        let table = try #require(model.flattenedBlocks.first {
+            if case .table(let columns) = $0.kind {
+                return columns.map(\.alignment) == [.left, .right]
+            }
+            return false
+        })
+        #expect(table.children.contains { $0.kind == .tableHead })
+        #expect(table.descendants().contains {
+            if case .tableCell(row: 1, column: 1, alignment: .right) = $0.kind { return true }
+            return false
+        })
+
+        let task = try #require(model.flattenedBlocks.first {
+            if case .listItem(_, _, _, let checked) = $0.kind {
+                return checked == false
+            }
+            return false
+        })
+        #expect(nsText.substring(with: try #require(task.contentRange)) == "任务")
+
+        let html = try #require(model.flattenedBlocks.first { $0.kind == .htmlBlock })
+        #expect(nsText.substring(with: html.range).contains("<div>HTML</div>"))
+
+        let paragraph = try #require(model.flattenedBlocks.first {
+            $0.kind == .paragraph && $0.inlineTree.flattened().contains { $0.kind == .link }
+        })
+        #expect(paragraph.inlineTree.flattened().contains { $0.kind == .inlineCode })
+
+        let taskLocation = nsText.range(of: "[ ]").location
+        #expect(model.block(containingStorageLocation: taskLocation)?.id == task.id)
+        #expect(model.sourceMapping.sourceRange(for: table.id) == table.range)
+    }
+
+    @Test func markdownDocumentModelUnifiesRenderedBlockRuntimeStates() throws {
+        let text = """
+        ![Alt][id]
+
+        ![[Diagram|320]]
+
+        ```mermaid
+        graph TD
+        ```
+
+        $$x^2$$
+
+        [id]: https://example.com/image.png "Image title"
+        """
+        let initial = MarkdownDocumentModel.build(from: text)
+        let renderedBlocks = initial.flattenedBlocks.compactMap(\.renderedRuntime)
+
+        #expect(renderedBlocks.contains {
+            if case .markdownImage(let request) = $0.kind {
+                return request.altText == "Alt"
+                    && request.source == "https://example.com/image.png"
+                    && request.title == "Image title"
+                    && $0.state == .rendered
+            }
+            return false
+        })
+        #expect(renderedBlocks.contains {
+            if case .embeddedImage(let request) = $0.kind {
+                return request.name == "Diagram"
+                    && request.requestedWidth == 320
+                    && $0.state == .rendered
+            }
+            return false
+        })
+        let mermaidBlock = try #require(initial.flattenedBlocks.first { $0.kind == .mermaidBlock })
+        #expect(mermaidBlock.renderedRuntime?.state == .rendered)
+        #expect(renderedBlocks.contains {
+            if case .mermaidDiagram(let request) = $0.kind {
+                return request.source == "graph TD"
+            }
+            return false
+        })
+        let latexBlock = try #require(initial.flattenedBlocks.first { $0.kind == .latexBlock })
+        #expect(latexBlock.renderedRuntime?.kind == .latexBlock)
+
+        let expanded = MarkdownDocumentModel.build(
+            from: text,
+            expandedBlockIDs: [mermaidBlock.id],
+            failedBlockIDs: [latexBlock.id]
+        )
+        #expect(expanded.block(for: mermaidBlock.id)?.renderedRuntime?.state == .sourceExpanded)
+        #expect(expanded.block(for: latexBlock.id)?.renderedRuntime?.state == .failedFallback)
+    }
+
+    @Test func markdownDisplayStateExposesBlockAwareMapping() throws {
+        let text = """
+        Before
+
+        ```mermaid
+        graph TD
+        ```
+
+        After
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let mermaidIndex = try #require(tokens.firstIndex { $0.kind == .mermaidBlock })
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [mermaidIndex]
+        )
+        let mermaidBlock = try #require(state.documentModel.flattenedBlocks.first { $0.kind == .mermaidBlock })
+
+        #expect(state.storageRange(forBlockID: mermaidBlock.id) == mermaidBlock.range)
+        #expect(state.displayRanges(forBlockID: mermaidBlock.id).count == 1)
+        #expect(state.block(containingDisplayLocation: state.displayRanges(forBlockID: mermaidBlock.id)[0].location)?.id == mermaidBlock.id)
+        #expect(mermaidBlock.renderedRuntime?.state == .sourceExpanded)
+    }
+
     @Test func markdownMarkupParserBuildsVisitorFriendlyGFMTree() throws {
         let text = """
         # Title
