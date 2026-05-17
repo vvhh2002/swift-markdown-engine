@@ -28,6 +28,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var performance: StylingPerformancePolicy
     public var overscroll: OverscrollPolicy
     public var dragSelection: DragSelectionPolicy
+    public var caretReveal: CaretRevealConfiguration
     public var safeAreaInsets: SafeAreaInsets
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
@@ -49,6 +50,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         performance: StylingPerformancePolicy = .default,
         overscroll: OverscrollPolicy = .default,
         dragSelection: DragSelectionPolicy = .default,
+        caretReveal: CaretRevealConfiguration = .default,
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default
@@ -69,6 +71,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.performance = performance
         self.overscroll = overscroll
         self.dragSelection = dragSelection
+        self.caretReveal = caretReveal
         self.safeAreaInsets = safeAreaInsets
         self.scrollers = scrollers
         self.textInsets = textInsets
@@ -116,6 +119,70 @@ public struct TextInsets: Sendable {
     }
 
     public static let `default` = TextInsets()
+}
+
+// MARK: - Caret reveal
+
+/// Platform-neutral selection reveal strategies. Platform adapters translate
+/// these into native scroll view movements.
+public enum MarkdownCaretRevealPolicy: Sendable, Equatable {
+    /// Do not scroll. Used for direct mouse/touch placement when the user
+    /// already chose a visible point.
+    case none
+
+    /// Keep the caret inside a comfortable edge band using the smallest
+    /// possible scroll delta.
+    case minimal(edgePaddingLines: Int)
+
+    /// Place the caret near the configured jump anchor, usually the center of
+    /// the visible editor.
+    case center
+
+    /// Keep nearby visible carets stable, but center far-away jumps.
+    case centerIfFarAway(edgePaddingLines: Int)
+}
+
+public struct CaretRevealConfiguration: Sendable, Equatable {
+    /// Line-count component of the safe edge band used by minimal reveal.
+    public var edgePaddingLines: Int
+
+    /// Lower bound for the safe edge band, as a fraction of the visible height.
+    public var minimumEdgePaddingFraction: CGFloat
+
+    /// Upper bound for the safe edge band, as a fraction of the visible height.
+    public var maximumEdgePaddingFraction: CGFloat
+
+    /// If the caret is farther than this fraction of the viewport from the
+    /// visible center, `centerIfFarAway` behaves like `center`.
+    public var centerIfFarAwayViewportFraction: CGFloat
+
+    /// Vertical anchor for jump-style reveals. `0.5` is centered; smaller
+    /// values place the caret slightly higher.
+    public var jumpAnchorFraction: CGFloat
+
+    public init(
+        edgePaddingLines: Int = 3,
+        minimumEdgePaddingFraction: CGFloat = 0.15,
+        maximumEdgePaddingFraction: CGFloat = 0.25,
+        centerIfFarAwayViewportFraction: CGFloat = 0.45,
+        jumpAnchorFraction: CGFloat = 0.5
+    ) {
+        self.edgePaddingLines = edgePaddingLines
+        self.minimumEdgePaddingFraction = minimumEdgePaddingFraction
+        self.maximumEdgePaddingFraction = maximumEdgePaddingFraction
+        self.centerIfFarAwayViewportFraction = centerIfFarAwayViewportFraction
+        self.jumpAnchorFraction = jumpAnchorFraction
+    }
+
+    public static let `default` = CaretRevealConfiguration()
+
+    public var minimalPolicy: MarkdownCaretRevealPolicy {
+        .minimal(edgePaddingLines: edgePaddingLines)
+    }
+
+    public var centerIfFarAwayPolicy: MarkdownCaretRevealPolicy {
+        .centerIfFarAway(edgePaddingLines: edgePaddingLines)
+    }
 }
 
 // MARK: - Marker visibility

@@ -46,7 +46,15 @@ extension NativeTextViewCoordinator {
 
         // Scroll to current match
         if range.location + range.length <= fullRange.length {
-            tv.scrollRangeToVisible(range)
+            if let nativeTextView = tv as? NativeTextView {
+                nativeTextView.revealCharacterRangeInVisibleRect(
+                    range,
+                    policy: .center,
+                    reason: "findScrollToRange"
+                )
+            } else {
+                tv.scrollRangeToVisible(range)
+            }
         }
     }
 

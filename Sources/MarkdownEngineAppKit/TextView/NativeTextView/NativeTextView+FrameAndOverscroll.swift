@@ -142,65 +142,118 @@ extension NativeTextView {
         super.scrollRangeToVisible(range)
     }
 
-    func scheduleCenterSelectionInVisibleRect(reason: String) {
+    func scheduleRevealSelectionInVisibleRect(
+        policy: MarkdownCaretRevealPolicy,
+        reason: String
+    ) {
         DispatchQueue.main.async { [weak self] in
-            self?.centerSelectionInVisibleRect(reason: reason)
+            self?.revealSelectionInVisibleRect(policy: policy, reason: reason)
         }
+    }
+
+    func scheduleMinimalRevealSelectionInVisibleRect(reason: String) {
+        scheduleRevealSelectionInVisibleRect(
+            policy: configuration.caretReveal.minimalPolicy,
+            reason: reason
+        )
+    }
+
+    func scheduleJumpRevealSelectionInVisibleRect(reason: String) {
+        scheduleRevealSelectionInVisibleRect(
+            policy: configuration.caretReveal.centerIfFarAwayPolicy,
+            reason: reason
+        )
+    }
+
+    func scheduleCenterSelectionInVisibleRect(reason: String) {
+        scheduleRevealSelectionInVisibleRect(policy: .center, reason: reason)
+    }
+
+    @discardableResult
+    func revealSelectionInVisibleRect(
+        policy: MarkdownCaretRevealPolicy,
+        reason: String
+    ) -> Bool {
+        revealCharacterRangeInVisibleRect(selectedRange(), policy: policy, reason: reason)
     }
 
     @discardableResult
     func centerSelectionInVisibleRect(reason: String) -> Bool {
+        revealSelectionInVisibleRect(policy: .center, reason: reason)
+    }
+
+    @discardableResult
+    func revealCharacterRangeInVisibleRect(
+        _ range: NSRange,
+        policy: MarkdownCaretRevealPolicy,
+        reason: String
+    ) -> Bool {
         guard let scrollView = enclosingScrollView,
               let bridge = layoutBridge,
               let textContainer,
               scrollView.contentView.bounds.height > 0 else {
-            markdownEditorLogger.debug("Caret centering skipped. reason=\(reason, privacy: .public)")
+            markdownEditorLogger.debug("Caret reveal skipped. reason=\(reason, privacy: .public)")
             return false
         }
 
         let documentLength = (string as NSString).length
-        let selection = selectedRange()
-        let caretLocation = min(max(selection.location + selection.length, 0), documentLength)
-        let queryRange: NSRange
-        if documentLength > 0 {
-            let queryLocation = caretLocation < documentLength ? caretLocation : max(0, documentLength - 1)
-            queryRange = NSRange(location: queryLocation, length: 1)
-        } else {
-            queryRange = NSRange(location: 0, length: 0)
-        }
+        let selection = clampedRange(range, documentLength: documentLength)
+        let queryRange = revealQueryRange(for: selection, documentLength: documentLength)
         ensureLayoutForCaretCentering(queryRange)
 
+        let lineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
         var caretRect = bridge.boundingRect(forCharacterRange: queryRange, in: textContainer)
         if caretRect.isNull || caretRect.isInfinite || !caretRect.midY.isFinite {
             caretRect = CGRect(
                 x: 0,
                 y: textContainerInset.height,
                 width: 1,
-                height: layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
+                height: lineHeight
             )
         }
         caretRect.origin.x += textContainerOrigin.x
         caretRect.origin.y += textContainerOrigin.y
         if caretRect.height <= 0 || !caretRect.height.isFinite {
-            caretRect.size.height = layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
+            caretRect.size.height = lineHeight
         }
 
         let visibleHeight = scrollView.contentView.bounds.height
         let minY = -scrollView.contentInsets.top
         let maxY = max(minY, scrollableContentHeight - visibleHeight)
-        let targetY = caretRect.midY - (visibleHeight / 2)
-        let clampedY = min(max(targetY, minY), maxY)
         let currentY = scrollView.contentView.bounds.origin.y
-        guard abs(clampedY - currentY) > 0.5 else {
+        guard let targetY = revealTargetY(
+            for: policy,
+            caretRect: caretRect,
+            currentY: currentY,
+            visibleHeight: visibleHeight,
+            lineHeight: lineHeight
+        ) else {
             publishCaretCenteringDebug(
                 reason: reason,
+                policy: policy,
                 selection: selection,
                 caretMidY: caretRect.midY,
                 scrollY: currentY,
                 visibleHeight: visibleHeight
             )
             markdownEditorLogger.debug(
-                "Caret centering already satisfied. reason=\(reason, privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+                "Caret reveal already satisfied. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            )
+            return false
+        }
+
+        let clampedY = min(max(targetY, minY), maxY)
+        guard abs(clampedY - currentY) > 0.5 else {
+            publishCaretCenteringDebug(
+                reason: reason,
+                policy: policy,
+                selection: selection,
+                caretMidY: caretRect.midY,
+                scrollY: currentY,
+                visibleHeight: visibleHeight
+            )
+            markdownEditorLogger.debug(
+                "Caret reveal target already reached. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
             )
             return false
         }
@@ -211,19 +264,140 @@ extension NativeTextView {
         let finalY = scrollView.contentView.bounds.origin.y
         publishCaretCenteringDebug(
             reason: reason,
+            policy: policy,
             selection: selection,
             caretMidY: caretRect.midY,
             scrollY: finalY,
             visibleHeight: visibleHeight
         )
         markdownEditorLogger.debug(
-            "Caret centered after edit. reason=\(reason, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            "Caret revealed. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
         )
         return true
     }
 
+    private func clampedRange(_ range: NSRange, documentLength: Int) -> NSRange {
+        guard range.location != NSNotFound else {
+            return NSRange(location: 0, length: 0)
+        }
+        let location = min(max(range.location, 0), documentLength)
+        let length = min(max(range.length, 0), max(0, documentLength - location))
+        return NSRange(location: location, length: length)
+    }
+
+    private func revealQueryRange(for range: NSRange, documentLength: Int) -> NSRange {
+        guard documentLength > 0 else {
+            return NSRange(location: 0, length: 0)
+        }
+        if range.length > 0 {
+            return range
+        }
+        let caretLocation = min(max(range.location, 0), documentLength)
+        let queryLocation = caretLocation < documentLength ? caretLocation : max(0, documentLength - 1)
+        return NSRange(location: queryLocation, length: 1)
+    }
+
+    private func revealTargetY(
+        for policy: MarkdownCaretRevealPolicy,
+        caretRect: CGRect,
+        currentY: CGFloat,
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat
+    ) -> CGFloat? {
+        switch policy {
+        case .none:
+            return nil
+        case .center:
+            return centeredRevealTargetY(caretRect: caretRect, visibleHeight: visibleHeight)
+        case .minimal(let edgePaddingLines):
+            return minimalRevealTargetY(
+                caretRect: caretRect,
+                currentY: currentY,
+                visibleHeight: visibleHeight,
+                lineHeight: lineHeight,
+                edgePaddingLines: edgePaddingLines
+            )
+        case .centerIfFarAway(let edgePaddingLines):
+            let visibleTop = currentY
+            let visibleBottom = currentY + visibleHeight
+            let visibleMidY = currentY + (visibleHeight / 2)
+            let farAway = caretRect.maxY < visibleTop
+                || caretRect.minY > visibleBottom
+                || abs(caretRect.midY - visibleMidY) > visibleHeight * configuration.caretReveal.centerIfFarAwayViewportFraction
+            if farAway {
+                return centeredRevealTargetY(caretRect: caretRect, visibleHeight: visibleHeight)
+            }
+            return minimalRevealTargetY(
+                caretRect: caretRect,
+                currentY: currentY,
+                visibleHeight: visibleHeight,
+                lineHeight: lineHeight,
+                edgePaddingLines: edgePaddingLines
+            )
+        }
+    }
+
+    private func centeredRevealTargetY(
+        caretRect: CGRect,
+        visibleHeight: CGFloat
+    ) -> CGFloat {
+        let anchor = min(max(configuration.caretReveal.jumpAnchorFraction, 0.05), 0.95)
+        return caretRect.midY - (visibleHeight * anchor)
+    }
+
+    private func minimalRevealTargetY(
+        caretRect: CGRect,
+        currentY: CGFloat,
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat,
+        edgePaddingLines: Int
+    ) -> CGFloat? {
+        let padding = revealEdgePadding(
+            visibleHeight: visibleHeight,
+            lineHeight: lineHeight,
+            edgePaddingLines: edgePaddingLines
+        )
+        let safeTop = currentY + padding
+        let safeBottom = currentY + visibleHeight - padding
+        if caretRect.minY < safeTop {
+            return caretRect.minY - padding
+        }
+        if caretRect.maxY > safeBottom {
+            return caretRect.maxY + padding - visibleHeight
+        }
+        return nil
+    }
+
+    private func revealEdgePadding(
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat,
+        edgePaddingLines: Int
+    ) -> CGFloat {
+        let linePadding = max(0, lineHeight * CGFloat(max(edgePaddingLines, 0)))
+        let minimumFraction = min(max(configuration.caretReveal.minimumEdgePaddingFraction, 0), 0.9)
+        let maximumFraction = min(max(configuration.caretReveal.maximumEdgePaddingFraction, minimumFraction), 0.9)
+        let minimumPadding = visibleHeight * minimumFraction
+        let maximumPadding = visibleHeight * maximumFraction
+        let halfViewportLimit = max(0, (visibleHeight / 2) - 1)
+        return min(max(linePadding, minimumPadding), maximumPadding, halfViewportLimit)
+    }
+
+    private func debugName(for policy: MarkdownCaretRevealPolicy) -> String {
+        switch policy {
+        case .none:
+            return "none"
+        case .minimal:
+            return "minimal"
+        case .center:
+            return "center"
+        case .centerIfFarAway:
+            return "centerIfFarAway"
+        }
+    }
+
     private func publishCaretCenteringDebug(
         reason: String,
+        policy: MarkdownCaretRevealPolicy,
         selection: NSRange,
         caretMidY: CGFloat,
         scrollY: CGFloat,
@@ -241,7 +415,8 @@ extension NativeTextView {
                 "caretMidY": Double(caretMidY),
                 "scrollY": Double(scrollY),
                 "visibleHeight": Double(visibleHeight),
-                "delta": Double(delta)
+                "delta": Double(delta),
+                "policy": debugName(for: policy)
             ]
         )
     }

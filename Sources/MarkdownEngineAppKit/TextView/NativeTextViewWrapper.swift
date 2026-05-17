@@ -354,7 +354,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             tv.recalcOverscroll(for: nsView)
             (nsView as? ClampedScrollView)?.clampToInsets()
             if shouldCenterExternalAppend {
-                tv.scheduleCenterSelectionInVisibleRect(reason: "externalAppend")
+                tv.scheduleJumpRevealSelectionInVisibleRect(reason: "externalAppend")
             }
         }
         DispatchQueue.main.async {

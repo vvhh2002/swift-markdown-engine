@@ -185,7 +185,7 @@ extension NativeTextViewCoordinator {
             )
             updateCodeBlockSelection(textView: tv, tokens: tokens)
             previousActiveTokenIndices = activeTokenIndices
-            (tv as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "textDidChange-sourceBlockRefresh")
+            (tv as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange-sourceBlockRefresh")
             return
         }
 
@@ -234,7 +234,7 @@ extension NativeTextViewCoordinator {
            let scrollView = tv.enclosingScrollView {
             bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
             (scrollView as? ClampedScrollView)?.clampToInsets()
-            bottomTextView.scheduleCenterSelectionInVisibleRect(reason: "textDidChange")
+            bottomTextView.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange")
         }
         previousActiveTokenIndices = activeTokenIndices
     }
@@ -615,11 +615,14 @@ extension NativeTextViewCoordinator {
             revealRange = NSRange(location: 0, length: 0)
         }
 
-        textView.window?.makeFirstResponder(textView)
-        textView.scrollRangeToVisible(revealRange)
-
         let caretLocation = min(max(NSMaxRange(revealRange), 0), documentLength)
+        textView.window?.makeFirstResponder(textView)
         textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.scheduleCenterSelectionInVisibleRect(reason: "wikiLinkClick")
+        } else {
+            textView.scrollRangeToVisible(revealRange)
+        }
     }
 
     func updateSelectionStates(_ tv: NSTextView) {

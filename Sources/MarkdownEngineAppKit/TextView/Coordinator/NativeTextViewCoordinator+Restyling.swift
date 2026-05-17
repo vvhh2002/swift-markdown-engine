@@ -379,7 +379,7 @@ extension NativeTextViewCoordinator {
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
-        (textView as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "wysiwygStorageEdit")
+        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
         return true
     }
 
@@ -603,7 +603,7 @@ extension NativeTextViewCoordinator {
         }
         textView.window?.makeFirstResponder(textView)
         textView.setSelectedRange(clampedCaret)
-        (textView as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "inlineReplacement")
+        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "inlineReplacement")
     }
 
     private func applyWYSIWYGInlineReplacement(
@@ -660,7 +660,7 @@ extension NativeTextViewCoordinator {
         )
         textView.undoManager?.setActionName(request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link")
         textView.breakUndoCoalescing()
-        (textView as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
+        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
         return true
     }
 

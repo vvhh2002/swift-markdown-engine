@@ -159,7 +159,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 let displayLength = (displayState.display as NSString).length
                 uiView.becomeFirstResponder()
                 uiView.selectedRange = NSRange(location: displayLength, length: 0)
-                uiView.scheduleCenterSelectionInVisibleRect(reason: "externalAppend")
+                uiView.scheduleJumpRevealSelectionInVisibleRect(reason: "externalAppend")
             }
         }
         context.coordinator.restyle(uiView)
@@ -448,7 +448,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             updateInlineSelectionState(in: nativeTextView)
             updateCodeBlockSelections(in: nativeTextView)
             nativeTextView.publishEditorDebug(reason: "textDidChange-afterRestyle")
-            nativeTextView.scheduleCenterSelectionInVisibleRect(reason: "textDidChange")
+            nativeTextView.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange")
         }
 
         public func textViewDidChangeSelection(_ textView: UITextView) {
@@ -505,8 +505,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let revealRange = NSRange(location: start, length: max(0, end - start))
 
             textView.becomeFirstResponder()
-            textView.scrollRangeToVisible(revealRange)
             textView.selectedRange = NSRange(location: end, length: 0)
+            if let nativeTextView = textView as? NativeUITextView {
+                nativeTextView.scheduleCenterSelectionInVisibleRect(reason: "wikiLinkClick")
+            } else {
+                textView.scrollRangeToVisible(revealRange)
+            }
         }
 
         public func textView(
@@ -748,7 +752,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
-            textView.scheduleCenterSelectionInVisibleRect(reason: "inlineReplacement")
+            textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "inlineReplacement")
         }
 
         private func applyWYSIWYGInlineReplacement(
@@ -794,7 +798,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
-            textView.scheduleCenterSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
+            textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
             return true
         }
 
@@ -1085,7 +1089,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
             textView.publishEditorDebug(reason: "codeBlockActivation")
-            textView.scheduleCenterSelectionInVisibleRect(reason: "codeBlockActivation")
+            textView.scheduleJumpRevealSelectionInVisibleRect(reason: "codeBlockActivation")
             let finalDisplayState = displayState
             DispatchQueue.main.async { [weak self, weak textView] in
                 guard let self, let textView else { return }
@@ -1101,7 +1105,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
                 textView.becomeFirstResponder()
                 textView.publishEditorDebug(reason: "codeBlockActivation-finalFocus")
-                textView.scheduleCenterSelectionInVisibleRect(reason: "codeBlockActivation")
+                textView.scheduleJumpRevealSelectionInVisibleRect(reason: "codeBlockActivation")
             }
             return true
         }
@@ -1180,7 +1184,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             postSelectionStates(from: textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
-            textView.scheduleCenterSelectionInVisibleRect(reason: "formattingEdit")
+            textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "formattingEdit")
         }
 
         private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
@@ -1369,7 +1373,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let fullLength = ((textView.text ?? "") as NSString).length
             if range.location >= 0,
                range.location + range.length <= fullLength {
-                textView.scrollRangeToVisible(range)
+                textView.revealCharacterRangeInVisibleRect(
+                    range,
+                    policy: .center,
+                    reason: "findScrollToRange"
+                )
             }
         }
 
@@ -1457,7 +1465,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 postSelectionStates(from: textView)
                 updateInlineSelectionState(in: textView)
                 updateCodeBlockSelections(in: textView)
-                textView.scheduleCenterSelectionInVisibleRect(reason: "wysiwygFormattingEdit")
+                textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygFormattingEdit")
                 return
             }
             apply(edit, to: textView)

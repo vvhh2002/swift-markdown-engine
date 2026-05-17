@@ -44,6 +44,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public var paragraph: ParagraphStyle
     public var overscroll: OverscrollPolicy
     public var dragSelection: DragSelectionPolicy
+    public var caretReveal: CaretRevealConfiguration
     public var safeAreaInsets: SafeAreaInsets
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
@@ -66,6 +67,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         paragraph: ParagraphStyle = .default,
         overscroll: OverscrollPolicy = .default,
         dragSelection: DragSelectionPolicy = .default,
+        caretReveal: CaretRevealConfiguration = .default,
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default
@@ -87,6 +89,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.paragraph = paragraph
         self.overscroll = overscroll
         self.dragSelection = dragSelection
+        self.caretReveal = caretReveal
         self.safeAreaInsets = safeAreaInsets
         self.scrollers = scrollers
         self.textInsets = textInsets
@@ -111,6 +114,7 @@ public struct MarkdownEditorConfiguration: Sendable {
             paragraph: paragraph,
             overscroll: overscroll,
             dragSelection: dragSelection,
+            caretReveal: caretReveal,
             safeAreaInsets: safeAreaInsets,
             scrollers: scrollers,
             textInsets: textInsets

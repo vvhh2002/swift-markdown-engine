@@ -9,7 +9,7 @@ struct ContentView: View {
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
     @State private var status = "Ready"
-    @State private var caretCenteringDebug = "Caret center: pending"
+    @State private var caretCenteringDebug = "Caret reveal: pending"
     @State private var editorDebug = "Editor debug: pending"
     @State private var imageURLDebug = "Image URL: none"
 
@@ -47,11 +47,9 @@ struct ContentView: View {
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click") {
-                    text = DemoMarkdownFixture.codeBlockClickDocument
-                    status = "Ready"
+                    setDocument(DemoMarkdownFixture.codeBlockClickDocument, status: "Ready")
                 } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering") {
-                    text = DemoMarkdownFixture.caretCenteringDocument
-                    status = "Ready"
+                    setDocument(DemoMarkdownFixture.caretCenteringDocument, status: "Ready")
                 } else {
                     resetDocument()
                 }
@@ -60,11 +58,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineCaretCenteringDebug"))) { notification in
             guard isCaretCenteringUITest else { return }
             let reason = notification.userInfo?["reason"] as? String ?? "unknown"
+            let policy = notification.userInfo?["policy"] as? String ?? "unknown"
             let delta = notification.userInfo?["delta"] as? Double ?? .nan
             let scrollY = notification.userInfo?["scrollY"] as? Double ?? .nan
             let value = String(
-                format: "Caret center: reason=%@ delta=%.2f scrollY=%.2f",
+                format: "Caret reveal: reason=%@ policy=%@ delta=%.2f scrollY=%.2f",
                 reason,
+                policy,
                 delta,
                 scrollY
             )
@@ -182,7 +182,9 @@ struct ContentView: View {
             font: .preferredFont(forTextStyle: .body),
             documentId: "markdown-engine-demo-ios",
             onLinkClick: { target in
-                status = "Clicked wiki link: \(target)"
+                DispatchQueue.main.async {
+                    status = "Clicked wiki link: \(target)"
+                }
             }
         )
         .background(Color(.systemBackground))
@@ -238,8 +240,7 @@ struct ContentView: View {
     }
 
     private func append(_ tag: DemoMarkdownTag) {
-        text += "\n\n\(tag.markdown)"
-        status = "Inserted \(tag.title)"
+        appendDocument("\n\n\(tag.markdown)", status: "Inserted \(tag.title)")
     }
 
     private var characterCountText: String {
@@ -247,13 +248,25 @@ struct ContentView: View {
     }
 
     private func resetDocument() {
-        text = DemoMarkdownFixture.initialDocument
-        status = "Ready"
+        setDocument(DemoMarkdownFixture.initialDocument, status: "Ready")
     }
 
     private func appendInputProbe() {
-        text += "\n\(DemoMarkdownFixture.inputProbeMarker)"
-        status = "Inserted Input Probe"
+        appendDocument("\n\(DemoMarkdownFixture.inputProbeMarker)", status: "Inserted Input Probe")
+    }
+
+    private func setDocument(_ newText: String, status newStatus: String) {
+        DispatchQueue.main.async {
+            text = newText
+            status = newStatus
+        }
+    }
+
+    private func appendDocument(_ suffix: String, status newStatus: String) {
+        DispatchQueue.main.async {
+            text += suffix
+            status = newStatus
+        }
     }
 }
 

@@ -45,7 +45,7 @@ extension NativeTextViewCoordinator {
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
-        (textView as? NativeTextView)?.scheduleCenterSelectionInVisibleRect(reason: "sourceTextEdit")
+        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "sourceTextEdit")
         DispatchQueue.main.async { self.text = textView.string }
         return true
     }

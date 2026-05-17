@@ -377,31 +377,11 @@ struct MarkdownEngineAppKitTests {
 
     @MainActor
     @Test func appKitNativeTextViewCentersSelectionAfterInput() throws {
-        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
-        scrollView.borderType = .noBorder
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-
-        let textView = NativeTextView(usingTextLayoutManager: true)
-        let font = NSFont.systemFont(ofSize: 14)
-        textView.baseFont = font
-        textView.font = font
-        textView.textContainerInset = NSSize(width: 12, height: 12)
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.widthTracksTextView = true
-        let textLayoutManager = try #require(textView.textLayoutManager)
-        let bridge = LayoutBridge(textLayoutManager)
-        textView.layoutBridge = bridge
-
-        let text = (1...80)
-            .map { String(format: "Line %03d for caret centering", $0) }
-            .joined(separator: "\n")
-        textView.string = text
-        scrollView.documentView = textView
-        textView.syncManagedWidth(to: scrollView)
-        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
-        textView.recalcOverscroll(for: scrollView)
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text
 
         let selectedText = "Line 070"
         let selectedRange = (text as NSString).range(of: selectedText)
@@ -416,6 +396,56 @@ struct MarkdownEngineAppKitTests {
 
         let viewportMidY = scrollView.contentView.bounds.height / 2
         #expect(abs(viewportRect.midY - viewportMidY) < 35)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewMinimalRevealDoesNotScrollVisibleCaret() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let text = fixture.text
+
+        let selectedRange = (text as NSString).range(of: "Line 040")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(selectedRange), length: 0))
+        #expect(textView.centerSelectionInVisibleRect(reason: "unit-test-center-first"))
+        let centeredY = scrollView.contentView.bounds.origin.y
+
+        let didScroll = textView.revealSelectionInVisibleRect(
+            policy: .minimal(edgePaddingLines: 3),
+            reason: "unit-test-minimal-visible"
+        )
+
+        #expect(!didScroll)
+        #expect(abs(scrollView.contentView.bounds.origin.y - centeredY) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewMinimalRevealUsesEdgeBandInsteadOfCentering() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text
+
+        let selectedRange = (text as NSString).range(of: "Line 020")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(selectedRange), length: 0))
+
+        #expect(textView.revealSelectionInVisibleRect(
+            policy: .minimal(edgePaddingLines: 3),
+            reason: "unit-test-minimal-edge"
+        ))
+        guard let viewportRect = textView.viewRect(forCharacterRange: selectedRange, using: bridge) else {
+            Issue.record("Could not resolve minimally revealed text viewport rect")
+            return
+        }
+
+        let viewportHeight = scrollView.contentView.bounds.height
+        let viewportMidY = viewportHeight / 2
+        #expect(viewportRect.minY >= 0)
+        #expect(viewportRect.maxY <= viewportHeight)
+        #expect(viewportRect.midY > viewportMidY + 20)
     }
 
     @MainActor
@@ -1804,6 +1834,41 @@ private final class TrackingTextView: NSTextView {
     override func scrollRangeToVisible(_ range: NSRange) {
         scrolledRange = range
     }
+}
+
+@MainActor
+private func makeCaretRevealFixture() throws -> (
+    scrollView: ClampedScrollView,
+    textView: NativeTextView,
+    bridge: LayoutBridge,
+    text: String
+) {
+    let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+    scrollView.borderType = .noBorder
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+
+    let textView = NativeTextView(usingTextLayoutManager: true)
+    let font = NSFont.systemFont(ofSize: 14)
+    textView.baseFont = font
+    textView.font = font
+    textView.textContainerInset = NSSize(width: 12, height: 12)
+    textView.textContainer?.lineFragmentPadding = 0
+    textView.textContainer?.widthTracksTextView = true
+    let textLayoutManager = try #require(textView.textLayoutManager)
+    let bridge = LayoutBridge(textLayoutManager)
+    textView.layoutBridge = bridge
+
+    let text = (1...80)
+        .map { String(format: "Line %03d for caret centering", $0) }
+        .joined(separator: "\n")
+    textView.string = text
+    scrollView.documentView = textView
+    textView.syncManagedWidth(to: scrollView)
+    textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+    textView.recalcOverscroll(for: scrollView)
+    return (scrollView, textView, bridge, text)
 }
 
 private func onePixelPNGData() throws -> Data {
