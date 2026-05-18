@@ -9,18 +9,40 @@ import UIKit
 /// standard Markdown images can inject this into ``MarkdownEditorServices``.
 public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unchecked Sendable {
     public typealias DataLoader = @Sendable (URL) -> Data?
+    public typealias AsyncDataLoader = @Sendable (URL, @escaping @Sendable (Data?) -> Void) -> Void
+
+    public static let imageDidChangeNotification = Notification.Name(
+        "MarkdownEngineUIKit.URLLoadingEmbeddedImageProvider.imageDidChange"
+    )
 
     private let baseURL: URL?
-    private let dataLoader: DataLoader
+    private let loadingMode: LoadingMode
     private let cacheLock = NSLock()
-    private var cache: [String: UIImage] = [:]
+    private var cache: [String: CacheEntry] = [:]
+    private var revision = 0
+
+    public init(
+        baseURL: URL? = nil
+    ) {
+        self.baseURL = baseURL
+        self.loadingMode = .asynchronous(Self.defaultAsyncDataLoader)
+    }
 
     public init(
         baseURL: URL? = nil,
-        dataLoader: @escaping DataLoader = { url in try? Data(contentsOf: url) }
+        asyncDataLoader: @escaping AsyncDataLoader
     ) {
         self.baseURL = baseURL
-        self.dataLoader = dataLoader
+        self.loadingMode = .asynchronous(asyncDataLoader)
+    }
+
+    @available(*, deprecated, message: "Use init(baseURL:asyncDataLoader:) for remote URLs to avoid blocking the main thread.")
+    public init(
+        baseURL: URL? = nil,
+        dataLoader: @escaping DataLoader
+    ) {
+        self.baseURL = baseURL
+        self.loadingMode = .synchronous(dataLoader)
     }
 
     public func image(for reference: EmbeddedImageRequest) -> UIImage? {
@@ -32,7 +54,13 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
     }
 
     public func fingerprint() -> AnyHashable {
-        ObjectIdentifier(self)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return ProviderFingerprint(providerID: ObjectIdentifier(self), revision: revision)
+    }
+
+    public var imageDidChangeNotification: Notification.Name? {
+        Self.imageDidChangeNotification
     }
 
     private func image(forSource source: String) -> UIImage? {
@@ -42,21 +70,87 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
 
         let cacheKey = url.absoluteString
         cacheLock.lock()
-        if let cached = cache[cacheKey] {
+        if let cached = cache[cacheKey]?.image {
             cacheLock.unlock()
             return cached
         }
+        if cache[cacheKey]?.isLoading == true {
+            cacheLock.unlock()
+            return nil
+        }
+        if !url.isFileURL, loadingMode.isAsynchronous {
+            cache[cacheKey] = .loading
+            cacheLock.unlock()
+            startAsynchronousLoad(url: url, cacheKey: cacheKey)
+            cacheLock.lock()
+            let image = cache[cacheKey]?.image
+            cacheLock.unlock()
+            return image
+        }
         cacheLock.unlock()
 
-        guard let data = dataLoader(url),
+        guard let data = synchronousData(for: url),
               let image = UIImage(data: data) else {
             return nil
         }
 
         cacheLock.lock()
-        cache[cacheKey] = image
+        cache[cacheKey] = .loaded(image)
+        revision += 1
         cacheLock.unlock()
         return image
+    }
+
+    private func synchronousData(for url: URL) -> Data? {
+        switch loadingMode {
+        case .synchronous(let dataLoader):
+            return dataLoader(url)
+        case .asynchronous:
+            return try? Data(contentsOf: url)
+        }
+    }
+
+    private func startAsynchronousLoad(url: URL, cacheKey: String) {
+        guard case .asynchronous(let asyncDataLoader) = loadingMode else { return }
+        asyncDataLoader(url) { [weak self] data in
+            guard let self else { return }
+            guard let data,
+                  let image = UIImage(data: data) else {
+                self.cacheLock.lock()
+                self.cache[cacheKey] = .failed
+                self.cacheLock.unlock()
+                return
+            }
+
+            self.cacheLock.lock()
+            self.cache[cacheKey] = .loaded(image)
+            self.revision += 1
+            self.cacheLock.unlock()
+
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: Self.imageDidChangeNotification,
+                    object: self,
+                    userInfo: ["url": url]
+                )
+            }
+        }
+    }
+
+    private static let defaultAsyncDataLoader: AsyncDataLoader = { url, completion in
+        let task = URLSession.shared.dataTask(with: url) { data, response, error in
+            guard error == nil else {
+                completion(nil)
+                return
+            }
+            if let httpResponse = response as? HTTPURLResponse,
+               !(200..<300).contains(httpResponse.statusCode) {
+                completion(nil)
+                return
+            }
+            completion(data)
+        }
+        task.resume()
     }
 
     static func makeURL(from source: String, baseURL: URL?) -> URL? {
@@ -74,6 +168,37 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
 
         let expandedPath = (trimmed as NSString).expandingTildeInPath
         return URL(fileURLWithPath: expandedPath)
+    }
+
+    private enum LoadingMode {
+        case synchronous(DataLoader)
+        case asynchronous(AsyncDataLoader)
+
+        var isAsynchronous: Bool {
+            if case .asynchronous = self { return true }
+            return false
+        }
+    }
+
+    private enum CacheEntry {
+        case loading
+        case loaded(UIImage)
+        case failed
+
+        var image: UIImage? {
+            if case .loaded(let image) = self { return image }
+            return nil
+        }
+
+        var isLoading: Bool {
+            if case .loading = self { return true }
+            return false
+        }
+    }
+
+    private struct ProviderFingerprint: Hashable {
+        let providerID: ObjectIdentifier
+        let revision: Int
     }
 }
 #endif

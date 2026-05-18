@@ -57,6 +57,7 @@ public protocol EmbeddedImageProvider: Sendable {
     func image(for reference: EmbeddedImageRequest) -> UIImage?
     func image(for reference: MarkdownImageRequest) -> UIImage?
     func fingerprint() -> AnyHashable
+    var imageDidChangeNotification: Notification.Name? { get }
 }
 
 public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
@@ -68,6 +69,7 @@ public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
 
 public extension EmbeddedImageProvider {
     func image(for reference: MarkdownImageRequest) -> UIImage? { nil }
+    var imageDidChangeNotification: Notification.Name? { nil }
 }
 
 public protocol LatexRenderer: Sendable {

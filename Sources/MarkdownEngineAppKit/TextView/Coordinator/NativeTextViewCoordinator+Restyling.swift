@@ -471,7 +471,8 @@ extension NativeTextViewCoordinator {
         _ edit: MarkdownTextEdit,
         to textView: NSTextView,
         checksShouldChange: Bool = true,
-        actionName: String? = nil
+        actionName: String? = nil,
+        reassertSelectionAsync: Bool = false
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
@@ -540,6 +541,17 @@ extension NativeTextViewCoordinator {
             textView.undoManager?.setActionName(actionName)
         }
         (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
+        if reassertSelectionAsync {
+            let expectedDisplay = nextState.display
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView,
+                      textView.string == expectedDisplay else {
+                    return
+                }
+                textView.setSelectedRange(safeSelection)
+                (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit-reassertSelection")
+            }
+        }
         return true
     }
 

@@ -282,6 +282,10 @@ extension NativeTextViewCoordinator {
             )
         }
         if isProgrammaticEdit { return }
+        if tv.hasMarkedText() {
+            previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
+            return
+        }
         let currentEventType = NSApp.currentEvent?.type
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.
         if configuration.editingMode != .wysiwyg,
@@ -514,13 +518,17 @@ extension NativeTextViewCoordinator {
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if isProgrammaticEdit { return true }
         if isWritingToolsActive { return true }
-        pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
         let currentLen = (textView.string as NSString).length
-        let maxR = affectedCharRange.location + affectedCharRange.length
-        if affectedCharRange.location > currentLen || maxR > currentLen {
+        guard affectedCharRange.location != NSNotFound,
+              affectedCharRange.location >= 0,
+              affectedCharRange.length >= 0,
+              affectedCharRange.location <= currentLen,
+              affectedCharRange.length <= currentLen - affectedCharRange.location else {
             pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
             return false
         }
+        pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
         if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
             pendingPreEditActiveTokenIndices = nil
             return true
@@ -544,7 +552,8 @@ extension NativeTextViewCoordinator {
                 return !applyWYSIWYGStorageEdit(
                     edit,
                     to: textView,
-                    checksShouldChange: false
+                    checksShouldChange: false,
+                    reassertSelectionAsync: true
                 )
             }
             return true

@@ -91,6 +91,27 @@ struct ContentView: View {
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
             editStateLifecycleDebug = "Edit lifecycle: completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
         }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateSetSelectionDidComplete)) { notification in
+            guard isEditStateLifecycleUITest else { return }
+            let applied = notification.userInfo?["applied"] as? Bool ?? false
+            let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
+            let length = notification.userInfo?["selectionLength"] as? Int ?? -1
+            let textLength = notification.userInfo?["textLength"] as? Int ?? -1
+            editStateLifecycleDebug = "Edit lifecycle: selection completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateMarkedTextDidComplete)) { notification in
+            guard isEditStateLifecycleUITest else { return }
+            let applied = notification.userInfo?["applied"] as? Bool ?? false
+            let beforeLocation = notification.userInfo?["beforeSelectionLocation"] as? Int ?? -1
+            let beforeLength = notification.userInfo?["beforeSelectionLength"] as? Int ?? -1
+            let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
+            let length = notification.userInfo?["selectionLength"] as? Int ?? -1
+            let markedLocation = notification.userInfo?["markedLocation"] as? Int ?? -1
+            let markedLength = notification.userInfo?["markedLength"] as? Int ?? -1
+            let hasMarkedText = notification.userInfo?["hasMarkedText"] as? Bool ?? false
+            let textLength = notification.userInfo?["textLength"] as? Int ?? -1
+            editStateLifecycleDebug = "Edit lifecycle: marked completed applied=\(applied) before=\(beforeLocation),\(beforeLength) selection=\(location),\(length) marked=\(markedLocation),\(markedLength) hasMarked=\(hasMarkedText) length=\(textLength)"
+        }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.renderedElementBoxesDidChange)) { notification in
             guard isEditStateLifecycleUITest else { return }
             let reason = notification.userInfo?["reason"] as? String ?? "unknown"
@@ -169,6 +190,11 @@ struct ContentView: View {
                         lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
                         lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
                         lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                        markedTextTargetSelectionButton
+                        markedTextButton
+                        if editStateLifecycleCaseIdentifier == "blockquote" {
+                            blockquoteEndSelectionButton
+                        }
                     }
                 }
 
@@ -214,6 +240,83 @@ struct ContentView: View {
             )
         }
         .accessibilityIdentifier(identifier)
+    }
+
+    private var blockquoteEndSelectionButton: some View {
+        Button("Quote End") {
+            requestBlockquoteEndSelection()
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-select-blockquote-end")
+    }
+
+    private var markedTextTargetSelectionButton: some View {
+        Button("IME Target") {
+            requestMarkedTextTargetSelection()
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-select-ime-target")
+    }
+
+    private var markedTextButton: some View {
+        Button("IME") {
+            editStateLifecycleDebug = "Edit lifecycle: requested marked text"
+            NotificationCenter.default.post(
+                name: DemoMarkdownFixture.editStateMarkedTextRequest,
+                object: nil,
+                userInfo: ["text": "拼"]
+            )
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-simulate-ime")
+    }
+
+    private func requestBlockquoteEndSelection() {
+        let nsText = text as NSString
+        let range = nsText.range(of: "> Lifecycle blockquote")
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: selection unavailable"
+            return
+        }
+        let target = NSRange(location: NSMaxRange(range), length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Quote End selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestMarkedTextTargetSelection() {
+        guard let caseIdentifier = editStateLifecycleCaseIdentifier,
+              let source = DemoMarkdownFixture.editStateSource(for: caseIdentifier),
+              let targetProbe = DemoMarkdownFixture.editStateMarkedTextTargetProbe(for: caseIdentifier) else {
+            editStateLifecycleDebug = "Edit lifecycle: IME target unavailable"
+            return
+        }
+        let nsText = text as NSString
+        let range = nsText.range(of: source)
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: IME target source missing"
+            return
+        }
+        let sourceNSString = source as NSString
+        let probeRange = sourceNSString.range(of: targetProbe)
+        guard probeRange.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: IME target probe missing"
+            return
+        }
+        let targetOffset = probeRange.location + max(1, probeRange.length)
+        let target = NSRange(location: range.location + min(targetOffset, sourceNSString.length), length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested IME Target selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
     }
 
     private var characterCountText: String {
@@ -386,12 +489,20 @@ private enum DemoMarkdownFixture {
         configuration.services.bus = MarkdownEditorBus(
             insertTextRequest: editStateInsertTextRequest,
             insertTextDidComplete: editStateInsertTextDidComplete,
+            setSelectionRequest: editStateSetSelectionRequest,
+            setSelectionDidComplete: editStateSetSelectionDidComplete,
+            simulateMarkedTextRequest: editStateMarkedTextRequest,
+            simulateMarkedTextDidComplete: editStateMarkedTextDidComplete,
             renderedElementBoxesDidChange: renderedElementBoxesDidChange
         )
         return configuration
     }()
     static let editStateInsertTextRequest = Notification.Name("MarkdownEngineDemoEditStateInsertText")
     static let editStateInsertTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateInsertTextDidComplete")
+    static let editStateSetSelectionRequest = Notification.Name("MarkdownEngineDemoEditStateSetSelection")
+    static let editStateSetSelectionDidComplete = Notification.Name("MarkdownEngineDemoEditStateSetSelectionDidComplete")
+    static let editStateMarkedTextRequest = Notification.Name("MarkdownEngineDemoEditStateMarkedText")
+    static let editStateMarkedTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateMarkedTextDidComplete")
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")
 
     static let initialDocument = """
@@ -469,65 +580,87 @@ private enum DemoMarkdownFixture {
         .map { String(format: "Caret centering fixture line %03d", $0) }
         .joined(separator: "\n")
 
-    static func editStateDocument(for identifier: String) -> String? {
-        let source: String
+    static func editStateSource(for identifier: String) -> String? {
         switch identifier {
         case "heading1":
-            source = "# Lifecycle H1 Heading"
+            return "# Lifecycle H1 Heading"
         case "heading2":
-            source = "## Lifecycle H2 Heading"
+            return "## Lifecycle H2 Heading"
         case "bold":
-            source = "**Lifecycle bold**"
+            return "**Lifecycle bold**"
         case "italic":
-            source = "*Lifecycle italic*"
+            return "*Lifecycle italic*"
         case "strikethrough":
-            source = "~~Lifecycle strikethrough~~"
+            return "~~Lifecycle strikethrough~~"
         case "link":
-            source = "[Lifecycle link](https://example.com/lifecycle)"
+            return "[Lifecycle link](https://example.com/lifecycle)"
         case "wikiLink":
-            source = "[[Lifecycle Wiki|lifecycle-wiki]]"
+            return "[[Lifecycle Wiki|lifecycle-wiki]]"
         case "inlineCode":
-            source = "Inline `lifecycleCode()` text"
+            return "Inline `lifecycleCode()` text"
         case "codeBlock":
-            source = """
+            return """
             ```swift
             let lifecycle = "code block"
             print(lifecycle)
             ```
             """
         case "blockquote":
-            source = "> Lifecycle blockquote"
+            return "> Lifecycle blockquote"
         case "unorderedList":
-            source = """
+            return """
             + Lifecycle unordered
               * Lifecycle nested unordered
             """
         case "orderedList":
-            source = """
+            return """
             7. Lifecycle ordered first
             1. Lifecycle ordered second
             """
         case "taskList":
-            source = "- [ ] Lifecycle task"
+            return "- [ ] Lifecycle task"
         case "table":
-            source = """
+            return """
             | Option | Value |
             | :----- | ----: |
             | data | 42 |
             | engine | 108 |
             """
         case "image":
-            source = "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
+            return "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
         case "horizontalRule":
-            source = "---"
+            return "---"
         case "mermaid":
-            source = """
+            return """
             ```mermaid
             graph TD
               A[Lifecycle] --> B[Mermaid]
             ```
             """
         default:
+            return nil
+        }
+    }
+
+    static func editStateMarkedTextTargetProbe(for identifier: String) -> String? {
+        switch identifier {
+        case "inlineCode":
+            return "lifecycleCode"
+        case "codeBlock":
+            return "let lifecycle"
+        case "table":
+            return "Option"
+        case "horizontalRule":
+            return "---"
+        case "mermaid":
+            return "Lifecycle"
+        default:
+            return "Lifecycle"
+        }
+    }
+
+    static func editStateDocument(for identifier: String) -> String? {
+        guard let source = editStateSource(for: identifier) else {
             return nil
         }
 

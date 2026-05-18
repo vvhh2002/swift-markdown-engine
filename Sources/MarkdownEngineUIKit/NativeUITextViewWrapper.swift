@@ -191,6 +191,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var lastAppliedInlineReplacementID: UUID?
         private var busObserverTokens: [NSObjectProtocol] = []
         private var highlighterAppearanceObserverToken: NSObjectProtocol?
+        private var imageProviderObserverToken: NSObjectProtocol?
         private var configuration: MarkdownEditorConfiguration = .default
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
@@ -211,11 +212,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         deinit {
             unsubscribeFromBusNotifications()
             unsubscribeFromHighlighterAppearanceNotification()
+            unsubscribeFromImageProviderNotification()
         }
 
         func configure(configuration: MarkdownEditorConfiguration, textView: NativeUITextView) {
             unsubscribeFromBusNotifications()
             unsubscribeFromHighlighterAppearanceNotification()
+            unsubscribeFromImageProviderNotification()
             self.configuration = configuration
             updateSyntaxHighlighterAppearance(for: textView)
             let center = NotificationCenter.default
@@ -468,6 +471,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     self.handleHighlighterAppearanceChange(notification, in: textView)
                 }
             }
+
+            if let name = configuration.services.images.imageDidChangeNotification {
+                imageProviderObserverToken = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    self.handleImageProviderChange(notification, in: textView)
+                }
+            }
         }
 
         func wikiLinkID(for range: NSRange) -> String? {
@@ -496,6 +510,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard let nativeTextView = textView as? NativeUITextView else { return }
             guard !isApplyingText else { return }
             guard !nativeTextView.isRestylingMarkdown else { return }
+            guard nativeTextView.markedTextRange == nil else { return }
             nativeTextView.publishEditorDebug(reason: "textDidChange-beforeSync")
             syncStorageState(from: nativeTextView)
             restyle(nativeTextView)
@@ -510,6 +525,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             guard let nativeTextView = textView as? NativeUITextView else { return }
             guard !isApplyingText else { return }
             guard !nativeTextView.isRestylingMarkdown else { return }
+            guard nativeTextView.markedTextRange == nil else { return }
             restyle(nativeTextView)
             postSelectionStates(from: nativeTextView)
             updateInlineSelectionState(in: nativeTextView)
@@ -2044,11 +2060,24 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             highlighterAppearanceObserverToken = nil
         }
 
+        private func unsubscribeFromImageProviderNotification() {
+            if let imageProviderObserverToken {
+                NotificationCenter.default.removeObserver(imageProviderObserverToken)
+            }
+            imageProviderObserverToken = nil
+        }
+
         private func handleHighlighterAppearanceChange(_ notification: Notification, in textView: NativeUITextView) {
             if let sender = notification.object as? UITextView, sender !== textView {
                 return
             }
             handleColorAppearanceChange(in: textView)
+        }
+
+        private func handleImageProviderChange(_ notification: Notification, in textView: NativeUITextView) {
+            restyle(textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
         }
 
         private func updateSyntaxHighlighterAppearance(for textView: NativeUITextView) {

@@ -34,10 +34,12 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         didSet {
             subscribeToBusNotifications(replacing: oldValue.services.bus)
             subscribeToAppearanceNotification()
+            subscribeToImageNotification()
         }
     }
     private var busObservers: [NSObjectProtocol] = []
     private var registeredAppearanceObserverName: Notification.Name?
+    private var registeredImageObserverName: Notification.Name?
     weak var textView: NSTextView?
     var layoutBridge: LayoutBridge?
     var layoutDelegate: MarkdownLayoutManagerDelegate?
@@ -133,6 +135,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         super.init()
         // Init + didSet share this helper so the observer tracks whichever service is current.
         subscribeToAppearanceNotification()
+        subscribeToImageNotification()
     }
 
     /// (Re)register the syntax-highlighter appearance observer; idempotent and unsubscribes on nil.
@@ -151,6 +154,24 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
             object: nil
         )
         registeredAppearanceObserverName = name
+    }
+
+    /// (Re)register the image-provider observer used by async image loaders.
+    private func subscribeToImageNotification() {
+        let target = configuration.services.images.imageDidChangeNotification
+        if registeredImageObserverName == target { return }
+        if let current = registeredImageObserverName {
+            NotificationCenter.default.removeObserver(self, name: current, object: nil)
+        }
+        registeredImageObserverName = nil
+        guard let name = target else { return }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleImageProviderChange(_:)),
+            name: name,
+            object: nil
+        )
+        registeredImageObserverName = name
     }
 
     /// Subscribe to whichever bus notification names the current configuration
@@ -216,6 +237,16 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         if let name = bus.insertTextRequest {
             busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 self?.handleInsertTextNotification(notification)
+            })
+        }
+        if let name = bus.setSelectionRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleSetSelectionNotification(notification)
+            })
+        }
+        if let name = bus.simulateMarkedTextRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleSimulateMarkedTextNotification(notification)
             })
         }
         if let name = bus.findScrollToRange {

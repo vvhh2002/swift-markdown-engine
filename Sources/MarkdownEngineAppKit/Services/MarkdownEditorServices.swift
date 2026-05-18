@@ -36,6 +36,10 @@ public protocol EmbeddedImageProvider: Sendable {
     /// a different value invalidates the engine's image cache. Embedders
     /// typically combine the IDs of all known images.
     func fingerprint() -> AnyHashable
+
+    /// Optional notification posted when previously unavailable images may
+    /// now be available. The editor observes this to restyle async providers.
+    var imageDidChangeNotification: Notification.Name? { get }
 }
 
 /// Default provider that never returns images.
@@ -48,6 +52,7 @@ public struct NoOpEmbeddedImageProvider: EmbeddedImageProvider {
 
 public extension EmbeddedImageProvider {
     func image(for reference: MarkdownImageRequest) -> NSImage? { nil }
+    var imageDidChangeNotification: Notification.Name? { nil }
 }
 
 // MARK: - Syntax Highlighting

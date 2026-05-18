@@ -1287,14 +1287,34 @@ struct MarkdownEngineUIKitTests {
             codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
             configuration: MarkdownEditorConfiguration(
                 services: MarkdownEditorServices(
-                    images: URLLoadingEmbeddedImageProvider(dataLoader: { url in
-                        loader.load(url)
+                    images: URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+                        completion(loader.load(url))
                     })
                 )
             )
         )
         #expect(loader.loadedURLs == [expectedURL])
         #expect(urlLoadedMarkdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
+        let asyncExpectedURL = try #require(URL(string: "https://octodex.github.com/images/stormtroopocat.jpg"))
+        let asyncLoader = RecordingAsyncUIKitDataLoader(data: try onePixelPNGData())
+        let asyncProvider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+            asyncLoader.load(url, completion: completion)
+        })
+        let asyncRequest = MarkdownImageRequest(altText: "Stormtroopocat", source: asyncExpectedURL.absoluteString)
+        let initialFingerprint = asyncProvider.fingerprint()
+
+        #expect(asyncProvider.image(for: asyncRequest) == nil)
+        #expect(asyncProvider.image(for: asyncRequest) == nil)
+        #expect(asyncLoader.loadedURLs == [asyncExpectedURL])
+        #expect(asyncProvider.fingerprint() == initialFingerprint)
+
+        asyncLoader.completeNext()
+
+        let asyncImage = try #require(asyncProvider.image(for: asyncRequest))
+        #expect(asyncImage.size.width > 0)
+        #expect(asyncImage.size.height > 0)
+        #expect(asyncProvider.fingerprint() != initialFingerprint)
 
         let latexAttributed = NSMutableAttributedString(string: "$x$")
         MarkdownStyleApplierUIKit.apply(
@@ -1376,6 +1396,37 @@ private final class RecordingUIKitDataLoader: @unchecked Sendable {
         urls.append(url)
         lock.unlock()
         return data
+    }
+
+    var loadedURLs: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
+    }
+}
+
+private final class RecordingAsyncUIKitDataLoader: @unchecked Sendable {
+    private let data: Data
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private var completions: [@Sendable (Data?) -> Void] = []
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    func load(_ url: URL, completion: @escaping @Sendable (Data?) -> Void) {
+        lock.lock()
+        urls.append(url)
+        completions.append(completion)
+        lock.unlock()
+    }
+
+    func completeNext() {
+        lock.lock()
+        let completion = completions.isEmpty ? nil : completions.removeFirst()
+        lock.unlock()
+        completion?(data)
     }
 
     var loadedURLs: [URL] {

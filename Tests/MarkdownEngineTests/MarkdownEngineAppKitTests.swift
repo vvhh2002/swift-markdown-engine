@@ -376,6 +376,32 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitNativeTextViewClampsInvalidInputMethodRanges() {
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.string = "abcdef"
+        textView.setSelectedRange(NSRange(location: 3, length: 0))
+
+        var actualRange = NSRange(location: NSNotFound, length: 0)
+        let substring = textView.attributedSubstring(
+            forProposedRange: NSRange(location: 2, length: -3),
+            actualRange: &actualRange
+        )
+
+        #expect(substring?.string == "")
+        #expect(actualRange == NSRange(location: 2, length: 0))
+
+        textView.insertText("X", replacementRange: NSRange(location: 2, length: -3))
+        #expect(textView.string == "abXcdef")
+
+        textView.setMarkedText(
+            "Y",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: 4, length: -2)
+        )
+        #expect((textView.string as NSString).length >= 7)
+    }
+
+    @MainActor
     @Test func appKitNativeTextViewCentersSelectionAfterInput() throws {
         let fixture = try makeCaretRevealFixture()
         let scrollView = fixture.scrollView
@@ -1463,6 +1489,58 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitBlockquoteSourceReturnContinuesQuoteAndKeepsSourceVisible() throws {
+        var storageText = "Before\n\n> Lifecycle blockquote\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let blockquoteDisplayRange = (state.display as NSString).range(of: "Lifecycle blockquote")
+        try #require(blockquoteDisplayRange.location != NSNotFound)
+
+        let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
+            displayRange: NSRange(location: NSMaxRange(blockquoteDisplayRange), length: 0),
+            in: textView
+        )
+
+        #expect(activated)
+        #expect(textView.string.contains("> Lifecycle blockquote"))
+        let sourceLineEnd = (textView.string as NSString).range(of: "> Lifecycle blockquote")
+        try #require(sourceLineEnd.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(sourceLineEnd), length: 0))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        #expect(textView.string.contains("> Lifecycle blockquote"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+
+        let shouldContinue = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "\n"
+        )
+
+        #expect(!shouldContinue)
+        #expect(storageText.contains("> Lifecycle blockquote\n> "))
+        #expect(textView.string.contains("Lifecycle blockquote\n> "))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        let selectedLocation = textView.selectedRange().location
+        let continuedPrefix = (textView.string as NSString).range(of: "\n> ")
+        try #require(continuedPrefix.location != NSNotFound)
+        #expect(selectedLocation == NSMaxRange(continuedPrefix))
+    }
+
+    @MainActor
     @Test func appKitSelectionOpensWysiwygTableSourceForEditing() throws {
         var storageText = """
         Before
@@ -1882,8 +1960,8 @@ struct MarkdownEngineAppKitTests {
     @Test func appKitURLImageProviderLoadsMarkdownImageSourceURL() throws {
         let expectedURL = try #require(URL(string: "https://octodex.github.com/images/minion.png"))
         let loader = RecordingAppKitDataLoader(data: try onePixelPNGData())
-        let provider = URLLoadingEmbeddedImageProvider(dataLoader: { url in
-            loader.load(url)
+        let provider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+            completion(loader.load(url))
         })
         let request = MarkdownImageRequest(altText: "Minion", source: expectedURL.absoluteString)
 
@@ -1895,13 +1973,35 @@ struct MarkdownEngineAppKitTests {
         #expect(loader.loadedURLs == [expectedURL])
     }
 
+    @Test func appKitURLImageProviderDefersRemoteLoadsThroughAsyncLoader() throws {
+        let expectedURL = try #require(URL(string: "https://octodex.github.com/images/minion.png"))
+        let loader = RecordingAsyncAppKitDataLoader(data: try onePixelPNGData())
+        let provider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+            loader.load(url, completion: completion)
+        })
+        let request = MarkdownImageRequest(altText: "Minion", source: expectedURL.absoluteString)
+        let initialFingerprint = provider.fingerprint()
+
+        #expect(provider.image(for: request) == nil)
+        #expect(provider.image(for: request) == nil)
+        #expect(loader.loadedURLs == [expectedURL])
+        #expect(provider.fingerprint() == initialFingerprint)
+
+        loader.completeNext()
+
+        let image = try #require(provider.image(for: request))
+        #expect(image.size.width > 0)
+        #expect(image.size.height > 0)
+        #expect(provider.fingerprint() != initialFingerprint)
+    }
+
     @Test func appKitWYSIWYGMarkdownImageLoadsURLAndCreatesAttachment() throws {
         let expectedURL = try #require(URL(string: "https://octodex.github.com/images/minion.png"))
         let loader = RecordingAppKitDataLoader(data: try onePixelPNGData())
         let configuration = MarkdownEditorConfiguration(
             services: MarkdownEditorServices(
-                images: URLLoadingEmbeddedImageProvider(dataLoader: { url in
-                    loader.load(url)
+                images: URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+                    completion(loader.load(url))
                 })
             ),
             editingMode: .wysiwyg
@@ -2016,6 +2116,37 @@ private final class RecordingAppKitDataLoader: @unchecked Sendable {
         urls.append(url)
         lock.unlock()
         return data
+    }
+
+    var loadedURLs: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
+    }
+}
+
+private final class RecordingAsyncAppKitDataLoader: @unchecked Sendable {
+    private let data: Data
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private var completions: [@Sendable (Data?) -> Void] = []
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    func load(_ url: URL, completion: @escaping @Sendable (Data?) -> Void) {
+        lock.lock()
+        urls.append(url)
+        completions.append(completion)
+        lock.unlock()
+    }
+
+    func completeNext() {
+        lock.lock()
+        let completion = completions.isEmpty ? nil : completions.removeFirst()
+        lock.unlock()
+        completion?(data)
     }
 
     var loadedURLs: [URL] {

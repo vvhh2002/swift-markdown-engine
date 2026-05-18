@@ -54,6 +54,26 @@ public struct MarkdownEditorBus: Sendable {
     /// `"selectionLocation" as Int`, `"selectionLength" as Int`, and
     /// `"textLength" as Int`.
     public var insertTextDidComplete: Notification.Name?
+    /// Posted by the host UI to move the current editor selection. Expected
+    /// `userInfo["range"] as? NSRange`. Set `userInfo["coordinateSpace"]` to
+    /// `"storage"` to map from Markdown storage coordinates in WYSIWYG mode;
+    /// otherwise the range is interpreted in display coordinates.
+    public var setSelectionRequest: Notification.Name?
+    /// Posted by the engine after handling a set-selection request. Intended
+    /// for host UI diagnostics and automation; user info includes `"applied" as
+    /// `Bool`, `"selectionLocation" as Int`, `"selectionLength" as Int`, and
+    /// `"textLength" as Int`.
+    public var setSelectionDidComplete: Notification.Name?
+    /// Posted by the host UI to simulate an input-method marked text update in
+    /// UI automation. Expected `userInfo["text"] as? String`; optional
+    /// `userInfo["replacementRange"] as? NSRange` overrides the current editor
+    /// selection.
+    public var simulateMarkedTextRequest: Notification.Name?
+    /// Posted by the engine after handling a simulated marked-text request.
+    /// User info includes `"applied" as Bool`, `"beforeSelectionLocation" as
+    /// Int`, `"selectionLocation" as Int`, `"markedLocation" as Int`,
+    /// `"markedLength" as Int`, and `"hasMarkedText" as Bool`.
+    public var simulateMarkedTextDidComplete: Notification.Name?
     /// Posted by the engine after layout/restyle cycles with rendered element
     /// geometry for UI automation. User info includes `"boxes" as String`,
     /// `"reason" as String`, and `"count" as Int`.
@@ -146,6 +166,10 @@ public struct MarkdownEditorBus: Sendable {
         applyTableEditRequest: Notification.Name? = nil,
         insertTextRequest: Notification.Name? = nil,
         insertTextDidComplete: Notification.Name? = nil,
+        setSelectionRequest: Notification.Name? = nil,
+        setSelectionDidComplete: Notification.Name? = nil,
+        simulateMarkedTextRequest: Notification.Name? = nil,
+        simulateMarkedTextDidComplete: Notification.Name? = nil,
         renderedElementBoxesDidChange: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
@@ -172,6 +196,10 @@ public struct MarkdownEditorBus: Sendable {
         self.applyTableEditRequest = applyTableEditRequest
         self.insertTextRequest = insertTextRequest
         self.insertTextDidComplete = insertTextDidComplete
+        self.setSelectionRequest = setSelectionRequest
+        self.setSelectionDidComplete = setSelectionDidComplete
+        self.simulateMarkedTextRequest = simulateMarkedTextRequest
+        self.simulateMarkedTextDidComplete = simulateMarkedTextDidComplete
         self.renderedElementBoxesDidChange = renderedElementBoxesDidChange
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange

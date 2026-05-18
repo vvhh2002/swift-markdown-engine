@@ -252,6 +252,47 @@ final class MarkdownEngineDemoUITests: XCTestCase {
     func testInlineCodeEditStateLifecycle() throws { try runEditStateLifecycle("inlineCode") }
     func testCodeBlockEditStateLifecycle() throws { try runEditStateLifecycle("codeBlock") }
     func testBlockquoteEditStateLifecycle() throws { try runEditStateLifecycle("blockquote") }
+    func testBlockquoteSourceReturnContinuesQuoteAndKeepsCaretOnNewLine() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=blockquote"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        let editCase = try XCTUnwrap(editStateCases.first { $0.identifier == "blockquote" })
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 3),
+            "Blockquote fixture did not load. Value: \(editorValue(editor))"
+        )
+        XCTAssertTrue(
+            exposeSource(for: editCase, in: app, editor: editor),
+            "Blockquote did not enter source edit state. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-lifecycle-select-blockquote-end", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "Blockquote source line-end selection was not applied. Debug: \(editStateDebug(in: app))"
+        )
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "Blockquote source edit state collapsed before Return. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        editor.typeKey(.return, modifierFlags: [])
+        let marker = "LIFECYCLEMOVE"
+        requestLifecycleInsertion(
+            "markdown-action-lifecycle-insert-move",
+            marker: marker,
+            editCase: editCase,
+            in: app,
+            editor: editor
+        )
+
+        XCTAssertTrue(
+            waitForEditorValue(containing: "\n> \(marker)", in: editor, timeout: 3),
+            "Return in active blockquote source did not continue the quote on the next line. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+    }
     func testUnorderedListEditStateLifecycle() throws { try runEditStateLifecycle("unorderedList") }
     func testOrderedListEditStateLifecycle() throws { try runEditStateLifecycle("orderedList") }
     func testTaskListEditStateLifecycle() throws { try runEditStateLifecycle("taskList") }
@@ -259,6 +300,12 @@ final class MarkdownEngineDemoUITests: XCTestCase {
     func testImageEditStateLifecycle() throws { try runEditStateLifecycle("image") }
     func testHorizontalRuleEditStateLifecycle() throws { try runEditStateLifecycle("horizontalRule") }
     func testMermaidEditStateLifecycle() throws { try runEditStateLifecycle("mermaid") }
+
+    func testEditStateMarkedTextDoesNotMoveCaretOrCollapseSource() throws {
+        for editCase in editStateCases {
+            try runEditStateMarkedTextStability(editCase)
+        }
+    }
 
     private func runEditStateLifecycle(_ identifier: String) throws {
         guard let editCase = editStateCases.first(where: { $0.identifier == identifier }) else {
@@ -357,6 +404,49 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             editor: editor
         )
         XCTAssertTrue(exitSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not exit source edit state after mouse cursor movement")
+    }
+
+    private func runEditStateMarkedTextStability(_ editCase: EditStateCase) throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=\(editCase.identifier)"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(editCase.title)")
+        XCTAssertTrue(
+            waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 3),
+            "\(editCase.title) fixture did not load. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertTrue(
+            exposeSource(for: editCase, in: app, editor: editor),
+            "\(editCase.title) did not enter source edit state before marked text. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-lifecycle-select-ime-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "\(editCase.title) IME target selection was not applied before marked text. Debug: \(editStateDebug(in: app))"
+        )
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "\(editCase.title) source edit state collapsed after selecting the IME target. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-lifecycle-simulate-ime", in: app).click()
+        let debug = try waitForMarkedTextCompletion(in: app, timeout: 2)
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "\(editCase.title) source edit state collapsed while marked text was active. Value: \(editorValue(editor)) Debug: \(debug) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        let before = try XCTUnwrap(lifecyclePair(named: "before", in: debug), "\(editCase.title) missing before selection in debug: \(debug)")
+        let selection = try XCTUnwrap(lifecyclePair(named: "selection", in: debug), "\(editCase.title) missing selection in debug: \(debug)")
+        let marked = try XCTUnwrap(lifecyclePair(named: "marked", in: debug), "\(editCase.title) missing marked range in debug: \(debug)")
+        XCTAssertTrue(debug.contains("hasMarked=true"), "\(editCase.title) did not keep a marked-text range. Debug: \(debug)")
+        XCTAssertEqual(marked.location, before.location, "\(editCase.title) marked range started away from the pre-IME caret. Debug: \(debug)")
+        XCTAssertEqual(marked.length, 1, "\(editCase.title) marked text length should match the simulated single CJK character. Debug: \(debug)")
+        XCTAssertEqual(selection.location, marked.location + marked.length, "\(editCase.title) caret jumped away from the marked text. Debug: \(debug)")
+        XCTAssertEqual(selection.length, 0, "\(editCase.title) marked-text caret unexpectedly selected content. Debug: \(debug)")
     }
 
     private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
@@ -763,6 +853,39 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return editStateDebug(in: app).contains("completed applied=true")
+    }
+
+    private func waitForEditStateDebug(containing marker: String, in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if editStateDebug(in: app).contains(marker) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return editStateDebug(in: app).contains(marker)
+    }
+
+    private func waitForMarkedTextCompletion(in app: XCUIApplication, timeout: TimeInterval) throws -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastValue = editStateDebug(in: app)
+        repeat {
+            lastValue = editStateDebug(in: app)
+            if lastValue.contains("marked completed applied=true") {
+                return lastValue
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        XCTFail("Marked-text simulation did not complete. Last debug: \(lastValue)")
+        return lastValue
+    }
+
+    private func lifecyclePair(named name: String, in rawValue: String) -> (location: Int, length: Int)? {
+        guard let range = rawValue.range(of: "\(name)=") else { return nil }
+        let token = rawValue[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+        let parts = token.split(separator: ",").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return (parts[0], parts[1])
     }
 
     private func editorValue(_ editor: XCUIElement) -> String {

@@ -124,12 +124,64 @@ extension NativeTextViewCoordinator {
         postInsertTextCompletion(applied: applied, textView: tv)
     }
 
+    @objc func handleSetSelectionNotification(_ notification: Notification) {
+        guard let tv = textView,
+              let requestedRange = notification.userInfo?["range"] as? NSRange else {
+            return
+        }
+
+        let displayRange: NSRange
+        if notification.userInfo?["coordinateSpace"] as? String == "storage",
+           configuration.editingMode == .wysiwyg,
+           let currentState = displayState,
+           currentState.mode == .wysiwyg {
+            displayRange = currentState.displayRange(forStorageRange: requestedRange)
+        } else {
+            displayRange = requestedRange
+        }
+
+        let selection = safeRange(displayRange, inLength: (tv.string as NSString).length)
+        tv.window?.makeFirstResponder(tv)
+        tv.setSelectedRange(selection)
+        textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
+        postSetSelectionCompletion(applied: true, textView: tv)
+    }
+
+    @objc func handleSimulateMarkedTextNotification(_ notification: Notification) {
+        guard let tv = textView else { return }
+        let displayTextLength = (tv.string as NSString).length
+        let beforeSelection = safeRange(tv.selectedRange(), inLength: displayTextLength)
+        let replacementRange = safeRange(
+            notification.userInfo?["replacementRange"] as? NSRange ?? beforeSelection,
+            inLength: displayTextLength
+        )
+        let markedText = (notification.userInfo?["text"] as? String).flatMap { value in
+            value.isEmpty ? nil : value
+        } ?? "拼"
+        let markedLength = (markedText as NSString).length
+        let markedSelection = safeRange(
+            notification.userInfo?["selectedRange"] as? NSRange ?? NSRange(location: markedLength, length: 0),
+            inLength: markedLength
+        )
+
+        tv.window?.makeFirstResponder(tv)
+        tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)
+        textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
+        postSimulateMarkedTextCompletion(applied: true, beforeSelection: beforeSelection, textView: tv)
+    }
+
     @objc func handleAppearanceChange(_ notification: Notification) {
         guard let tv = textView else { return }
         // Only react if the notification came from our own text view or from nil (system-wide)
         if let sender = notification.object as? NSTextView, sender !== tv {
             return
         }
+        let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
+        restyleTextView(tv, paragraphCandidates: [fullRange])
+    }
+
+    @objc func handleImageProviderChange(_ notification: Notification) {
+        guard let tv = textView else { return }
         let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
         restyleTextView(tv, paragraphCandidates: [fullRange])
     }
@@ -167,6 +219,42 @@ extension NativeTextViewCoordinator {
                 "applied": applied,
                 "selectionLocation": selection.location,
                 "selectionLength": selection.length,
+                "textLength": (textView.string as NSString).length
+            ]
+        )
+    }
+
+    private func postSetSelectionCompletion(applied: Bool, textView: NSTextView) {
+        guard let name = configuration.services.bus.setSelectionDidComplete else { return }
+        let selection = textView.selectedRange()
+        NotificationCenter.default.post(
+            name: name,
+            object: textView,
+            userInfo: [
+                "applied": applied,
+                "selectionLocation": selection.location,
+                "selectionLength": selection.length,
+                "textLength": (textView.string as NSString).length
+            ]
+        )
+    }
+
+    private func postSimulateMarkedTextCompletion(applied: Bool, beforeSelection: NSRange, textView: NSTextView) {
+        guard let name = configuration.services.bus.simulateMarkedTextDidComplete else { return }
+        let selection = textView.selectedRange()
+        let markedRange = textView.markedRange()
+        NotificationCenter.default.post(
+            name: name,
+            object: textView,
+            userInfo: [
+                "applied": applied,
+                "beforeSelectionLocation": beforeSelection.location,
+                "beforeSelectionLength": beforeSelection.length,
+                "selectionLocation": selection.location,
+                "selectionLength": selection.length,
+                "markedLocation": markedRange.location,
+                "markedLength": markedRange.length,
+                "hasMarkedText": textView.hasMarkedText(),
                 "textLength": (textView.string as NSString).length
             ]
         )
