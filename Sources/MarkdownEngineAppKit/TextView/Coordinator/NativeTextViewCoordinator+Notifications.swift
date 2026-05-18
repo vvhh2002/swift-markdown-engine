@@ -163,11 +163,54 @@ extension NativeTextViewCoordinator {
             notification.userInfo?["selectedRange"] as? NSRange ?? NSRange(location: markedLength, length: 0),
             inLength: markedLength
         )
+        let shouldCommit = notification.userInfo?["commit"] as? Bool ?? false
 
         tv.window?.makeFirstResponder(tv)
+        let applied: Bool
+        let commitLength = (markedText as NSString).length
+        let commitDisplayRange = replacementRange
+        let commitStorageRange: NSRange?
+        if configuration.editingMode == .wysiwyg,
+           let currentState = displayState,
+           currentState.mode == .wysiwyg {
+            commitStorageRange = safeRange(
+                currentState.storageRange(forDisplayRange: commitDisplayRange),
+                inLength: (currentState.storage as NSString).length
+            )
+        } else {
+            commitStorageRange = nil
+        }
+
         tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)
+        if shouldCommit {
+            if let commitStorageRange {
+                applied = applyWYSIWYGStorageEdit(
+                    MarkdownTextEdit(
+                        range: commitStorageRange,
+                        replacement: markedText,
+                        selectedRange: NSRange(location: commitStorageRange.location + commitLength, length: 0)
+                    ),
+                    to: tv,
+                    checksShouldChange: false,
+                    actionName: "Commit Marked Text"
+                )
+            } else {
+                applied = applySourceTextEdit(
+                    MarkdownTextEdit(
+                        range: commitDisplayRange,
+                        replacement: markedText,
+                        selectedRange: NSRange(location: commitDisplayRange.location + commitLength, length: 0)
+                    ),
+                    to: tv,
+                    checksShouldChange: false,
+                    actionName: "Commit Marked Text"
+                )
+            }
+        } else {
+            applied = true
+        }
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
-        postSimulateMarkedTextCompletion(applied: true, beforeSelection: beforeSelection, textView: tv)
+        postSimulateMarkedTextCompletion(applied: applied, committed: shouldCommit, beforeSelection: beforeSelection, textView: tv)
     }
 
     @objc func handleAppearanceChange(_ notification: Notification) {
@@ -239,7 +282,12 @@ extension NativeTextViewCoordinator {
         )
     }
 
-    private func postSimulateMarkedTextCompletion(applied: Bool, beforeSelection: NSRange, textView: NSTextView) {
+    private func postSimulateMarkedTextCompletion(
+        applied: Bool,
+        committed: Bool = false,
+        beforeSelection: NSRange,
+        textView: NSTextView
+    ) {
         guard let name = configuration.services.bus.simulateMarkedTextDidComplete else { return }
         let selection = textView.selectedRange()
         let markedRange = textView.markedRange()
@@ -255,6 +303,7 @@ extension NativeTextViewCoordinator {
                 "markedLocation": markedRange.location,
                 "markedLength": markedRange.length,
                 "hasMarkedText": textView.hasMarkedText(),
+                "committed": committed,
                 "textLength": (textView.string as NSString).length
             ]
         )

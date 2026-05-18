@@ -21,6 +21,10 @@ struct ContentView: View {
     private var isCaretCenteringUITest: Bool {
         ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering")
     }
+    private var isEmptyLineInputUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-empty-line-input")
+            || ProcessInfo.processInfo.arguments.contains("--ui-testing-empty-line-between-elements-input")
+    }
     private var editStateLifecycleCaseIdentifier: String? {
         ProcessInfo.processInfo.arguments
             .first { $0.hasPrefix("--ui-testing-edit-state-case=") }?
@@ -33,7 +37,7 @@ struct ContentView: View {
             .replacingOccurrences(of: "--ui-testing-delete-previous-case=", with: "")
     }
     private var isEditStateLifecycleUITest: Bool {
-        editStateLifecycleCaseIdentifier != nil
+        editStateLifecycleCaseIdentifier != nil || isEmptyLineInputUITest
     }
     private var isDeletePreviousElementUITest: Bool {
         deletePreviousElementCaseIdentifier != nil
@@ -108,8 +112,9 @@ struct ContentView: View {
             let markedLocation = notification.userInfo?["markedLocation"] as? Int ?? -1
             let markedLength = notification.userInfo?["markedLength"] as? Int ?? -1
             let hasMarkedText = notification.userInfo?["hasMarkedText"] as? Bool ?? false
+            let committed = notification.userInfo?["committed"] as? Bool ?? false
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
-            editStateLifecycleDebug = "Edit lifecycle: marked completed applied=\(applied) before=\(beforeLocation),\(beforeLength) selection=\(location),\(length) marked=\(markedLocation),\(markedLength) hasMarked=\(hasMarkedText) length=\(textLength)"
+            editStateLifecycleDebug = "Edit lifecycle: marked completed applied=\(applied) before=\(beforeLocation),\(beforeLength) selection=\(location),\(length) marked=\(markedLocation),\(markedLength) hasMarked=\(hasMarkedText) committed=\(committed) length=\(textLength)"
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.renderedElementBoxesDidChange)) { notification in
             guard isEditStateLifecycleUITest else { return }
@@ -192,8 +197,15 @@ struct ContentView: View {
                             lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
                             lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
                             lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
-                            markedTextTargetSelectionButton
+                            if isEmptyLineInputUITest {
+                                emptyLineTargetSelectionButton
+                            } else {
+                                markedTextTargetSelectionButton
+                            }
                             markedTextButton
+                            if isEmptyLineInputUITest {
+                                committedMarkedTextButton
+                            }
                             if editStateLifecycleCaseIdentifier == "blockquote" {
                                 blockquoteEndSelectionButton
                             }
@@ -208,6 +220,16 @@ struct ContentView: View {
                             .accessibilityLabel(deletePreviousStorageDebugText)
                             .accessibilityValue(deletePreviousStorageDebugText)
                             .accessibilityIdentifier("markdown-demo-delete-previous-debug")
+                    }
+
+                    if isEmptyLineInputUITest {
+                        Text(emptyLineStorageDebugText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(emptyLineStorageDebugText)
+                            .accessibilityValue(emptyLineStorageDebugText)
+                            .accessibilityIdentifier("markdown-demo-empty-line-debug")
                     }
                 }
 
@@ -281,6 +303,28 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-action-lifecycle-simulate-ime")
     }
 
+    private var committedMarkedTextButton: some View {
+        Button("IME Commit") {
+            editStateLifecycleDebug = "Edit lifecycle: requested marked text commit"
+            NotificationCenter.default.post(
+                name: DemoMarkdownFixture.editStateMarkedTextRequest,
+                object: nil,
+                userInfo: [
+                    "text": "拼",
+                    "commit": true
+                ]
+            )
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-simulate-ime-commit")
+    }
+
+    private var emptyLineTargetSelectionButton: some View {
+        Button("Empty Line") {
+            requestEmptyLineTargetSelection()
+        }
+        .accessibilityIdentifier("markdown-action-empty-line-select-target")
+    }
+
     private var deletePreviousTargetSelectionButton: some View {
         Button("Delete Target") {
             requestDeletePreviousTargetSelection()
@@ -339,6 +383,25 @@ struct ContentView: View {
         )
     }
 
+    private func requestEmptyLineTargetSelection() {
+        let nsText = text as NSString
+        let range = nsText.range(of: "\n\n")
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: empty line missing"
+            return
+        }
+        let target = NSRange(location: range.location + 1, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Empty Line selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
     private func requestDeletePreviousTargetSelection() {
         let nsText = text as NSString
         let range = nsText.range(of: DemoMarkdownFixture.deletePreviousTargetLine)
@@ -364,6 +427,10 @@ struct ContentView: View {
 
     private var deletePreviousStorageDebugText: String {
         "Delete previous: text=\(escapedDebugText(text))"
+    }
+
+    private var emptyLineStorageDebugText: String {
+        "Empty line input: text=\(escapedDebugText(text))"
     }
 
     private func escapedDebugText(_ value: String) -> String {
@@ -562,6 +629,8 @@ private enum DemoMarkdownFixture {
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")
     static let deletePreviousTargetLine = "DELETE_BACKSPACE_TARGET"
     static let deletePreviousAfterLine = "After delete previous"
+    static let emptyLineInputBeforeLine = "Before empty line input"
+    static let emptyLineInputAfterLine = "After empty line input"
 
     static func startupDocument(for arguments: [String]) -> String {
         if let fixture = uiTestingFixture(for: arguments) {
@@ -644,6 +713,24 @@ private enum DemoMarkdownFixture {
     static let caretCenteringDocument = (1...90)
         .map { String(format: "Caret centering fixture line %03d", $0) }
         .joined(separator: "\n")
+
+    static let emptyLineInputDocument = """
+    \(emptyLineInputBeforeLine)
+
+    \(emptyLineInputAfterLine)
+    """
+
+    static func emptyLineBetweenElementsInputDocument(beforeIdentifier: String, afterIdentifier: String) -> String? {
+        guard let beforeSource = editStateSource(for: beforeIdentifier),
+              let afterSource = editStateSource(for: afterIdentifier) else {
+            return nil
+        }
+        return """
+        \(beforeSource)
+
+        \(afterSource)
+        """
+    }
 
     static func editStateSource(for identifier: String) -> String? {
         switch identifier {
@@ -762,6 +849,25 @@ private enum DemoMarkdownFixture {
         }
         if arguments.contains("--ui-testing-caret-centering") {
             return (caretCenteringDocument, "Ready")
+        }
+        if arguments.contains("--ui-testing-empty-line-input") {
+            return (emptyLineInputDocument, "Empty Line Input Fixture")
+        }
+        if arguments.contains("--ui-testing-empty-line-between-elements-input") {
+            let beforeIdentifier = argumentValue(
+                in: arguments,
+                prefix: "--ui-testing-empty-line-between-elements-before="
+            ) ?? "heading1"
+            let afterIdentifier = argumentValue(
+                in: arguments,
+                prefix: "--ui-testing-empty-line-between-elements-after="
+            ) ?? "blockquote"
+            if let document = emptyLineBetweenElementsInputDocument(
+                beforeIdentifier: beforeIdentifier,
+                afterIdentifier: afterIdentifier
+            ) {
+                return (document, "Empty Line Between Elements Input Fixture")
+            }
         }
         if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-delete-previous-case="),
            let document = deletePreviousElementDocument(for: identifier) {

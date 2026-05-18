@@ -52,7 +52,28 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         EditStateCase(identifier: "horizontalRule", title: "Horizontal Rule", renderedProbe: "Before edit lifecycle", sourceProbe: "---", hiddenSourceProbe: "---", activationOffsets: [CGVector(dx: 0.45, dy: 0.16), CGVector(dx: 0.25, dy: 0.18)], keyboardMoveKey: XCUIKeyboardKey.rightArrow),
         EditStateCase(identifier: "mermaid", title: "Mermaid", renderedProbe: "Lifecycle", sourceProbe: "```mermaid", hiddenSourceProbe: "```mermaid", activationOffsets: [CGVector(dx: 0.30, dy: 0.18), CGVector(dx: 0.48, dy: 0.23)])
     ]
+    private let emptyLineBetweenElementCombinations: [EmptyLineBetweenElementCombination] = [
+        EmptyLineBetweenElementCombination(beforeIdentifier: "heading1", afterIdentifier: "heading2"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "heading2", afterIdentifier: "bold"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "bold", afterIdentifier: "italic"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "italic", afterIdentifier: "strikethrough"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "strikethrough", afterIdentifier: "link"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "link", afterIdentifier: "wikiLink"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "wikiLink", afterIdentifier: "inlineCode"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "inlineCode", afterIdentifier: "blockquote"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "blockquote", afterIdentifier: "unorderedList"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "unorderedList", afterIdentifier: "orderedList"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "orderedList", afterIdentifier: "taskList"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "taskList", afterIdentifier: "table"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "table", afterIdentifier: "image"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "image", afterIdentifier: "horizontalRule"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "horizontalRule", afterIdentifier: "codeBlock"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "codeBlock", afterIdentifier: "mermaid"),
+        EmptyLineBetweenElementCombination(beforeIdentifier: "mermaid", afterIdentifier: "heading1")
+    ]
     private let deletePreviousTargetLine = "DELETE_BACKSPACE_TARGET"
+    private let emptyLineBeforeLine = "Before empty line input"
+    private let emptyLineAfterLine = "After empty line input"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -341,6 +362,174 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         }
     }
 
+    func testPlainInputOnEmptyLineInsertsAtCaret() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-empty-line-input"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEmptyLineFixtureLoaded(in: editor, timeout: 3),
+            "Empty-line fixture did not load. Value: \(editorValue(editor))"
+        )
+
+        lifecycleActionButton("markdown-action-empty-line-select-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "Empty-line target selection was not applied. Debug: \(editStateDebug(in: app))"
+        )
+
+        let marker = "EMPTYLINEPLAIN"
+        pasteText(marker, in: app, focusedElement: editor)
+        XCTAssertTrue(
+            waitForEditorValue(containing: marker, in: editor, timeout: 3),
+            "Plain input did not land on the empty line. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))"
+        )
+        XCTAssertTrue(
+            editorValue(editor).contains(emptyLineValue(withInsertedText: marker)),
+            "Plain input landed away from the empty line. Value: \(editorValue(editor))"
+        )
+    }
+
+    func testMarkedTextInputOnEmptyLineKeepsCaretAtMarkedText() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-empty-line-input"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEmptyLineFixtureLoaded(in: editor, timeout: 3),
+            "Empty-line fixture did not load. Value: \(editorValue(editor))"
+        )
+
+        lifecycleActionButton("markdown-action-empty-line-select-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "Empty-line target selection was not applied before marked text. Debug: \(editStateDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-lifecycle-simulate-ime", in: app).click()
+        let debug = try waitForMarkedTextCompletion(in: app, timeout: 2)
+        let markedText = "拼"
+        XCTAssertTrue(
+            waitForEditorValue(containing: markedText, in: editor, timeout: 3),
+            "Marked text did not appear on the empty line. Value: \(editorValue(editor)) Debug: \(debug)"
+        )
+        XCTAssertTrue(
+            editorValue(editor).contains(emptyLineValue(withInsertedText: markedText)),
+            "Marked text landed away from the empty line. Value: \(editorValue(editor)) Debug: \(debug)"
+        )
+
+        let beforeSelection = try XCTUnwrap(lifecyclePair(named: "before", in: debug), "Missing pre-IME selection in debug: \(debug)")
+        let selection = try XCTUnwrap(lifecyclePair(named: "selection", in: debug), "Missing post-IME selection in debug: \(debug)")
+        let marked = try XCTUnwrap(lifecyclePair(named: "marked", in: debug), "Missing marked range in debug: \(debug)")
+        XCTAssertTrue(debug.contains("hasMarked=true"), "Empty-line marked text was not kept as marked text. Debug: \(debug)")
+        XCTAssertEqual(marked.location, beforeSelection.location, "Marked text did not start at the empty-line caret. Debug: \(debug)")
+        XCTAssertEqual(marked.length, (markedText as NSString).length, "Marked range length does not match the simulated IME text. Debug: \(debug)")
+        XCTAssertEqual(selection.location, marked.location + marked.length, "Caret jumped away from the marked text on the empty line. Debug: \(debug)")
+        XCTAssertEqual(selection.length, 0, "Marked-text input unexpectedly selected content on the empty line. Debug: \(debug)")
+    }
+
+    func testPlainInputOnEmptyLineBetweenElementsInsertsAtCaret() throws {
+        for combination in emptyLineBetweenElementCombinations {
+            try runPlainInputOnEmptyLineBetweenElements(combination)
+        }
+    }
+
+    func testMarkedTextInputOnEmptyLineBetweenElementsKeepsCaretAtMarkedText() throws {
+        for combination in emptyLineBetweenElementCombinations {
+            try runMarkedTextInputOnEmptyLineBetweenElements(combination)
+        }
+    }
+
+    private func runPlainInputOnEmptyLineBetweenElements(_ combination: EmptyLineBetweenElementCombination) throws {
+        let beforeCase = try editStateCase(identifier: combination.beforeIdentifier)
+        let afterCase = try editStateCase(identifier: combination.afterIdentifier)
+        let context = "\(beforeCase.title) -> \(afterCase.title)"
+        let app = launchDemo(extraArguments: emptyLineBetweenElementsArguments(for: combination))
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEmptyLineBetweenElementsFixtureLoaded(between: beforeCase, and: afterCase, in: app, timeout: 3),
+            "\(context) empty-line-between-elements fixture did not load. Value: \(editorValue(editor)) Debug: \(emptyLineDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-empty-line-select-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "\(context) empty-line-between-elements target selection was not applied. Debug: \(editStateDebug(in: app))"
+        )
+
+        let marker = " LIFECYCLETEXT "
+        lifecycleActionButton("markdown-action-lifecycle-insert-text", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "completed applied=true", in: app, timeout: 2),
+            "\(context) plain insert did not complete. Debug: \(editStateDebug(in: app))"
+        )
+        XCTAssertTrue(
+            waitForEditorValue(containing: marker, in: editor, timeout: 3),
+            "\(context) plain input did not land in the editor between elements. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))"
+        )
+        let storageDebug = try XCTUnwrap(
+            waitForEmptyLineDebug(containing: marker, in: app, timeout: 3),
+            "\(context) empty-line storage debug did not include plain input. Debug: \(emptyLineDebug(in: app))"
+        )
+        XCTAssertTrue(
+            emptyLineDebug(storageDebug, contains: marker, between: beforeCase, and: afterCase),
+            "\(context) plain input landed away from the empty line between elements. Debug: \(storageDebug)"
+        )
+    }
+
+    private func runMarkedTextInputOnEmptyLineBetweenElements(_ combination: EmptyLineBetweenElementCombination) throws {
+        let beforeCase = try editStateCase(identifier: combination.beforeIdentifier)
+        let afterCase = try editStateCase(identifier: combination.afterIdentifier)
+        let context = "\(beforeCase.title) -> \(afterCase.title)"
+        let app = launchDemo(extraArguments: emptyLineBetweenElementsArguments(for: combination))
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEmptyLineBetweenElementsFixtureLoaded(between: beforeCase, and: afterCase, in: app, timeout: 3),
+            "\(context) empty-line-between-elements fixture did not load. Value: \(editorValue(editor)) Debug: \(emptyLineDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-empty-line-select-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "\(context) empty-line-between-elements target selection was not applied before marked text. Debug: \(editStateDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-lifecycle-simulate-ime-commit", in: app).click()
+        let debug = try waitForMarkedTextCompletion(in: app, timeout: 2)
+        let markedText = "拼"
+        XCTAssertTrue(debug.contains("committed=true"), "\(context) marked text was not committed. Debug: \(debug)")
+        XCTAssertTrue(
+            waitForEditorValue(containing: markedText, in: editor, timeout: 3),
+            "\(context) marked text did not appear between elements. Value: \(editorValue(editor)) Debug: \(debug)"
+        )
+        let storageDebug = try XCTUnwrap(
+            waitForEmptyLineDebug(containing: markedText, in: app, timeout: 3),
+            "\(context) empty-line storage debug did not include marked text. Debug: \(emptyLineDebug(in: app))"
+        )
+        XCTAssertTrue(
+            emptyLineDebug(storageDebug, contains: markedText, between: beforeCase, and: afterCase),
+            "\(context) marked text landed away from the empty line between elements. Value: \(editorValue(editor)) Debug: \(storageDebug)"
+        )
+
+        let beforeSelection = try XCTUnwrap(lifecyclePair(named: "before", in: debug), "Missing pre-IME selection in debug: \(debug)")
+        let selection = try XCTUnwrap(lifecyclePair(named: "selection", in: debug), "Missing post-IME selection in debug: \(debug)")
+        XCTAssertTrue(debug.contains("hasMarked=false"), "\(context) marked text was still active after commit. Debug: \(debug)")
+        XCTAssertEqual(selection.location, beforeSelection.location + (markedText as NSString).length, "\(context) caret jumped away after committing marked text between elements. Debug: \(debug)")
+        XCTAssertEqual(selection.length, 0, "\(context) committed marked text unexpectedly selected content between elements. Debug: \(debug)")
+    }
+
     private func runEditStateLifecycle(_ identifier: String) throws {
         guard let editCase = editStateCases.first(where: { $0.identifier == identifier }) else {
             XCTFail("Missing edit-state fixture \(identifier)")
@@ -609,6 +798,15 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return element.label
     }
 
+    private func emptyLineDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-empty-line-debug"]
+        guard element.exists else { return "<missing>" }
+        if let value = element.value as? String, !value.isEmpty {
+            return value
+        }
+        return element.label
+    }
+
     private func clearSystemWarningIfPresent() {
         let notificationCenter = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
         let warning = notificationCenter.dialogs["警告"].firstMatch
@@ -668,6 +866,82 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return !editorValue(editor).contains(unexpected)
+    }
+
+    private func waitForEmptyLineFixtureLoaded(in editor: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let value = editorValue(editor)
+            if value.contains("\(emptyLineBeforeLine)\n\n\(emptyLineAfterLine)") {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return editorValue(editor).contains("\(emptyLineBeforeLine)\n\n\(emptyLineAfterLine)")
+    }
+
+    private func emptyLineValue(withInsertedText insertedText: String) -> String {
+        "\(emptyLineBeforeLine)\n\(insertedText)\n\(emptyLineAfterLine)"
+    }
+
+    private func waitForEmptyLineBetweenElementsFixtureLoaded(
+        between beforeCase: EditStateCase,
+        and afterCase: EditStateCase,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let value = emptyLineDebug(in: app)
+            if value.contains(beforeCase.sourceProbe)
+                && value.contains(afterCase.sourceProbe)
+                && value.contains("\\n\\n") {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        let value = emptyLineDebug(in: app)
+        return value.contains(beforeCase.sourceProbe)
+            && value.contains(afterCase.sourceProbe)
+            && value.contains("\\n\\n")
+    }
+
+    private func emptyLineDebug(
+        _ debug: String,
+        contains insertedText: String,
+        between beforeCase: EditStateCase,
+        and afterCase: EditStateCase
+    ) -> Bool {
+        let nsDebug = debug as NSString
+        let beforeRange = nsDebug.range(of: beforeCase.sourceProbe)
+        let insertedRange = nsDebug.range(of: insertedText)
+        guard beforeRange.location != NSNotFound,
+              insertedRange.location != NSNotFound,
+              beforeRange.location < insertedRange.location else {
+            return false
+        }
+        let afterSearchRange = NSRange(
+            location: NSMaxRange(insertedRange),
+            length: max(0, nsDebug.length - NSMaxRange(insertedRange))
+        )
+        let afterRange = nsDebug.range(of: afterCase.sourceProbe, options: [], range: afterSearchRange)
+        return afterRange.location != NSNotFound
+            && debug.contains("\\n\(insertedText)\\n")
+    }
+
+    private func editStateCase(identifier: String) throws -> EditStateCase {
+        try XCTUnwrap(
+            editStateCases.first { $0.identifier == identifier },
+            "Missing edit-state case \(identifier)"
+        )
+    }
+
+    private func emptyLineBetweenElementsArguments(for combination: EmptyLineBetweenElementCombination) -> [String] {
+        [
+            "--ui-testing-empty-line-between-elements-input",
+            "--ui-testing-empty-line-between-elements-before=\(combination.beforeIdentifier)",
+            "--ui-testing-empty-line-between-elements-after=\(combination.afterIdentifier)"
+        ]
     }
 
     private func exposeSource(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
@@ -1044,6 +1318,30 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return nil
     }
 
+    private func waitForEmptyLineDebug(
+        containing expected: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> String? {
+        let element = app.descendants(matching: .any)["markdown-demo-empty-line-debug"]
+        guard element.waitForExistence(timeout: min(2, max(0.05, timeout))) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastValue = emptyLineDebug(in: app)
+        repeat {
+            lastValue = emptyLineDebug(in: app)
+            if lastValue.contains(expected) {
+                return lastValue
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        lastValue = emptyLineDebug(in: app)
+        if lastValue.contains(expected) {
+            return lastValue
+        }
+        return nil
+    }
+
     private func waitForMarkedTextCompletion(in app: XCUIApplication, timeout: TimeInterval) throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var lastValue = editStateDebug(in: app)
@@ -1198,6 +1496,11 @@ final class MarkdownEngineDemoUITests: XCTestCase {
 private struct DemoFeature {
     let identifier: String
     let title: String
+}
+
+private struct EmptyLineBetweenElementCombination {
+    let beforeIdentifier: String
+    let afterIdentifier: String
 }
 
 private struct EditStateCase {
