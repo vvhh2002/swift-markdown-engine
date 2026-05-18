@@ -584,7 +584,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.didMarkdownInsertTableRowBelow(nil)
 
         #expect(storageText.contains("|  |  |"))
-        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+        #expect(textView.string == storageText)
         #expect(textView.selectedRange().length == 0)
     }
 
@@ -611,7 +611,7 @@ struct MarkdownEngineAppKitTests {
 
         #expect(coordinator.applyTaskCheckboxToggle(displayRange: textView.selectedRange(), in: textView))
         #expect(storageText == "- [x] todo")
-        #expect(textView.string == "\(MarkdownDisplayService.checkedTaskCharacter) todo")
+        #expect(textView.string == storageText)
     }
 
     @MainActor
@@ -644,7 +644,7 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText == "- [ ] todo")
-        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+        #expect(textView.string == storageText)
     }
 
     @MainActor
@@ -704,7 +704,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.handleInlineCodeNotification(Notification(name: Notification.Name("inline-code.edit")))
 
         #expect(storageText == "`code`")
-        #expect(textView.string == "code")
+        #expect(textView.string == storageText)
     }
 
     @MainActor
@@ -737,7 +737,7 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText == "```swift\nlet value = 1\n```")
-        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+        #expect(textView.string == storageText)
     }
 
     @MainActor
@@ -770,7 +770,7 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText == "[OpenAI](https://openai.com)")
-        #expect(textView.string == "OpenAI")
+        #expect(textView.string == storageText)
 
         coordinator.handleLinkNotification(Notification(
             name: Notification.Name("link.edit"),
@@ -814,7 +814,7 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText == "[[Node|node-id]]")
-        #expect(textView.string == "Node")
+        #expect(textView.string == "[[Node]]")
 
         coordinator.handleWikiLinkNotification(Notification(
             name: Notification.Name("wiki-link.edit"),
@@ -925,7 +925,7 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText.contains("| :--- | :---: |"))
-        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+        #expect(textView.string == storageText)
     }
 
     @MainActor
@@ -1225,6 +1225,93 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionOpensWysiwygInlineSourceForEditing() throws {
+        var storageText = "Before **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|node-id]] `code` After"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let textView = NSTextView()
+        let cases = [
+            (display: "bold", expectedSource: "**bold**"),
+            (display: "italic", expectedSource: "*italic*"),
+            (display: "gone", expectedSource: "~~gone~~"),
+            (display: "site", expectedSource: "[site](https://example.com)"),
+            (display: "Node", expectedSource: "[[Node]]"),
+            (display: "code", expectedSource: "`code`")
+        ]
+
+        for item in cases {
+            let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+            coordinator.displayState = state
+            coordinator.activeTokenIndices = []
+            coordinator.previousActiveTokenIndices = []
+            coordinator.lastSyncedText = storageText
+            textView.string = state.display
+            textView.setSelectedRange((state.display as NSString).range(of: item.display))
+
+            coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+            #expect(textView.string.contains(item.expectedSource))
+            #expect(!textView.string.contains("node-id"))
+            #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        }
+    }
+
+    @MainActor
+    @Test func appKitSelectionOpensWysiwygImageSourceForEditing() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let textView = NSTextView()
+        let cases = [
+            "![Alt](https://example.com/image.png)",
+            "![[Diagram|11111111-2222-3333-4444-555555555555|120]]"
+        ]
+
+        for source in cases {
+            storageText = "Before \(source) After"
+            let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+            coordinator.displayState = state
+            coordinator.activeTokenIndices = []
+            coordinator.previousActiveTokenIndices = []
+            coordinator.lastSyncedText = storageText
+            textView.string = state.display
+            let imageRange = (state.display as NSString).range(of: MarkdownDisplayService.objectReplacementCharacter)
+            try #require(imageRange.location != NSNotFound)
+            textView.setSelectedRange(imageRange)
+
+            coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+            #expect(textView.string.contains(source))
+            #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+
+            let selectedAfterActivation = textView.selectedRange()
+            textView.setSelectedRange(NSRange(location: max(0, selectedAfterActivation.location - 1), length: 0))
+            coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+            #expect(textView.string.contains(source))
+            #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        }
+    }
+
+    @MainActor
     @Test func appKitCodeBlockActivationKeepsCaretInsideOpenedSourceBlock() throws {
         var storageText = "Before\n\n``` js\nvar foo = function (bar) {\n  return bar++;\n};\n```\n\nAfter"
         var isWikiLinkActive = false
@@ -1295,6 +1382,130 @@ struct MarkdownEngineAppKitTests {
         #expect(codeStart.location != NSNotFound)
         #expect(afterRange.location != NSNotFound)
         #expect(selectedLocation >= codeStart.location)
+        #expect(selectedLocation < afterRange.location)
+    }
+
+    @MainActor
+    @Test func appKitHorizontalRuleActivationExpandsSourceForEditing() throws {
+        var storageText = "Before\n\n---\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let atomRange = try #require(state.mergedDisplayRange(
+            intersectingStorageRange: NSRange(location: 8, length: 3)
+        ))
+        #expect(textView.string.contains(MarkdownDisplayService.objectReplacementCharacter))
+        #expect(!textView.string.contains("---"))
+
+        let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
+            displayRange: NSRange(location: atomRange.location, length: 0),
+            in: textView
+        )
+
+        #expect(activated)
+        #expect(textView.string.contains("---"))
+        #expect(!textView.string.contains(MarkdownDisplayService.objectReplacementCharacter))
+        let ruleRange = (textView.string as NSString).range(of: "---")
+        #expect(ruleRange.location != NSNotFound)
+        #expect(textView.selectedRange().location >= ruleRange.location)
+        #expect(textView.selectedRange().location <= NSMaxRange(ruleRange))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+    }
+
+    @MainActor
+    @Test func appKitSelectionOpensWysiwygTaskListSourceForEditing() throws {
+        var storageText = "Before\n\n- [x] Done task\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        #expect(textView.string.contains(MarkdownDisplayService.checkedTaskCharacter))
+        #expect(!textView.string.contains("- [x]"))
+        textView.setSelectedRange((state.display as NSString).range(of: "Done task"))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(textView.string.contains("- [x] Done task"))
+        #expect(!textView.string.contains(MarkdownDisplayService.checkedTaskCharacter))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+
+        textView.setSelectedRange((textView.string as NSString).range(of: "After"))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(!textView.string.contains("- [x]"))
+        #expect(textView.string.contains(MarkdownDisplayService.checkedTaskCharacter))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+    }
+
+    @MainActor
+    @Test func appKitSelectionOpensWysiwygTableSourceForEditing() throws {
+        var storageText = """
+        Before
+
+        | Name | Count |
+        | :--- | ----: |
+        | data | 1     |
+
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        #expect(textView.string.contains("\tName\tCount"))
+        #expect(!textView.string.contains("| :--- | ----: |"))
+        textView.setSelectedRange((state.display as NSString).range(of: "data"))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(textView.string.contains("| Name | Count |"))
+        #expect(textView.string.contains("| :--- | ----: |"))
+        #expect(textView.string.contains("| data | 1     |"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+
+        let selectedLocation = textView.selectedRange().location
+        let tableStart = (textView.string as NSString).range(of: "| Name | Count |")
+        let afterRange = (textView.string as NSString).range(of: "After")
+        #expect(tableStart.location != NSNotFound)
+        #expect(afterRange.location != NSNotFound)
+        #expect(selectedLocation >= tableStart.location)
         #expect(selectedLocation < afterRange.location)
     }
 

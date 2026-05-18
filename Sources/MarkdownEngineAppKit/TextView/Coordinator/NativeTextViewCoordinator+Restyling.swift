@@ -66,6 +66,11 @@ extension NativeTextViewCoordinator {
             in: sourceText as NSString
         )
         removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
+        restoreWYSIWYGSourceRevealActiveTokens(
+            from: &activeTokenIndices,
+            displaySelection: textView.selectedRange(),
+            markup: parsed.markup
+        )
 
         let ranges = MarkdownStyler.styleAttributes(
             text: displayText,
@@ -100,6 +105,7 @@ extension NativeTextViewCoordinator {
             }
             tlm.ensureLayout(for: tlm.documentRange)
         }
+        publishRenderedElementBoxesDebug(from: textView, reason: "rebuild")
     }
 
     func restyleTextView(
@@ -131,6 +137,7 @@ extension NativeTextViewCoordinator {
             displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
+        publishRenderedElementBoxesDebug(from: textView, reason: "restyle")
     }
 
     func makeDisplayState(fromStorageText storageText: String) -> MarkdownDisplayState {
@@ -203,11 +210,65 @@ extension NativeTextViewCoordinator {
 
     private func isWYSIWYGAtomActiveNode(_ node: MarkdownMarkupNode) -> Bool {
         switch node.kind {
-        case .image, .imageEmbed, .mermaidBlock, .latexBlock, .latexInline, .thematicBreak:
+        case .image, .imageEmbed, .latexBlock, .latexInline:
             return true
         default:
             return false
         }
+    }
+
+    func restoreWYSIWYGSourceRevealActiveTokens(
+        from activeTokens: inout Set<Int>,
+        displaySelection: NSRange,
+        markup: MarkdownMarkupNode
+    ) {
+        guard configuration.editingMode == .wysiwyg,
+              let displayState,
+              displayState.mode == .wysiwyg else {
+            return
+        }
+
+        for node in markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  node.isSourceRevealWhenActive,
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  shouldRevealWYSIWYGSource(
+                    tokenIndex: tokenIndex,
+                    displayRange: displayRange,
+                    displaySelection: displaySelection,
+                    displayState: displayState,
+                    node: node
+                  ) else {
+                continue
+            }
+            activeTokens.insert(tokenIndex)
+        }
+    }
+
+    private func shouldRevealWYSIWYGSource(
+        tokenIndex: Int,
+        displayRange: NSRange,
+        displaySelection: NSRange,
+        displayState: MarkdownDisplayState,
+        node: MarkdownMarkupNode
+    ) -> Bool {
+        if displaySelection.length > 0 {
+            return NSIntersectionRange(displaySelection, displayRange).length > 0
+        }
+
+        let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
+        if wasAlreadyVisible {
+            return displaySelection.location >= displayRange.location
+                && displaySelection.location <= NSMaxRange(displayRange)
+        }
+
+        if node.isSourceRevealInlineWhenActive {
+            return displaySelection.location >= displayRange.location
+                && displaySelection.location <= NSMaxRange(displayRange)
+        }
+
+        return displaySelection.location >= displayRange.location
+            && displaySelection.location < NSMaxRange(displayRange)
     }
 
     func activeWYSIWYGSourceVisibleTokenIndices(
@@ -217,9 +278,11 @@ extension NativeTextViewCoordinator {
         guard configuration.editingMode == .wysiwyg else { return [] }
         var visible: Set<Int> = []
         for node in markup.descendants(includingSelf: true) {
-            guard case .codeBlock = node.kind,
-                  let tokenIndex = node.tokenIndex,
+            guard let tokenIndex = node.tokenIndex,
                   activeTokens.contains(tokenIndex) else {
+                continue
+            }
+            guard node.isSourceRevealWhenActive else {
                 continue
             }
             visible.insert(tokenIndex)
@@ -246,15 +309,20 @@ extension NativeTextViewCoordinator {
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens
         )
+        let adjustedSourceSelection = normalizedWYSIWYGSourceRevealSelection(
+            sourceSelection,
+            markup: parsed.markup,
+            activeTokenIndices: sourceVisibleTokens
+        )
         let containsFence = nextState.display.contains("```")
-        let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+        let displaySelection = nextState.displayRange(forStorageRange: adjustedSourceSelection)
         let displayLength = (nextState.display as NSString).length
         let safeSelection = NSRange(
             location: min(displaySelection.location, displayLength),
             length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
         )
         markdownEditorLogger.debug(
-            "WYSIWYG source block refresh applying. visibleTokens=\(sourceVisibleTokens.count, privacy: .public), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), safeSelection=(\(safeSelection.location, privacy: .public), \(safeSelection.length, privacy: .public)), displayLength=\(displayLength, privacy: .public), containsFence=\(containsFence, privacy: .public)"
+            "WYSIWYG source block refresh applying. visibleTokens=\(sourceVisibleTokens.count, privacy: .public), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), adjustedSourceSelection=(\(adjustedSourceSelection.location, privacy: .public), \(adjustedSourceSelection.length, privacy: .public)), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), safeSelection=(\(safeSelection.location, privacy: .public), \(safeSelection.length, privacy: .public)), displayLength=\(displayLength, privacy: .public), containsFence=\(containsFence, privacy: .public)"
         )
 
         isProgrammaticEdit = true
@@ -272,8 +340,77 @@ extension NativeTextViewCoordinator {
         return true
     }
 
+    private func normalizedWYSIWYGSourceRevealSelection(
+        _ sourceSelection: NSRange,
+        markup: MarkdownMarkupNode,
+        activeTokenIndices: Set<Int>
+    ) -> NSRange {
+        guard configuration.editingMode == .wysiwyg else { return sourceSelection }
+
+        let matchingNodes = markup.descendants(includingSelf: true).filter { node in
+            guard let tokenIndex = node.tokenIndex,
+                  activeTokenIndices.contains(tokenIndex),
+                  node.isSourceRevealWhenActive else {
+                return false
+            }
+
+            if sourceSelection.length > 0 {
+                return NSIntersectionRange(sourceSelection, node.range).length > 0
+            }
+
+            return sourceSelection.location >= node.range.location
+                && sourceSelection.location <= NSMaxRange(node.range)
+        }
+
+        guard let node = matchingNodes.min(by: { $0.range.length < $1.range.length }) else {
+            return sourceSelection
+        }
+
+        let isBoundarySelection = sourceSelection.location <= node.range.location
+            || sourceSelection.location >= NSMaxRange(node.range)
+        guard sourceSelection.length > 0 || isBoundarySelection else {
+            return sourceSelection
+        }
+
+        guard node.isSourceRevealInlineWhenActive || sourceRevealSelectionUsesContentRange(node.kind) else {
+            return sourceSelection
+        }
+
+        return NSRange(
+            location: preferredSourceRevealCaretLocation(in: node, fallback: sourceSelection.location),
+            length: 0
+        )
+    }
+
+    private func preferredSourceRevealCaretLocation(in node: MarkdownMarkupNode, fallback: Int) -> Int {
+        if let contentRange = node.contentRange, contentRange.length > 0 {
+            return contentRange.location
+        }
+
+        let lower = node.range.location
+        let upper = max(lower, NSMaxRange(node.range) - 1)
+        return min(max(max(lower, fallback), lower + 1), upper)
+    }
+
+    private func sourceRevealSelectionUsesContentRange(_ kind: MarkdownMarkupKind) -> Bool {
+        switch kind {
+        case .codeBlock, .mermaidBlock:
+            return true
+        default:
+            return false
+        }
+    }
+
     @discardableResult
     func activateWYSIWYGCodeBlockForEditing(
+        displayRange: NSRange,
+        in textView: NSTextView
+    ) -> Bool {
+        activateWYSIWYGSourceBlockForEditing(displayRange: displayRange, in: textView)
+    }
+
+    @discardableResult
+    func activateWYSIWYGSourceBlockForEditing(
         displayRange: NSRange,
         in textView: NSTextView
     ) -> Bool {
@@ -298,11 +435,11 @@ extension NativeTextViewCoordinator {
             markup: parsed.markup
         )
         markdownEditorLogger.debug(
-            "Activate WYSIWYG code block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
+            "Activate WYSIWYG source block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
         )
         guard !sourceVisibleTokens.isEmpty,
               currentState.activeTokenIndices != sourceVisibleTokens else {
-            markdownEditorLogger.debug("Activate WYSIWYG code block rejected before refresh")
+            markdownEditorLogger.debug("Activate WYSIWYG source block rejected before refresh")
             return false
         }
 
@@ -346,8 +483,28 @@ extension NativeTextViewCoordinator {
             in: edit.range,
             with: edit.replacement
         )
-        let nextState = makeDisplayState(fromStorageText: nextStorage)
-        let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
+        let nextParsed = parsedDocument(for: nextStorage)
+        let nextStorageLength = (nextStorage as NSString).length
+        let safeSourceSelection = NSRange(
+            location: min(edit.selectedRange.location, nextStorageLength),
+            length: min(edit.selectedRange.length, max(0, nextStorageLength - min(edit.selectedRange.location, nextStorageLength)))
+        )
+        var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: safeSourceSelection,
+            markup: nextParsed.markup,
+            in: nextStorage as NSString
+        )
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: nextParsed.markup)
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: nextActiveTokens,
+            markup: nextParsed.markup
+        )
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: nextStorage,
+            mode: .wysiwyg,
+            activeTokenIndices: sourceVisibleTokens
+        )
+        let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
         let displayLength = (nextState.display as NSString).length
         let selectionLocation = min(displaySelection.location, displayLength)
         let safeSelection = NSRange(
@@ -368,14 +525,17 @@ extension NativeTextViewCoordinator {
         wikiLinkMetadata = nextState.wikiLinkMetadata
         lastSyncedText = nextState.storage
         text = nextState.storage
+        activeTokenIndices = nextActiveTokens
         textView.textStorage?.replaceCharacters(in: fullDisplayRange, with: nextState.display)
-        textView.didChangeText()
         textView.setSelectedRange(safeSelection)
+        textView.didChangeText()
         restyleTextView(
             textView,
             paragraphCandidates: [NSRange(location: 0, length: displayLength)],
-            tokens: parsedDocument(for: nextState.storage).tokens
+            tokens: nextParsed.tokens,
+            document: nextParsed.document
         )
+        previousActiveTokenIndices = activeTokenIndices
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
@@ -533,6 +693,11 @@ extension NativeTextViewCoordinator {
             in: nsText
         )
         removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
+        restoreWYSIWYGSourceRevealActiveTokens(
+            from: &activeTokenIndices,
+            displaySelection: textView.selectedRange(),
+            markup: parsed.markup
+        )
         restyleTextView(
             textView,
             paragraphCandidates: paragraphs,

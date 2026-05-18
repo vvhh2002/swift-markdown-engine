@@ -191,6 +191,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var lastAppliedInlineReplacementID: UUID?
         private var busObserverTokens: [NSObjectProtocol] = []
         private var highlighterAppearanceObserverToken: NSObjectProtocol?
+        private var configuration: MarkdownEditorConfiguration = .default
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
         private var cachedSpellingDisabled: Bool?
@@ -215,6 +216,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         func configure(configuration: MarkdownEditorConfiguration, textView: NativeUITextView) {
             unsubscribeFromBusNotifications()
             unsubscribeFromHighlighterAppearanceNotification()
+            self.configuration = configuration
             updateSyntaxHighlighterAppearance(for: textView)
             let center = NotificationCenter.default
             let bus = configuration.services.bus
@@ -378,6 +380,59 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 busObserverTokens.append(token)
             }
 
+            if let name = bus.insertTextRequest {
+                let token = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self,
+                          let textView,
+                          let insertedText = notification.userInfo?["text"] as? String,
+                          !insertedText.isEmpty else {
+                        return
+                    }
+                    markdownEditorUIKitCoordinatorLogger.debug(
+                        "insertTextRequest received. selected=(\(textView.selectedRange.location, privacy: .public), \(textView.selectedRange.length, privacy: .public)), length=\(((textView.text ?? "") as NSString).length, privacy: .public)"
+                    )
+                    textView.becomeFirstResponder()
+                    let displayLength = ((textView.text ?? "") as NSString).length
+                    let selection = self.safeRange(textView.selectedRange, inLength: displayLength)
+                    let insertedLength = (insertedText as NSString).length
+                    if let displayState = self.displayState, displayState.mode == .wysiwyg {
+                        let storageRange = self.safeRange(
+                            displayState.storageRange(forDisplayRange: selection),
+                            inLength: (displayState.storage as NSString).length
+                        )
+                        self.applyFormattingEdit(
+                            MarkdownTextEdit(
+                                range: storageRange,
+                                replacement: insertedText,
+                                selectedRange: NSRange(
+                                    location: storageRange.location + insertedLength,
+                                    length: 0
+                                )
+                            ),
+                            to: textView
+                        )
+                    } else {
+                        self.apply(
+                            MarkdownTextEdit(
+                                range: selection,
+                                replacement: insertedText,
+                                selectedRange: NSRange(
+                                    location: selection.location + insertedLength,
+                                    length: 0
+                                )
+                            ),
+                            to: textView
+                        )
+                    }
+                    self.postInsertTextCompletion(applied: true, textView: textView)
+                }
+                busObserverTokens.append(token)
+            }
+
             if let name = bus.findScrollToRange {
                 let token = center.addObserver(
                     forName: name,
@@ -488,6 +543,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             in characterRange: NSRange,
             interaction: UITextItemInteraction
         ) -> Bool {
+            if let nativeTextView = textView as? NativeUITextView,
+               nativeTextView.markdownConfiguration.core.editingMode == .wysiwyg {
+                focusLinkForEditing(in: nativeTextView, characterRange: characterRange)
+                textViewDidChangeSelection(nativeTextView)
+                return false
+            }
+
             if let target = UIKitMarkdownLink.wikiLinkID(from: URL) {
                 focusAndRevealWikiLink(in: textView, characterRange: characterRange)
                 isWikiLinkActive = false
@@ -496,6 +558,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return false
             }
             return true
+        }
+
+        private func focusLinkForEditing(in textView: UITextView, characterRange: NSRange) {
+            let documentLength = ((textView.text ?? "") as NSString).length
+            let location = min(max(characterRange.location, 0), documentLength)
+            textView.becomeFirstResponder()
+            textView.selectedRange = NSRange(location: location, length: 0)
         }
 
         private func focusAndRevealWikiLink(in textView: UITextView, characterRange: NSRange) {
@@ -547,6 +616,22 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return
             }
 
+            if deactivateActiveWYSIWYGSourceRevealIfTapOutside(
+                characterIndex: characterIndex,
+                point: viewPoint,
+                in: textView
+            ) {
+                return
+            }
+
+            if activateInactiveWYSIWYGInlineSourceIfHit(
+                characterIndex: characterIndex,
+                point: viewPoint,
+                in: textView
+            ) {
+                return
+            }
+
             var effectiveRange = NSRange(location: 0, length: 0)
             guard textView.textStorage.attribute(
                 .taskCheckbox,
@@ -579,6 +664,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 in: nsSourceText
             )
             removeWYSIWYGAtomActiveTokens(from: &activeTokens, markup: markup)
+            restoreWYSIWYGSourceRevealActiveTokens(
+                from: &activeTokens,
+                displaySelection: nativeTextView.selectedRange,
+                markup: markup
+            )
             updateAutocorrectionSettings(nativeTextView, caretLocation: selectionRange.location, markup: markup)
             _ = refreshWYSIWYGDisplayStateForActiveSourceBlocks(
                 in: nativeTextView,
@@ -598,6 +688,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     document: parsedDocument
                 )
             )
+            publishRenderedElementBoxesDebug(from: nativeTextView, reason: "restyle")
             applyFindHighlights(to: nativeTextView)
         }
 
@@ -871,7 +962,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func syncStorageState(from textView: NativeUITextView) {
-            let storageState: MarkdownDisplayState
+            var storageState: MarkdownDisplayState
             if textView.markdownConfiguration.core.editingMode == .wysiwyg {
                 if let displayState, displayState.mode == .wysiwyg {
                     storageState = MarkdownDisplayService.makeStorageState(
@@ -898,6 +989,28 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     from: wikiState.storage,
                     mode: .source
                 )
+            }
+            if textView.markdownConfiguration.core.editingMode == .wysiwyg {
+                let parsedDocument = MarkdownParsedDocument.parse(storageState.storage)
+                var retainedActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                    selectionRange: storageState.storageRange(forDisplayRange: textView.selectedRange),
+                    markup: parsedDocument.markup,
+                    in: storageState.storage as NSString
+                )
+                retainedActiveTokens.formUnion(storageState.activeTokenIndices)
+                removeWYSIWYGAtomActiveTokens(from: &retainedActiveTokens, markup: parsedDocument.markup)
+                let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                    from: retainedActiveTokens,
+                    markup: parsedDocument.markup
+                )
+                if !sourceVisibleTokens.isEmpty,
+                   storageState.activeTokenIndices != sourceVisibleTokens {
+                    storageState = MarkdownDisplayService.makeDisplayState(
+                        from: storageState.storage,
+                        mode: .wysiwyg,
+                        activeTokenIndices: sourceVisibleTokens
+                    )
+                }
             }
             displayState = storageState
             wikiLinkMetadata = storageState.wikiLinkMetadata
@@ -933,9 +1046,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         ) -> Set<Int> {
             var visible: Set<Int> = []
             for node in markup.descendants(includingSelf: true) {
-                guard case .codeBlock = node.kind,
-                      let tokenIndex = node.tokenIndex,
+                guard let tokenIndex = node.tokenIndex,
                       activeTokens.contains(tokenIndex) else {
+                    continue
+                }
+                guard node.isSourceRevealWhenActive else {
                     continue
                 }
                 visible.insert(tokenIndex)
@@ -955,6 +1070,279 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
         }
 
+        private func restoreWYSIWYGSourceRevealActiveTokens(
+            from activeTokens: inout Set<Int>,
+            displaySelection: NSRange,
+            markup: MarkdownMarkupNode
+        ) {
+            guard let displayState, displayState.mode == .wysiwyg else { return }
+
+            for node in markup.descendants(includingSelf: true) {
+                guard let tokenIndex = node.tokenIndex,
+                      node.isSourceRevealWhenActive,
+                      let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                      shouldRevealWYSIWYGSource(
+                        tokenIndex: tokenIndex,
+                        displayRange: displayRange,
+                        displaySelection: displaySelection,
+                        displayState: displayState,
+                        node: node
+                      ) else {
+                    continue
+                }
+                activeTokens.insert(tokenIndex)
+            }
+        }
+
+        private func shouldRevealWYSIWYGSource(
+            tokenIndex: Int,
+            displayRange: NSRange,
+            displaySelection: NSRange,
+            displayState: MarkdownDisplayState,
+            node: MarkdownMarkupNode
+        ) -> Bool {
+            if displaySelection.length > 0 {
+                return NSIntersectionRange(displaySelection, displayRange).length > 0
+            }
+
+            let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
+            if wasAlreadyVisible {
+                return displaySelection.location >= displayRange.location
+                    && displaySelection.location <= NSMaxRange(displayRange)
+            }
+
+            if node.isSourceRevealInlineWhenActive {
+                return displaySelection.location >= displayRange.location
+                    && displaySelection.location <= NSMaxRange(displayRange)
+            }
+
+            return displaySelection.location >= displayRange.location
+                && displaySelection.location < NSMaxRange(displayRange)
+        }
+
+        @discardableResult
+        private func deactivateActiveWYSIWYGSourceRevealIfTapOutside(
+            characterIndex: Int,
+            point: CGPoint,
+            in textView: NativeUITextView
+        ) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  let currentState = displayState,
+                  currentState.mode == .wysiwyg,
+                  !currentState.activeTokenIndices.isEmpty else {
+                return false
+            }
+
+            let sourceText = currentState.storage
+            let parsedDocument = MarkdownParsedDocument.parse(sourceText)
+            let nsDisplay = currentState.display as NSString
+            let activeNodes: [(node: MarkdownMarkupNode, displayRange: NSRange, rect: CGRect)] = parsedDocument.markup
+                .descendants(includingSelf: true)
+                .compactMap { node in
+                    guard node.isSourceRevealWhenActive,
+                          let tokenIndex = node.tokenIndex,
+                          currentState.activeTokenIndices.contains(tokenIndex),
+                          let displayRange = currentState.mergedDisplayRange(intersectingStorageRange: node.range),
+                          displayRange.length > 0 else {
+                        return nil
+                    }
+                    let rect: CGRect?
+                    if node.isSourceRevealBlockWhenActive {
+                        rect = sourceBlockHitRect(for: displayRange, in: textView, displayText: nsDisplay)
+                    } else {
+                        rect = inlineSourceHitRect(for: displayRange, in: textView)
+                    }
+                    guard let rect else { return nil }
+                    return (node: node, displayRange: displayRange, rect: rect)
+                }
+
+            guard !activeNodes.isEmpty else { return false }
+            if activeNodes.contains(where: { $0.rect.contains(point) }) {
+                return false
+            }
+
+            let targetDisplayLocation = sourceRevealExitDisplayLocation(
+                characterIndex: characterIndex,
+                point: point,
+                activeNodes: activeNodes,
+                displayText: nsDisplay
+            )
+            let targetDisplaySelection = NSRange(location: targetDisplayLocation, length: 0)
+            let sourceSelection = currentState.storageRange(forDisplayRange: targetDisplaySelection)
+            var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: sourceSelection,
+                markup: parsedDocument.markup,
+                in: sourceText as NSString
+            )
+            removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsedDocument.markup)
+            restoreWYSIWYGSourceRevealActiveTokens(
+                from: &nextActiveTokens,
+                displaySelection: targetDisplaySelection,
+                markup: parsedDocument.markup
+            )
+
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                guard self.refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+                    in: textView,
+                    sourceText: sourceText,
+                    sourceSelection: sourceSelection,
+                    markup: parsedDocument.markup,
+                    activeTokenIndices: nextActiveTokens
+                ) else {
+                    return
+                }
+                textView.becomeFirstResponder()
+                self.restyle(textView)
+                self.postSelectionStates(from: textView)
+                self.updateInlineSelectionState(in: textView)
+                self.updateCodeBlockSelections(in: textView)
+                textView.publishEditorDebug(reason: "sourceRevealExitTap")
+                textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "sourceRevealExitTap")
+            }
+            return true
+        }
+
+        private func sourceRevealExitDisplayLocation(
+            characterIndex: Int,
+            point: CGPoint,
+            activeNodes: [(node: MarkdownMarkupNode, displayRange: NSRange, rect: CGRect)],
+            displayText: NSString
+        ) -> Int {
+            let displayLength = displayText.length
+            let clampedCharacterIndex = min(max(characterIndex, 0), displayLength)
+            if !activeNodes.contains(where: { contains(clampedCharacterIndex, in: $0.displayRange) }) {
+                return clampedCharacterIndex
+            }
+
+            let minY = activeNodes.map { $0.rect.minY }.min() ?? point.y
+            if point.y < minY {
+                let lower = activeNodes.map { $0.displayRange.location }.min() ?? clampedCharacterIndex
+                return previousVisibleDisplayLocation(before: lower, in: displayText)
+            }
+
+            let upper = activeNodes.map { NSMaxRange($0.displayRange) }.max() ?? clampedCharacterIndex
+            return nextVisibleDisplayLocation(after: upper, in: displayText)
+        }
+
+        private func previousVisibleDisplayLocation(before location: Int, in displayText: NSString) -> Int {
+            var cursor = min(max(location, 0), displayText.length)
+            while cursor > 0 {
+                let previous = cursor - 1
+                let character = displayText.substring(with: NSRange(location: previous, length: 1))
+                if character != "\n" {
+                    return previous
+                }
+                cursor = previous
+            }
+            return cursor
+        }
+
+        private func nextVisibleDisplayLocation(after location: Int, in displayText: NSString) -> Int {
+            var cursor = min(max(location, 0), displayText.length)
+            while cursor < displayText.length {
+                let character = displayText.substring(with: NSRange(location: cursor, length: 1))
+                if character != "\n" {
+                    return cursor
+                }
+                cursor += 1
+            }
+            return cursor
+        }
+
+        @discardableResult
+        private func activateInactiveWYSIWYGInlineSourceIfHit(
+            characterIndex: Int,
+            point: CGPoint,
+            in textView: NativeUITextView
+        ) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  let currentState = displayState,
+                  currentState.mode == .wysiwyg else {
+                return false
+            }
+
+            let sourceText = currentState.storage
+            let parsedDocument = MarkdownParsedDocument.parse(sourceText)
+            let candidates: [(node: MarkdownMarkupNode, displayRange: NSRange)] = parsedDocument.markup
+                .descendants(includingSelf: true)
+                .compactMap { node in
+                    guard node.isSourceRevealInlineWhenActive,
+                          let tokenIndex = node.tokenIndex,
+                          !currentState.activeTokenIndices.contains(tokenIndex),
+                          let displayRange = currentState.mergedDisplayRange(intersectingStorageRange: node.range),
+                          displayRange.length > 0 else {
+                        return nil
+                    }
+                    return (node, displayRange)
+                }
+                .sorted { lhs, rhs in
+                    if lhs.displayRange.length == rhs.displayRange.length {
+                        return lhs.node.range.length < rhs.node.range.length
+                    }
+                    return lhs.displayRange.length < rhs.displayRange.length
+                }
+
+            guard !candidates.isEmpty else { return false }
+
+            let characterMatch = candidates.first { contains(characterIndex, in: $0.displayRange) }
+            let visualMatch = characterMatch ?? candidates.first { candidate in
+                guard let rect = inlineSourceHitRect(for: candidate.displayRange, in: textView) else {
+                    return false
+                }
+                return rect.contains(point)
+            }
+
+            guard let match = visualMatch,
+                  let tokenIndex = match.node.tokenIndex else {
+                return false
+            }
+
+            let lower = match.displayRange.location
+            let upper = max(lower, NSMaxRange(match.displayRange) - 1)
+            let displayLocation = min(max(characterIndex, lower), upper)
+            let displaySelection = NSRange(location: displayLocation, length: 0)
+            let sourceSelection = currentState.storageRange(forDisplayRange: displaySelection)
+            let nextActiveTokens: Set<Int> = [tokenIndex]
+
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                guard self.refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+                    in: textView,
+                    sourceText: sourceText,
+                    sourceSelection: sourceSelection,
+                    markup: parsedDocument.markup,
+                    activeTokenIndices: nextActiveTokens
+                ) else {
+                    return
+                }
+                textView.becomeFirstResponder()
+                self.restyle(textView)
+                self.postSelectionStates(from: textView)
+                self.updateInlineSelectionState(in: textView)
+                self.updateCodeBlockSelections(in: textView)
+                textView.publishEditorDebug(reason: "inlineSourceActivation")
+                textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "inlineSourceActivation")
+            }
+            return true
+        }
+
+        private func inlineSourceHitRect(
+            for displayRange: NSRange,
+            in textView: NativeUITextView
+        ) -> CGRect? {
+            guard var rect = rect(forCharacterRange: displayRange, in: textView),
+                  isUsableSourceBlockRect(rect) else {
+                return nil
+            }
+            let minHitHeight = max(textView.font?.lineHeight ?? 0, 28)
+            if rect.height < minHitHeight {
+                rect.origin.y -= (minHitHeight - rect.height) / 2
+                rect.size.height = minHitHeight
+            }
+            return rect.insetBy(dx: -8, dy: -6)
+        }
+
         @discardableResult
         private func activateInactiveWYSIWYGCodeBlockIfHit(
             characterIndex: Int,
@@ -967,17 +1355,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return false
             }
 
-            let inactiveRanges = inactiveCodeBlockDisplayRanges(displayState: currentState)
+            let inactiveRanges = inactiveSourceBlockDisplayRanges(displayState: currentState)
             guard !inactiveRanges.isEmpty else { return false }
 
             let displayRange = inactiveRanges.first(where: { contains(characterIndex, in: $0) })
                 ?? inactiveRanges.first(where: { range in
-                    guard let rect = codeBlockHitRect(for: range, in: textView) else { return false }
+                    guard let rect = sourceBlockHitRect(
+                        for: range,
+                        in: textView,
+                        displayText: currentState.display as NSString
+                    ) else { return false }
                     return rect.contains(point)
                 })
             guard let displayRange else {
                 markdownEditorUIKitCoordinatorLogger.debug(
-                    "Code block tap missed inactive ranges. characterIndex=\(characterIndex, privacy: .public), point=(\(point.x, privacy: .public), \(point.y, privacy: .public)), inactiveRanges=\(inactiveRanges.count, privacy: .public)"
+                    "Source block tap missed inactive ranges. characterIndex=\(characterIndex, privacy: .public), point=(\(point.x, privacy: .public), \(point.y, privacy: .public)), inactiveRanges=\(inactiveRanges.count, privacy: .public)"
                 )
                 return false
             }
@@ -987,7 +1379,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let displayLocation = min(max(characterIndex, lower), upper)
             DispatchQueue.main.async { [weak self, weak textView] in
                 guard let self, let textView else { return }
-                self.activateWYSIWYGCodeBlockForEditing(
+                self.activateWYSIWYGSourceBlockForEditing(
                     displayRange: NSRange(location: displayLocation, length: 0),
                     inactiveDisplayRange: displayRange,
                     in: textView
@@ -996,14 +1388,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return true
         }
 
-        private func inactiveCodeBlockDisplayRanges(displayState: MarkdownDisplayState) -> [NSRange] {
+        private func inactiveSourceBlockDisplayRanges(displayState: MarkdownDisplayState) -> [NSRange] {
             let parsedDocument = MarkdownParsedDocument.parse(displayState.storage)
             return parsedDocument.markup.descendants(includingSelf: true).compactMap { node -> NSRange? in
-                guard case .codeBlock = node.kind,
-                      let tokenIndex = node.tokenIndex,
+                guard let tokenIndex = node.tokenIndex,
                       !displayState.activeTokenIndices.contains(tokenIndex),
                       let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
                       displayRange.length > 0 else {
+                    return nil
+                }
+                guard node.isSourceRevealBlockWhenActive else {
                     return nil
                 }
                 return displayRange
@@ -1014,11 +1408,23 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             location >= range.location && location < NSMaxRange(range)
         }
 
-        private func codeBlockHitRect(
+        private func sourceBlockHitRect(
             for displayRange: NSRange,
-            in textView: NativeUITextView
+            in textView: NativeUITextView,
+            displayText: NSString
         ) -> CGRect? {
-            guard var rect = rect(forCharacterRange: displayRange, in: textView) else {
+            var rect = rect(forCharacterRange: displayRange, in: textView)
+            if rect.map(isUsableSourceBlockRect) != true {
+                rect = nil
+            }
+            if rect == nil {
+                rect = estimatedSourceBlockLineRect(
+                    for: displayRange,
+                    in: textView,
+                    displayText: displayText
+                )
+            }
+            guard var rect, isUsableSourceBlockRect(rect) else {
                 return nil
             }
             let contentMinX = textView.textContainerInset.left
@@ -1031,8 +1437,140 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return rect.insetBy(dx: -2, dy: -8)
         }
 
+        private func estimatedSourceBlockLineRect(
+            for displayRange: NSRange,
+            in textView: NativeUITextView,
+            displayText: NSString
+        ) -> CGRect? {
+            let fullRange = NSRange(location: 0, length: displayText.length)
+            guard let paragraphRange = clampedParagraphRange(containing: displayRange, in: displayText) else {
+                return nil
+            }
+            if let paragraphRect = rect(forCharacterRange: paragraphRange, in: textView),
+               isUsableSourceBlockRect(paragraphRect) {
+                return paragraphRect
+            }
+
+            let lineHeight = max(textView.font?.lineHeight ?? 0, (textView.font?.pointSize ?? 17) + 4)
+            let previousRect = nearestUsableParagraphRect(
+                before: paragraphRange.location,
+                displayText: displayText,
+                fullRange: fullRange,
+                textView: textView
+            )
+            let nextRect = nearestUsableParagraphRect(
+                after: NSMaxRange(paragraphRange),
+                displayText: displayText,
+                fullRange: fullRange,
+                textView: textView
+            )
+
+            let y: CGFloat
+            switch (previousRect, nextRect) {
+            case let (previous?, next?) where next.minY > previous.maxY:
+                y = previous.maxY + ((next.minY - previous.maxY - lineHeight) / 2)
+            case let (previous?, _):
+                y = previous.maxY + lineHeight * 0.6
+            case let (_, next?):
+                y = max(0, next.minY - lineHeight * 1.6)
+            default:
+                let lineIndex = displayText.substring(with: NSRange(location: 0, length: paragraphRange.location))
+                    .filter { $0 == "\n" }
+                    .count
+                y = textView.textContainerInset.top + CGFloat(lineIndex) * lineHeight
+            }
+
+            return CGRect(
+                x: textView.textContainerInset.left,
+                y: max(0, y),
+                width: max(textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right, 1),
+                height: lineHeight
+            )
+        }
+
+        private func nearestUsableParagraphRect(
+            before location: Int,
+            displayText: NSString,
+            fullRange: NSRange,
+            textView: NativeUITextView
+        ) -> CGRect? {
+            var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+            while cursor > fullRange.location {
+                let paragraphRange = displayText.paragraphRange(for: NSRange(location: cursor - 1, length: 0))
+                cursor = paragraphRange.location
+                guard paragraphRange.length > 0,
+                      paragraphHasVisibleContent(paragraphRange, in: displayText) else {
+                    continue
+                }
+                if let rect = rect(forCharacterRange: paragraphRange, in: textView),
+                   isUsableSourceBlockRect(rect) {
+                    return rect
+                }
+            }
+            return nil
+        }
+
+        private func nearestUsableParagraphRect(
+            after location: Int,
+            displayText: NSString,
+            fullRange: NSRange,
+            textView: NativeUITextView
+        ) -> CGRect? {
+            var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+            while cursor < NSMaxRange(fullRange) {
+                let paragraphRange = displayText.paragraphRange(for: NSRange(location: cursor, length: 0))
+                cursor = max(NSMaxRange(paragraphRange), cursor + 1)
+                guard paragraphRange.length > 0,
+                      paragraphHasVisibleContent(paragraphRange, in: displayText) else {
+                    continue
+                }
+                if let rect = rect(forCharacterRange: paragraphRange, in: textView),
+                   isUsableSourceBlockRect(rect) {
+                    return rect
+                }
+            }
+            return nil
+        }
+
+        private func clampedParagraphRange(containing range: NSRange, in text: NSString) -> NSRange? {
+            guard text.length > 0 else { return nil }
+            let location = min(max(0, range.location), text.length - 1)
+            let length = min(max(0, range.length), max(0, text.length - location))
+            return text.paragraphRange(for: NSRange(location: location, length: length))
+        }
+
+        private func paragraphHasVisibleContent(_ range: NSRange, in text: NSString) -> Bool {
+            let safeRange = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
+            guard safeRange.length > 0 else { return false }
+            return !text.substring(with: safeRange).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        private func isUsableSourceBlockRect(_ rect: CGRect) -> Bool {
+            !rect.isNull
+                && !rect.isInfinite
+                && rect.origin.x.isFinite
+                && rect.origin.y.isFinite
+                && rect.width.isFinite
+                && rect.height.isFinite
+                && rect.width > 0
+                && rect.height > 0
+        }
+
         @discardableResult
         private func activateWYSIWYGCodeBlockForEditing(
+            displayRange: NSRange,
+            inactiveDisplayRange: NSRange,
+            in textView: NativeUITextView
+        ) -> Bool {
+            activateWYSIWYGSourceBlockForEditing(
+                displayRange: displayRange,
+                inactiveDisplayRange: inactiveDisplayRange,
+                in: textView
+            )
+        }
+
+        @discardableResult
+        private func activateWYSIWYGSourceBlockForEditing(
             displayRange: NSRange,
             inactiveDisplayRange: NSRange,
             in textView: NativeUITextView
@@ -1047,7 +1585,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let parsedDocument = MarkdownParsedDocument.parse(sourceText)
             let markup = parsedDocument.markup
             let mappedSourceSelection = currentState.storageRange(forDisplayRange: displayRange)
-            let sourceSelection = codeBlockContentSelection(
+            let sourceSelection = sourceBlockSelection(
                 mappedSourceSelection,
                 inactiveDisplayRange: inactiveDisplayRange,
                 displayState: currentState,
@@ -1065,11 +1603,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 markup: markup
             )
             markdownEditorUIKitCoordinatorLogger.debug(
-                "Activate WYSIWYG code block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), inactiveDisplayRange=(\(inactiveDisplayRange.location, privacy: .public), \(inactiveDisplayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
+                "Activate WYSIWYG source block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), inactiveDisplayRange=(\(inactiveDisplayRange.location, privacy: .public), \(inactiveDisplayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
             )
             guard !sourceVisibleTokens.isEmpty,
                   currentState.activeTokenIndices != sourceVisibleTokens else {
-                markdownEditorUIKitCoordinatorLogger.debug("Activate WYSIWYG code block rejected before refresh")
+                markdownEditorUIKitCoordinatorLogger.debug("Activate WYSIWYG source block rejected before refresh")
                 return false
             }
 
@@ -1110,20 +1648,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return true
         }
 
-        private func codeBlockContentSelection(
+        private func sourceBlockSelection(
             _ mappedSelection: NSRange,
             inactiveDisplayRange: NSRange,
             displayState: MarkdownDisplayState,
             markup: MarkdownMarkupNode
         ) -> NSRange {
             guard let node = markup.descendants(includingSelf: true).first(where: { node in
-                guard case .codeBlock = node.kind,
+                guard node.isSourceRevealBlockWhenActive,
                       let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
                     return false
                 }
                 return displayRange == inactiveDisplayRange
             }),
-                  let contentRange = node.contentRange else {
+                  let contentRange = node.contentRange,
+                  sourceRevealSelectionUsesContentRange(node.kind) else {
                 return mappedSelection
             }
 
@@ -1131,6 +1670,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let upper = NSMaxRange(contentRange)
             let location = min(max(mappedSelection.location, lower), upper)
             return NSRange(location: location, length: 0)
+        }
+
+        private func sourceRevealSelectionUsesContentRange(_ kind: MarkdownMarkupKind) -> Bool {
+            switch kind {
+            case .codeBlock, .mermaidBlock:
+                return true
+            default:
+                return false
+            }
         }
 
         private func refreshWYSIWYGDisplayStateForActiveSourceBlocks(
@@ -1155,7 +1703,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 mode: .wysiwyg,
                 activeTokenIndices: sourceVisibleTokens
             )
-            let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+            let adjustedSourceSelection = normalizedWYSIWYGSourceRevealSelection(
+                sourceSelection,
+                markup: markup,
+                activeTokenIndices: sourceVisibleTokens
+            )
+            let displaySelection = nextState.displayRange(forStorageRange: adjustedSourceSelection)
             let displayLength = (nextState.display as NSString).length
             let safeLocation = min(displaySelection.location, displayLength)
             let safeSelection = NSRange(
@@ -1176,6 +1729,58 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return true
         }
 
+        private func normalizedWYSIWYGSourceRevealSelection(
+            _ sourceSelection: NSRange,
+            markup: MarkdownMarkupNode,
+            activeTokenIndices: Set<Int>
+        ) -> NSRange {
+            guard displayState?.mode == .wysiwyg else { return sourceSelection }
+
+            let matchingNodes = markup.descendants(includingSelf: true).filter { node in
+                guard let tokenIndex = node.tokenIndex,
+                      activeTokenIndices.contains(tokenIndex),
+                      node.isSourceRevealWhenActive else {
+                    return false
+                }
+
+                if sourceSelection.length > 0 {
+                    return NSIntersectionRange(sourceSelection, node.range).length > 0
+                }
+
+                return sourceSelection.location >= node.range.location
+                    && sourceSelection.location <= NSMaxRange(node.range)
+            }
+
+            guard let node = matchingNodes.min(by: { $0.range.length < $1.range.length }) else {
+                return sourceSelection
+            }
+
+            let isBoundarySelection = sourceSelection.location <= node.range.location
+                || sourceSelection.location >= NSMaxRange(node.range)
+            guard sourceSelection.length > 0 || isBoundarySelection else {
+                return sourceSelection
+            }
+
+            guard node.isSourceRevealInlineWhenActive || sourceRevealSelectionUsesContentRange(node.kind) else {
+                return sourceSelection
+            }
+
+            return NSRange(
+                location: preferredSourceRevealCaretLocation(in: node, fallback: sourceSelection.location),
+                length: 0
+            )
+        }
+
+        private func preferredSourceRevealCaretLocation(in node: MarkdownMarkupNode, fallback: Int) -> Int {
+            if let contentRange = node.contentRange, contentRange.length > 0 {
+                return contentRange.location
+            }
+
+            let lower = node.range.location
+            let upper = max(lower, NSMaxRange(node.range) - 1)
+            return min(max(max(lower, fallback), lower + 1), upper)
+        }
+
         private func apply(_ edit: MarkdownTextEdit, to textView: NativeUITextView) {
             textView.textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
             textView.selectedRange = edit.selectedRange
@@ -1185,6 +1790,27 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
             textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "formattingEdit")
+        }
+
+        private func safeRange(_ range: NSRange, inLength length: Int) -> NSRange {
+            let location = min(max(0, range.location), length)
+            let remainingLength = max(0, length - location)
+            return NSRange(location: location, length: min(max(0, range.length), remainingLength))
+        }
+
+        private func postInsertTextCompletion(applied: Bool, textView: NativeUITextView) {
+            guard let name = configuration.services.bus.insertTextDidComplete else { return }
+            let selection = textView.selectedRange
+            NotificationCenter.default.post(
+                name: name,
+                object: textView,
+                userInfo: [
+                    "applied": applied,
+                    "selectionLocation": selection.location,
+                    "selectionLength": selection.length,
+                    "textLength": ((textView.text ?? "") as NSString).length
+                ]
+            )
         }
 
         private func horizontalRuleFillColumnCount(for textView: NativeUITextView) -> Int? {
@@ -1440,11 +2066,28 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     in: edit.range,
                     with: edit.replacement
                 )
+                let parsedDocument = MarkdownParsedDocument.parse(nextStorage)
+                let nextStorageLength = (nextStorage as NSString).length
+                let safeSourceSelection = NSRange(
+                    location: min(edit.selectedRange.location, nextStorageLength),
+                    length: min(edit.selectedRange.length, max(0, nextStorageLength - min(edit.selectedRange.location, nextStorageLength)))
+                )
+                var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                    selectionRange: safeSourceSelection,
+                    markup: parsedDocument.markup,
+                    in: nextStorage as NSString
+                )
+                removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsedDocument.markup)
+                let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                    from: nextActiveTokens,
+                    markup: parsedDocument.markup
+                )
                 let nextState = MarkdownDisplayService.makeDisplayState(
                     from: nextStorage,
-                    mode: .wysiwyg
+                    mode: .wysiwyg,
+                    activeTokenIndices: sourceVisibleTokens
                 )
-                let displaySelection = nextState.displayRange(forStorageRange: edit.selectedRange)
+                let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
                 let displayLength = (nextState.display as NSString).length
                 let selectionLocation = min(displaySelection.location, displayLength)
                 let safeSelection = NSRange(
@@ -1979,7 +2622,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 private extension MarkdownMarkupKind {
     var isWYSIWYGAtomMarkup: Bool {
         switch self {
-        case .image, .imageEmbed, .mermaidBlock, .latexBlock, .latexInline, .thematicBreak:
+        case .image, .imageEmbed, .latexBlock, .latexInline:
             return true
         default:
             return false

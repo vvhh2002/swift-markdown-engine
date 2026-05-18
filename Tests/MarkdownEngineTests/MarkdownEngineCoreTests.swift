@@ -47,6 +47,33 @@ struct MarkdownEngineCoreTests {
         #expect(kinds.contains(.mermaidBlock))
     }
 
+    @Test func markupKindsDeclareSourceRevealBlocks() {
+        #expect(MarkdownMarkupKind.heading(level: 1).isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.blockQuote(level: 1).isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.thematicBreak.isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.codeBlock(language: "swift").isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.mermaidBlock.isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.listItem(marker: "-", orderedNumber: nil, indentLevel: 0, checked: true).isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.table(columns: []).isSourceRevealBlockWhenActive)
+        #expect(!MarkdownMarkupKind.strong.isSourceRevealBlockWhenActive)
+        #expect(!MarkdownMarkupKind.image.isSourceRevealBlockWhenActive)
+        #expect(!MarkdownMarkupKind.latexInline.isSourceRevealBlockWhenActive)
+    }
+
+    @Test func markupKindsDeclareSourceRevealInlineNodes() {
+        #expect(MarkdownMarkupKind.strong.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.emphasis.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.strikethrough.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.link.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.wikiLink.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.image.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.imageEmbed.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.inlineCode.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.strong.isSourceRevealWhenActive)
+        #expect(MarkdownMarkupKind.heading(level: 1).isSourceRevealWhenActive)
+        #expect(!MarkdownMarkupKind.latexInline.isSourceRevealInlineWhenActive)
+    }
+
     @Test func tokenizerParsesStandardMarkdownImagesAndReferenceDefinitions() throws {
         let text = """
         ![Minion](https://octodex.github.com/images/minion.png)
@@ -639,6 +666,97 @@ struct MarkdownEngineCoreTests {
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
     }
 
+    @Test func wysiwygDisplayStateShowsActiveInlineSourceMarkers() throws {
+        let text = "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|node-id]] `code` end"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let activeKinds: [MarkdownTokenKind] = [.bold, .italic, .strikethrough, .link, .wikiLink, .inlineCode]
+        let activeIndices = Set(tokens.indices.filter { activeKinds.contains(tokens[$0].kind) })
+
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: activeIndices
+        )
+
+        #expect(inactive.display == "Start bold italic gone site Node code end")
+        #expect(active.display == "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node]] `code` end")
+        #expect(!active.display.contains("node-id"))
+        #expect(active.display.contains("**bold**"))
+        #expect(active.display.contains("*italic*"))
+        #expect(active.display.contains("~~gone~~"))
+        #expect(active.display.contains("[site](https://example.com)"))
+        #expect(active.display.contains("[[Node]]"))
+        #expect(active.display.contains("`code`"))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: active.display.replacingOccurrences(of: "`code`", with: "`code2`"),
+            previousState: active
+        )
+        #expect(edited.storage.contains("`code2`"))
+        #expect(edited.display.contains("`code2`"))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveImageSourceMarkers() throws {
+        let markdownImage = "![Alt](https://example.com/image.png)"
+        let imageEmbed = "![[Diagram|11111111-2222-3333-4444-555555555555|120]]"
+        let text = "Start \(markdownImage) \(imageEmbed) end"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let activeKinds: [MarkdownTokenKind] = [.image, .imageEmbed]
+        let activeIndices = Set(tokens.indices.filter { activeKinds.contains(tokens[$0].kind) })
+
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: activeIndices
+        )
+
+        let atom = MarkdownDisplayService.objectReplacementCharacter
+        #expect(inactive.display == "Start \(atom) \(atom) end")
+        #expect(active.display == text)
+        #expect(active.display.contains(markdownImage))
+        #expect(active.display.contains(imageEmbed))
+
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: active.display.replacingOccurrences(of: "![Alt]", with: "![Caption]"),
+            previousState: active
+        )
+        #expect(edited.storage.contains("![Caption](https://example.com/image.png)"))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveHeadingSource() throws {
+        let text = "# **Title**"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let headingIndex = try #require(tokens.firstIndex { $0.kind == .heading })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex]
+        )
+
+        #expect(inactive.display == "Title")
+        #expect(active.display == "# **Title**")
+        #expect(active.storageRange(forDisplayRange: NSRange(location: 0, length: 1)) == NSRange(location: 0, length: 1))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveBlockQuoteSource() throws {
+        let text = "> **Quote**"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let quoteIndex = try #require(tokens.firstIndex { $0.kind == .blockQuote })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [quoteIndex]
+        )
+
+        #expect(inactive.display == "Quote")
+        #expect(active.display == "> **Quote**")
+        #expect(active.storageRange(forDisplayRange: NSRange(location: 0, length: 1)) == NSRange(location: 0, length: 1))
+    }
+
     @Test func wysiwygDisplayStateShowsActiveFencedCodeBlockSourceMarkers() throws {
         let text = "Before\n\n``` js\nlet value = 1\n```\n\nAfter"
         let tokens = MarkdownTokenizer.parseTokens(in: text)
@@ -696,6 +814,86 @@ struct MarkdownEngineCoreTests {
         #expect(firstSegment.displayRange == NSRange(location: 0, length: 1))
         #expect(firstSegment.storageRange == NSRange(location: 0, length: 3))
         #expect(firstSegment.kind == .atom(.horizontalRule))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveHorizontalRuleSourceForEditing() throws {
+        let source = "Before\n\n---\n\nAfter"
+        let tokens = MarkdownTokenizer.parseTokens(in: source)
+        let ruleIndex = try #require(tokens.firstIndex { $0.kind == .horizontalRule })
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg,
+            activeTokenIndices: [ruleIndex]
+        )
+
+        #expect(state.display.contains("---"))
+        #expect(!state.display.contains(MarkdownDisplayService.objectReplacementCharacter))
+        let ruleDisplayRange = (state.display as NSString).range(of: "---")
+        #expect(ruleDisplayRange.location != NSNotFound)
+        #expect(state.storageRange(forDisplayRange: NSRange(location: ruleDisplayRange.location, length: 0)) == NSRange(location: 8, length: 0))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveTaskListSource() throws {
+        let text = "- [ ] Open task\n- [x] Done task"
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let firstTaskIndex = try #require(tokens.firstIndex { $0.kind == .taskListItem })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [firstTaskIndex]
+        )
+
+        #expect(inactive.display == """
+        \(MarkdownDisplayService.uncheckedTaskCharacter) Open task
+        \(MarkdownDisplayService.checkedTaskCharacter) Done task
+        """)
+        #expect(active.display == """
+        - [ ] Open task
+        \(MarkdownDisplayService.checkedTaskCharacter) Done task
+        """)
+        #expect(!active.display.contains("[ x ]"))
+        #expect(active.storageRange(forDisplayRange: NSRange(location: 0, length: 5)) == NSRange(location: 0, length: 5))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveTableSource() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let tableIndex = try #require(tokens.firstIndex { $0.kind == .table })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [tableIndex]
+        )
+
+        #expect(inactive.display == "\tName\tCount\n\tA\t1")
+        #expect(active.display == text)
+        #expect(active.display.contains("| :--- | ----: |"))
+    }
+
+    @Test func wysiwygDisplayStateShowsActiveMermaidSource() throws {
+        let text = """
+        ```mermaid
+        graph TD
+        ```
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let mermaidIndex = try #require(tokens.firstIndex { $0.kind == .mermaidBlock })
+        let inactive = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let active = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [mermaidIndex]
+        )
+
+        #expect(inactive.display == MarkdownDisplayService.objectReplacementCharacter)
+        #expect(active.display == text)
+        #expect(active.display.contains("```mermaid"))
     }
 
     @Test func wysiwygDisplayStateNormalizesUnorderedListMarkers() {
@@ -1200,6 +1398,34 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func stylePlannerDoesNotHideActiveInlineSourceMarkers() throws {
+        let text = "__bold__ _italic_ ~~strike~~"
+        let document = MarkdownParsedDocument.parse(text)
+        let activeKinds: [MarkdownTokenKind] = [.bold, .italic, .strikethrough]
+        let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
+        let plans = MarkdownStylePlanner.makePlan(
+            document: document,
+            activeTokenIndices: activeIndices
+        )
+
+        let markerRanges = [
+            NSRange(location: 0, length: 2),
+            NSRange(location: 6, length: 2),
+            NSRange(location: 9, length: 1),
+            NSRange(location: 16, length: 1),
+            NSRange(location: 18, length: 2),
+            NSRange(location: 26, length: 2)
+        ]
+
+        for markerRange in markerRanges {
+            #expect(plans.contains {
+                $0.range == markerRange
+                    && $0.styles.contains(.mutedText)
+                    && !$0.styles.contains(.font(.hiddenMarker))
+            })
+        }
+    }
+
     @Test func stylePlannerEmitsRegularListParagraphAndMarkerStyles() {
         let text = "+ Parent\n  * Child\n57. Offset"
         let plans = MarkdownStylePlanner.makePlan(text: text)
@@ -1243,6 +1469,72 @@ struct MarkdownEngineCoreTests {
                 && $0.styles.contains(.font(.hiddenMarker))
                 && $0.styles.contains(.spellingSuppressed)
         })
+    }
+
+    @Test func stylePlannerDoesNotHideActiveHorizontalRuleSource() throws {
+        let text = "---\nBody"
+        let document = MarkdownParsedDocument.parse(text)
+        let ruleIndex = try #require(document.tokens.firstIndex { $0.kind == .horizontalRule })
+        let plans = MarkdownStylePlanner.makePlan(
+            document: document,
+            activeTokenIndices: [ruleIndex]
+        )
+
+        #expect(!plans.contains {
+            $0.range == NSRange(location: 0, length: 3)
+                && $0.styles.contains(.horizontalRule)
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 4)
+                && $0.styles.contains(.codeBlockBackground)
+                && $0.styles.contains(.paragraph(.codeBlock))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: 0, length: 3)
+                && $0.styles.contains(.font(.code))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+    }
+
+    @Test func stylePlannerHighlightsActiveWYSIWYGSourceRevealBlocks() throws {
+        let text = """
+        # Title
+
+        - [x] Done
+
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let document = MarkdownParsedDocument.parse(text)
+        let activeKinds: Set<MarkdownTokenKind> = [.heading, .taskListItem, .table]
+        let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
+        let plans = MarkdownStylePlanner.makePlan(
+            document: document,
+            activeTokenIndices: activeIndices
+        )
+        let nsText = text as NSString
+        let headingRange = nsText.range(of: "# Title")
+        let taskRange = nsText.range(of: "- [x] Done")
+        let tableRange = nsText.range(of: "| Name | Count |")
+
+        for range in [headingRange, taskRange, tableRange] {
+            #expect(plans.contains {
+                NSIntersectionRange($0.range, range).length > 0
+                    && $0.styles.contains(.codeBlockBackground)
+                    && $0.styles.contains(.paragraph(.codeBlock))
+                    && $0.styles.contains(.spellingSuppressed)
+            })
+            #expect(plans.contains {
+                NSIntersectionRange($0.range, range).length > 0
+                    && $0.styles.contains(.font(.code))
+                    && $0.styles.contains(.spellingSuppressed)
+            })
+        }
+
+        #expect(!plans.flatMap(\.styles).contains(.imageAttachment(.taskCheckbox(checked: true))))
+        #expect(!plans.flatMap(\.styles).contains(.table(.delimiterRow)))
     }
 
     @Test func stylePlannerProjectsFootnoteLinksIntoWysiwygDisplayCoordinates() {

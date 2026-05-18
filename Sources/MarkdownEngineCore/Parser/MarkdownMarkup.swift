@@ -191,6 +191,30 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
     case latexInline
 }
 
+public extension MarkdownMarkupKind {
+    var isSourceRevealBlockWhenActive: Bool {
+        switch self {
+        case .heading, .blockQuote, .thematicBreak, .codeBlock, .mermaidBlock, .listItem, .table:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isSourceRevealInlineWhenActive: Bool {
+        switch self {
+        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong, .strongEmphasis, .strikethrough:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isSourceRevealWhenActive: Bool {
+        isSourceRevealBlockWhenActive || isSourceRevealInlineWhenActive
+    }
+}
+
 public struct MarkdownMarkupNode: Sendable, Equatable {
     public let kind: MarkdownMarkupKind
     public let range: NSRange
@@ -237,6 +261,18 @@ public struct MarkdownMarkupNode: Sendable, Equatable {
             }
         }
         return nil
+    }
+
+    public var isSourceRevealBlockWhenActive: Bool {
+        kind.isSourceRevealBlockWhenActive
+    }
+
+    public var isSourceRevealInlineWhenActive: Bool {
+        kind.isSourceRevealInlineWhenActive
+    }
+
+    public var isSourceRevealWhenActive: Bool {
+        kind.isSourceRevealWhenActive
     }
 }
 

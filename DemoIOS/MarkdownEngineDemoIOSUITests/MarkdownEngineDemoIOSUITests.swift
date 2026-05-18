@@ -21,6 +21,37 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         DemoFeature(identifier: "markdown-tag-horizontalRule", title: "Horizontal Rule"),
         DemoFeature(identifier: "markdown-tag-mermaid", title: "Mermaid")
     ]
+    private let editStateCases: [EditStateCase] = [
+        EditStateCase(identifier: "heading1", title: "Heading 1", renderedProbe: "Lifecycle H1 Heading", sourceProbe: "# Lifecycle H1 Heading", hiddenSourceProbe: "# "),
+        EditStateCase(
+            identifier: "heading2",
+            title: "Heading 2",
+            renderedProbe: "Lifecycle H2 Heading",
+            sourceProbe: "## Lifecycle H2 Heading",
+            hiddenSourceProbe: "## ",
+            activationOffsets: [
+                CGVector(dx: 0.08, dy: 0.26),
+                CGVector(dx: 0.18, dy: 0.28),
+                CGVector(dx: 0.28, dy: 0.32),
+                CGVector(dx: 0.12, dy: 0.38)
+            ]
+        ),
+        EditStateCase(identifier: "bold", title: "Bold", renderedProbe: "Lifecycle bold", sourceProbe: "**Lifecycle bold**", hiddenSourceProbe: "**"),
+        EditStateCase(identifier: "italic", title: "Italic", renderedProbe: "Lifecycle italic", sourceProbe: "*Lifecycle italic*", hiddenSourceProbe: "*"),
+        EditStateCase(identifier: "strikethrough", title: "Strikethrough", renderedProbe: "Lifecycle strikethrough", sourceProbe: "~~Lifecycle strikethrough~~", hiddenSourceProbe: "~~"),
+        EditStateCase(identifier: "link", title: "Link", renderedProbe: "Lifecycle link", sourceProbe: "[Lifecycle link](https://example.com/lifecycle)", hiddenSourceProbe: "https://example.com/lifecycle"),
+        EditStateCase(identifier: "wikiLink", title: "Wiki Link", renderedProbe: "Lifecycle Wiki", sourceProbe: "[[Lifecycle Wiki|lifecycle-wiki]]", hiddenSourceProbe: "[["),
+        EditStateCase(identifier: "inlineCode", title: "Inline Code", renderedProbe: "lifecycleCode()", sourceProbe: "`lifecycleCode()`", hiddenSourceProbe: "`"),
+        EditStateCase(identifier: "codeBlock", title: "Code Block", renderedProbe: "let lifecycle", sourceProbe: "```swift", hiddenSourceProbe: "```swift", activationOffsets: [CGVector(dx: 0.28, dy: 0.16), CGVector(dx: 0.45, dy: 0.20)]),
+        EditStateCase(identifier: "blockquote", title: "Blockquote", renderedProbe: "Lifecycle blockquote", sourceProbe: "> Lifecycle blockquote", hiddenSourceProbe: "> Lifecycle blockquote"),
+        EditStateCase(identifier: "unorderedList", title: "Unordered List", renderedProbe: "Lifecycle unordered", sourceProbe: "+ Lifecycle unordered", hiddenSourceProbe: "+ Lifecycle unordered"),
+        EditStateCase(identifier: "orderedList", title: "Ordered List", renderedProbe: "Lifecycle ordered second", sourceProbe: "1. Lifecycle ordered second", hiddenSourceProbe: "1. Lifecycle ordered second", activationOffsets: [CGVector(dx: 0.28, dy: 0.18), CGVector(dx: 0.45, dy: 0.21)]),
+        EditStateCase(identifier: "taskList", title: "Task List", renderedProbe: "Lifecycle task", sourceProbe: "- [ ] Lifecycle task", hiddenSourceProbe: "- [ ] Lifecycle task"),
+        EditStateCase(identifier: "table", title: "Table", renderedProbe: "Option", sourceProbe: "| Option | Value |", hiddenSourceProbe: "| ", activationOffsets: [CGVector(dx: 0.22, dy: 0.15), CGVector(dx: 0.46, dy: 0.18), CGVector(dx: 0.34, dy: 0.22)]),
+        EditStateCase(identifier: "image", title: "Image", renderedProbe: "Lifecycle image", sourceProbe: "![Lifecycle image]", hiddenSourceProbe: "![", activationOffsets: [CGVector(dx: 0.34, dy: 0.20), CGVector(dx: 0.50, dy: 0.25)]),
+        EditStateCase(identifier: "horizontalRule", title: "Horizontal Rule", renderedProbe: "Before edit lifecycle", sourceProbe: "---", hiddenSourceProbe: "---", activationOffsets: [CGVector(dx: 0.45, dy: 0.14), CGVector(dx: 0.25, dy: 0.17)], keyboardMoveKey: XCUIKeyboardKey.rightArrow),
+        EditStateCase(identifier: "mermaid", title: "Mermaid", renderedProbe: "Lifecycle", sourceProbe: "```mermaid", hiddenSourceProbe: "```mermaid", activationOffsets: [CGVector(dx: 0.30, dy: 0.16), CGVector(dx: 0.48, dy: 0.21)])
+    ]
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -189,6 +220,123 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(inputDelta), 90, "Input probe caret is not centered enough")
     }
 
+    func testHeading1EditStateLifecycle() throws { try runEditStateLifecycle("heading1") }
+    func testHeading2EditStateLifecycle() throws { try runEditStateLifecycle("heading2") }
+    func testBoldEditStateLifecycle() throws { try runEditStateLifecycle("bold") }
+    func testItalicEditStateLifecycle() throws { try runEditStateLifecycle("italic") }
+    func testStrikethroughEditStateLifecycle() throws { try runEditStateLifecycle("strikethrough") }
+    func testLinkEditStateLifecycle() throws { try runEditStateLifecycle("link") }
+    func testWikiLinkEditStateLifecycle() throws { try runEditStateLifecycle("wikiLink") }
+    func testInlineCodeEditStateLifecycle() throws { try runEditStateLifecycle("inlineCode") }
+    func testCodeBlockEditStateLifecycle() throws { try runEditStateLifecycle("codeBlock") }
+    func testBlockquoteEditStateLifecycle() throws { try runEditStateLifecycle("blockquote") }
+    func testUnorderedListEditStateLifecycle() throws { try runEditStateLifecycle("unorderedList") }
+    func testOrderedListEditStateLifecycle() throws { try runEditStateLifecycle("orderedList") }
+    func testTaskListEditStateLifecycle() throws { try runEditStateLifecycle("taskList") }
+    func testTableEditStateLifecycle() throws { try runEditStateLifecycle("table") }
+    func testImageEditStateLifecycle() throws { try runEditStateLifecycle("image") }
+    func testHorizontalRuleEditStateLifecycle() throws { try runEditStateLifecycle("horizontalRule") }
+    func testMermaidEditStateLifecycle() throws { try runEditStateLifecycle("mermaid") }
+
+    private func runEditStateLifecycle(_ identifier: String) throws {
+        guard let editCase = editStateCases.first(where: { $0.identifier == identifier }) else {
+            XCTFail("Missing edit-state fixture \(identifier)")
+            return
+        }
+        try runEditStateLifecycle(editCase)
+    }
+
+    private func runEditStateLifecycle(_ editCase: EditStateCase) throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=\(editCase.identifier)"])
+        defer { app.terminate() }
+
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(editCase.title)")
+        XCTAssertTrue(
+            waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 3),
+            "\(editCase.title) fixture did not load. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+        if let hiddenSourceProbe = editCase.hiddenSourceProbe {
+            XCTAssertFalse(
+                editorValue(editor).contains(hiddenSourceProbe),
+                "\(editCase.title) source marker should be hidden before entering edit state"
+            )
+        }
+
+        XCTAssertTrue(
+            exposeSource(for: editCase, in: app, editor: editor),
+            "\(editCase.title) did not enter source edit state. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 2),
+            "\(editCase.title) source edit state was not stable after entry. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+
+        XCTAssertTrue(
+            exitSource(for: editCase, in: app, editor: editor, expectsOriginalSourceHidden: true),
+            "\(editCase.title) did not exit source edit state after entry. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+
+        XCTAssertTrue(resetEditStateFixture(for: editCase, in: app, editor: editor), "\(editCase.title) fixture did not reset before text input")
+        XCTAssertTrue(exposeSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not re-enter source edit state before text input")
+        requestLifecycleInsertion(
+            "markdown-action-lifecycle-insert-text",
+            marker: "LIFECYCLETEXT",
+            editCase: editCase,
+            in: app,
+            editor: editor
+        )
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "\(editCase.title) source edit state collapsed after text insertion. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+        requestLifecycleInsertion(
+            "markdown-action-lifecycle-insert-element",
+            marker: "LIFECYCLEELEMENT",
+            editCase: editCase,
+            in: app,
+            editor: editor
+        )
+        XCTAssertTrue(
+            waitForEditorValue(containing: "LIFECYCLEELEMENT", in: editor, timeout: 3),
+            "\(editCase.title) did not accept markdown element input while in edit state. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertTrue(exitSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not exit source edit state after text and element input")
+
+        XCTAssertTrue(resetEditStateFixture(for: editCase, in: app, editor: editor), "\(editCase.title) fixture did not reset before keyboard movement")
+        XCTAssertTrue(exposeSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not re-enter source edit state before keyboard movement")
+        editor.typeKey(editCase.keyboardMoveKey, modifierFlags: [])
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "\(editCase.title) source edit state collapsed after keyboard movement. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app))"
+        )
+        requestLifecycleInsertion(
+            "markdown-action-lifecycle-insert-move",
+            marker: "LIFECYCLEMOVE",
+            editCase: editCase,
+            in: app,
+            editor: editor
+        )
+        XCTAssertTrue(exitSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not exit source edit state after keyboard movement")
+
+        XCTAssertTrue(resetEditStateFixture(for: editCase, in: app, editor: editor), "\(editCase.title) fixture did not reset before touch cursor movement")
+        XCTAssertTrue(exposeSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not re-enter source edit state before touch cursor movement")
+        clickRenderedBox(for: editCase, in: app, editor: editor)
+        XCTAssertTrue(
+            waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
+            "\(editCase.title) source edit state collapsed after touch cursor movement. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app))"
+        )
+        requestLifecycleInsertion(
+            "markdown-action-lifecycle-insert-click",
+            marker: "LIFECYCLECLICK",
+            editCase: editCase,
+            in: app,
+            editor: editor
+        )
+        XCTAssertTrue(exitSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not exit source edit state after touch cursor movement")
+    }
+
     private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + extraArguments
@@ -306,6 +454,18 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         return element.label.isEmpty ? (element.value as? String ?? "") : element.label
     }
 
+    private func editStateDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-edit-state-debug"]
+        guard element.waitForExistence(timeout: 1) else { return "Edit state debug label missing" }
+        return element.label.isEmpty ? (element.value as? String ?? "") : element.label
+    }
+
+    private func renderBoxesDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-render-box-debug"]
+        guard element.waitForExistence(timeout: 1) else { return "Render box debug label missing" }
+        return element.label.isEmpty ? (element.value as? String ?? "") : element.label
+    }
+
     private func waitForEditorDebug(
         reason expectedReason: String,
         in app: XCUIApplication,
@@ -352,11 +512,364 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         return editorValue(editor).contains(expected)
     }
 
+    private func waitForEditorValue(notContaining unexpected: String, in editor: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if !editorValue(editor).contains(unexpected) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return !editorValue(editor).contains(unexpected)
+    }
+
     private func editorValue(_ editor: XCUIElement) -> String {
         if let value = editor.value as? String {
             return value
         }
         return editor.label
+    }
+
+    private func exposeSource(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
+        if let box = waitForRenderBox(for: editCase, in: app, timeout: 2) {
+            click(box, in: editor)
+            if waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1.2) {
+                return true
+            }
+        }
+        for offset in editCase.activationOffsets + EditStateCase.defaultActivationOffsets {
+            editor.coordinate(withNormalizedOffset: offset).tap()
+            if waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 0.8) {
+                return true
+            }
+        }
+        return sourceIsVisible(for: editCase, in: app, editor: editor)
+    }
+
+    private func ensureSourceVisible(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
+        if sourceIsVisible(for: editCase, in: app, editor: editor) {
+            return true
+        }
+        return exposeSource(for: editCase, in: app, editor: editor)
+    }
+
+    private func resetEditStateFixture(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
+        resetButton(in: app).tap()
+        guard waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 2) else {
+            return false
+        }
+        if let hiddenSourceProbe = editCase.hiddenSourceProbe {
+            return waitForEditorValue(notContaining: hiddenSourceProbe, in: editor, timeout: 2)
+        }
+        return true
+    }
+
+    private func waitForFixtureLoaded(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        editor: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if fixtureIsLoaded(for: editCase, in: app, editor: editor) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return fixtureIsLoaded(for: editCase, in: app, editor: editor)
+    }
+
+    private func fixtureIsLoaded(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
+        if editorValue(editor).contains(editCase.renderedProbe) {
+            return true
+        }
+        let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+        return boxes.contains { box in
+            box.matches(editCase) || box.kind == editCase.debugKind
+        }
+    }
+
+    private func pasteLifecycleText(
+        _ text: String,
+        marker: String,
+        editCase: EditStateCase,
+        in app: XCUIApplication,
+        editor: XCUIElement,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertTrue(
+            ensureSourceVisible(for: editCase, in: app, editor: editor),
+            "\(editCase.title) source edit state was not visible before inserting \(marker). Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app)); renderBoxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
+        pasteText(text, in: app, focusedElement: editor)
+        if !waitForEditorValue(containing: marker, in: editor, timeout: 1) {
+            _ = ensureSourceVisible(for: editCase, in: app, editor: editor)
+            if let activeBox = waitForRenderBox(for: editCase, in: app, timeout: 0.5, activeOnly: true) {
+                click(activeBox, in: editor)
+                _ = waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 0.5)
+            }
+            pasteText(text, in: app, focusedElement: editor)
+        }
+        XCTAssertTrue(
+            waitForEditorValue(containing: marker, in: editor, timeout: 3),
+            "\(editCase.title) did not accept \(marker) while in edit state. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app)); renderBoxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
+    }
+
+    private func exitSource(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        editor: XCUIElement,
+        expectsOriginalSourceHidden: Bool = false
+    ) -> Bool {
+        if let activeBox = waitForRenderBox(for: editCase, in: app, timeout: 0.5, activeOnly: true) {
+            clickOutside(activeBox, in: editor)
+        } else {
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.86)).tap()
+        }
+        guard waitForSourceInactive(for: editCase, in: app, timeout: 2) else {
+            return false
+        }
+        if expectsOriginalSourceHidden,
+           let hiddenSourceProbe = editCase.hiddenSourceProbe {
+            return waitForEditorValue(notContaining: hiddenSourceProbe, in: editor, timeout: 2)
+        }
+        return true
+    }
+
+    private func waitForSourceInactive(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if waitForRenderBox(for: editCase, in: app, timeout: 0.05, activeOnly: true) == nil {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return waitForRenderBox(for: editCase, in: app, timeout: 0.05, activeOnly: true) == nil
+    }
+
+    private func waitForSourceVisible(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        editor: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if sourceIsVisible(for: editCase, in: app, editor: editor) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return sourceIsVisible(for: editCase, in: app, editor: editor)
+    }
+
+    private func sourceIsVisible(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
+        let value = editorValue(editor)
+        if value.contains(editCase.sourceProbe) {
+            return true
+        }
+        if let hiddenSourceProbe = editCase.hiddenSourceProbe {
+            if value.contains(hiddenSourceProbe) {
+                return true
+            }
+        }
+        switch editCase.identifier {
+        case "blockquote":
+            return value.contains("> ")
+        case "unorderedList":
+            return value.contains("+ ") || value.contains("- ") || value.contains("* ")
+        case "orderedList":
+            return value.range(of: #"(^|\n)\d+\. "#, options: .regularExpression) != nil
+        case "taskList":
+            return value.contains("- [ ]") || value.contains("- [x]")
+        case "table":
+            return value.contains("|")
+        case "image":
+            return value.contains("![")
+        case "horizontalRule":
+            return value.contains("---") || value.contains("***") || value.contains("___")
+        case "codeBlock":
+            return value.contains("```")
+        case "mermaid":
+            return value.contains("```mermaid") || value.contains("```")
+        default:
+            break
+        }
+        return false
+    }
+
+    private func clickRenderedBox(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) {
+        if let box = waitForRenderBox(for: editCase, in: app, timeout: 1) {
+            click(box, in: editor)
+        } else {
+            editCase.clickMoveOffset.coordinate(in: editor).tap()
+        }
+    }
+
+    private func click(_ box: RenderElementBox, in editor: XCUIElement) {
+        let frame = editor.frame
+        let rawX: CGFloat
+        if box.isBlockElement {
+            rawX = box.rect.minX + min(48, max(28, box.rect.width * 0.08))
+        } else {
+            rawX = box.rect.midX
+        }
+        let rawY = box.rect.midY
+        let maxX = frame.width > 8 ? frame.width - 4 : rawX
+        let maxY = frame.height > 8 ? frame.height - 4 : rawY
+        let x = min(max(rawX, 4), max(4, maxX))
+        let y = min(max(rawY, 4), max(4, maxY))
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: x, dy: y))
+            .tap()
+    }
+
+    private func clickOutside(_ box: RenderElementBox, in editor: XCUIElement) {
+        let frame = editor.frame
+        let maxX = frame.width > 8 ? frame.width - 4 : 80
+        let maxY = frame.height > 8 ? frame.height - 4 : box.rect.maxY + 48
+        let x = min(max(CGFloat(80), 4), max(4, maxX))
+        let belowY = box.rect.maxY + 48
+        let aboveY = box.rect.minY - 36
+        let rawY = belowY <= maxY ? belowY : aboveY
+        let y = min(max(rawY, 4), max(4, maxY))
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: x, dy: y))
+            .tap()
+    }
+
+    private func waitForRenderBox(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        activeOnly: Bool = false
+    ) -> RenderElementBox? {
+        let element = app.descendants(matching: .any)["markdown-demo-render-box-debug"]
+        guard element.waitForExistence(timeout: min(2, max(0.05, timeout))) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+            if activeOnly {
+                if let activeMatch = boxes.first(where: { $0.matches(editCase) && $0.active }) {
+                    return activeMatch
+                }
+                if let activeKindMatch = boxes.first(where: { $0.kind == editCase.debugKind && $0.active }) {
+                    return activeKindMatch
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                continue
+            }
+            if let match = boxes.first(where: { $0.matches(editCase) }) {
+                return match
+            }
+            if let activeMatch = boxes.first(where: { $0.kind == editCase.debugKind && $0.active }) {
+                return activeMatch
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+        if activeOnly {
+            return boxes.first(where: { $0.matches(editCase) && $0.active })
+                ?? boxes.first(where: { $0.kind == editCase.debugKind && $0.active })
+        }
+        return boxes.first(where: { $0.matches(editCase) })
+            ?? boxes.first(where: { $0.kind == editCase.debugKind && $0.active })
+            ?? boxes.first(where: { $0.kind == editCase.debugKind })
+    }
+
+    private func parseRenderBoxes(from rawValue: String) -> [RenderElementBox] {
+        rawValue
+            .split(separator: "\n")
+            .compactMap { line -> RenderElementBox? in
+                guard line.contains("kind="), line.contains("box=") else { return nil }
+                var fields: [String: String] = [:]
+                for part in line.split(separator: ";") {
+                    guard let equalsIndex = part.firstIndex(of: "=") else { continue }
+                    let key = String(part[..<equalsIndex])
+                    let value = String(part[part.index(after: equalsIndex)...])
+                    fields[key] = value
+                }
+                guard let kind = fields["kind"],
+                      let boxValue = fields["box"] else {
+                    return nil
+                }
+                let values = boxValue
+                    .split(separator: ",")
+                    .compactMap { Double($0) }
+                guard values.count == 4 else { return nil }
+                return RenderElementBox(
+                    kind: kind,
+                    active: fields["active"] == "1",
+                    source: fields["source"] ?? "",
+                    display: fields["display"] ?? "",
+                    rect: CGRect(
+                        x: CGFloat(values[0]),
+                        y: CGFloat(values[1]),
+                        width: CGFloat(values[2]),
+                        height: CGFloat(values[3])
+                    )
+                )
+            }
+    }
+
+    private func lifecycleActionButton(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        let button = app.buttons[identifier]
+        XCTAssertTrue(button.waitForExistence(timeout: 2), "Missing lifecycle action button \(identifier)")
+        return button
+    }
+
+    private func requestLifecycleInsertion(
+        _ identifier: String,
+        marker: String,
+        editCase: EditStateCase,
+        in app: XCUIApplication,
+        editor: XCUIElement,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let button = lifecycleActionButton(identifier, in: app)
+        button.tap()
+        let completed = waitForLifecycleCompletion(in: app, timeout: 1)
+        XCTAssertTrue(
+            waitForEditorValue(containing: marker, in: editor, timeout: 3),
+            "\(editCase.title) did not accept \(marker) while in edit state. Completion observed: \(completed). Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); editDebug: \(editStateDebug(in: app))",
+            file: file,
+            line: line
+        )
+    }
+
+    private func waitForLifecycleCompletion(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let debug = editStateDebug(in: app)
+            if debug.contains("completed applied=true") {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return editStateDebug(in: app).contains("completed applied=true")
+    }
+
+    private func pasteText(_ text: String, in app: XCUIApplication, focusedElement: XCUIElement? = nil) {
+        UIPasteboard.general.string = text
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        if let focusedElement {
+            focusedElement.typeKey("v", modifierFlags: .command)
+        } else {
+            app.typeKey("v", modifierFlags: .command)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     }
 
     private func waitForCaretCenteringDelta(
@@ -453,6 +966,106 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
 private struct DemoFeature {
     let identifier: String
     let title: String
+}
+
+private struct EditStateCase {
+    static let defaultActivationOffsets = [
+        CGVector(dx: 0.06, dy: 0.12),
+        CGVector(dx: 0.12, dy: 0.12),
+        CGVector(dx: 0.24, dy: 0.12),
+        CGVector(dx: 0.36, dy: 0.14),
+        CGVector(dx: 0.50, dy: 0.15),
+        CGVector(dx: 0.08, dy: 0.18),
+        CGVector(dx: 0.24, dy: 0.18),
+        CGVector(dx: 0.42, dy: 0.22)
+    ]
+
+    let identifier: String
+    let title: String
+    let renderedProbe: String
+    let sourceProbe: String
+    let hiddenSourceProbe: String?
+    let activationOffsets: [CGVector]
+    let keyboardMoveKey: XCUIKeyboardKey
+
+    init(
+        identifier: String,
+        title: String,
+        renderedProbe: String,
+        sourceProbe: String,
+        hiddenSourceProbe: String?,
+        activationOffsets: [CGVector] = [],
+        keyboardMoveKey: XCUIKeyboardKey = XCUIKeyboardKey.leftArrow
+    ) {
+        self.identifier = identifier
+        self.title = title
+        self.renderedProbe = renderedProbe
+        self.sourceProbe = sourceProbe
+        self.hiddenSourceProbe = hiddenSourceProbe
+        self.activationOffsets = activationOffsets
+        self.keyboardMoveKey = keyboardMoveKey
+    }
+
+    var clickMoveOffset: CGVector {
+        activationOffsets.first ?? Self.defaultActivationOffsets[1]
+    }
+
+    var debugKind: String {
+        switch identifier {
+        case "heading1": return "heading1"
+        case "heading2": return "heading2"
+        case "bold": return "bold"
+        case "italic": return "italic"
+        case "strikethrough": return "strikethrough"
+        case "link": return "link"
+        case "wikiLink": return "wikiLink"
+        case "inlineCode": return "inlineCode"
+        case "codeBlock": return "codeBlock"
+        case "blockquote": return "blockQuote"
+        case "unorderedList": return "unorderedListItem"
+        case "orderedList": return "orderedListItem"
+        case "taskList": return "taskListItem"
+        case "table": return "table"
+        case "image": return "image"
+        case "horizontalRule": return "horizontalRule"
+        case "mermaid": return "mermaid"
+        default: return identifier
+        }
+    }
+}
+
+private struct RenderElementBox {
+    let kind: String
+    let active: Bool
+    let source: String
+    let display: String
+    let rect: CGRect
+
+    func matches(_ editCase: EditStateCase) -> Bool {
+        kind == editCase.debugKind
+            && (
+                source.contains(editCase.sourceProbe)
+                    || display.contains(editCase.renderedProbe)
+                    || source.contains(editCase.renderedProbe)
+            )
+    }
+
+    var isBlockElement: Bool {
+        switch kind {
+        case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
+             "codeBlock", "blockQuote", "unorderedListItem", "orderedListItem", "taskListItem",
+             "table", "image", "horizontalRule", "mermaid":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+private extension CGVector {
+    func coordinate(in element: XCUIElement) -> XCUICoordinate {
+        element.coordinate(withNormalizedOffset: self)
+    }
 }
 
 private extension XCUIElement {

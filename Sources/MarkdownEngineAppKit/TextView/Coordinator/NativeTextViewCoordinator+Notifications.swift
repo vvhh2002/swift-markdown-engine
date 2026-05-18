@@ -78,6 +78,52 @@ extension NativeTextViewCoordinator {
         applyTableEdit(command, actionName: actionName(for: command))
     }
 
+    @objc func handleInsertTextNotification(_ notification: Notification) {
+        guard let tv = textView,
+              let insertedText = notification.userInfo?["text"] as? String,
+              !insertedText.isEmpty else {
+            return
+        }
+        let displayTextLength = (tv.string as NSString).length
+        let selection = safeRange(tv.selectedRange(), inLength: displayTextLength)
+        markdownEditorLogger.debug(
+            "insertTextRequest received. selected=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), length=\(displayTextLength, privacy: .public)"
+        )
+        tv.window?.makeFirstResponder(tv)
+        let insertedLength = (insertedText as NSString).length
+        let applied: Bool
+        if configuration.editingMode == .wysiwyg,
+           let currentState = displayState,
+           currentState.mode == .wysiwyg {
+            let storageRange = safeRange(
+                currentState.storageRange(forDisplayRange: selection),
+                inLength: (currentState.storage as NSString).length
+            )
+            applied = applyWYSIWYGStorageEdit(
+                MarkdownTextEdit(
+                    range: storageRange,
+                    replacement: insertedText,
+                    selectedRange: NSRange(location: storageRange.location + insertedLength, length: 0)
+                ),
+                to: tv,
+                checksShouldChange: false,
+                actionName: "Insert Text"
+            )
+        } else {
+            applied = applySourceTextEdit(
+                MarkdownTextEdit(
+                    range: selection,
+                    replacement: insertedText,
+                    selectedRange: NSRange(location: selection.location + insertedLength, length: 0)
+                ),
+                to: tv,
+                checksShouldChange: false,
+                actionName: "Insert Text"
+            )
+        }
+        postInsertTextCompletion(applied: applied, textView: tv)
+    }
+
     @objc func handleAppearanceChange(_ notification: Notification) {
         guard let tv = textView else { return }
         // Only react if the notification came from our own text view or from nil (system-wide)
@@ -103,6 +149,27 @@ extension NativeTextViewCoordinator {
         case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
             return "Set Table Column Alignment"
         }
+    }
+
+    private func safeRange(_ range: NSRange, inLength length: Int) -> NSRange {
+        let location = min(max(0, range.location), length)
+        let remainingLength = max(0, length - location)
+        return NSRange(location: location, length: min(max(0, range.length), remainingLength))
+    }
+
+    private func postInsertTextCompletion(applied: Bool, textView: NSTextView) {
+        guard let name = configuration.services.bus.insertTextDidComplete else { return }
+        let selection = textView.selectedRange()
+        NotificationCenter.default.post(
+            name: name,
+            object: textView,
+            userInfo: [
+                "applied": applied,
+                "selectionLocation": selection.location,
+                "selectionLength": selection.length,
+                "textLength": (textView.string as NSString).length
+            ]
+        )
     }
 
     private func actionName(for command: MarkdownHeadingEditCommand) -> String {

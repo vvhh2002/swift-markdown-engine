@@ -160,6 +160,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             defaultVisit(node)
             return
         }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
 
         plan.append(StyledRangePlan(
             range: nsText.paragraphRange(for: node.range),
@@ -180,6 +184,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             defaultVisit(node)
             return
         }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
 
         plan.append(StyledRangePlan(
             range: nsText.paragraphRange(for: node.range),
@@ -193,6 +201,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
+        if isActive(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
         plan.append(StyledRangePlan(
             range: node.range,
             styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
@@ -221,6 +233,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             defaultVisit(node)
             return
         }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
 
         if configuration.lists.helpersEnabled {
             plan.append(StyledRangePlan(
@@ -245,6 +261,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     mutating func visitTable(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
         let columns: [MarkdownTableColumn]
         if case .table(let tableColumns) = node.kind {
             columns = tableColumns
@@ -358,6 +378,18 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
     }
 
+    private mutating func appendActiveSourceRevealBlock(for node: MarkdownMarkupNode) {
+        let paragraphRange = nsText.paragraphRange(for: node.range)
+        plan.append(StyledRangePlan(
+            range: paragraphRange,
+            styles: [.codeBlockBackground, .paragraph(.codeBlock), .spellingSuppressed]
+        ))
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.font(.code), .spellingSuppressed]
+        ))
+    }
+
     private mutating func appendSyntaxHighlighting(for node: MarkdownMarkupNode) {
         guard let contentRange = node.contentRange else { return }
         let shouldHighlightCode =
@@ -393,8 +425,11 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private mutating func appendMutedMarkers(for node: MarkdownMarkupNode) {
+        let styles: [MarkdownStyleValue] = isActiveSourceRevealInline(node)
+            ? [.mutedText]
+            : [.mutedText, .font(.hiddenMarker)]
         for markerRange in node.markerRanges {
-            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .font(.hiddenMarker)]))
+            plan.append(StyledRangePlan(range: markerRange, styles: styles))
         }
     }
 
@@ -483,6 +518,14 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
         activeNodeIDs.contains(node.markupID)
+    }
+
+    private func isActiveSourceRevealBlock(_ node: MarkdownMarkupNode) -> Bool {
+        isActive(node) && node.isSourceRevealBlockWhenActive
+    }
+
+    private func isActiveSourceRevealInline(_ node: MarkdownMarkupNode) -> Bool {
+        isActive(node) && node.isSourceRevealInlineWhenActive
     }
 
     private mutating func appendMutedMarkersWithoutHiddenFont(for node: MarkdownMarkupNode) {

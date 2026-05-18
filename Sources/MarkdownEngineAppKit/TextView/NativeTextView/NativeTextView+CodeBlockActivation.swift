@@ -2,16 +2,16 @@
 //  NativeTextView+CodeBlockActivation.swift
 //  MarkdownEngine
 //
-//  Click handling for inactive WYSIWYG fenced code blocks.
+//  Click handling for inactive WYSIWYG source-visible blocks.
 //
 
 import AppKit
 import MarkdownEngineCore
 import OSLog
 
-private let codeBlockActivationLogger = Logger(
+private let sourceBlockActivationLogger = Logger(
     subsystem: "MarkdownEngineAppKit",
-    category: "CodeBlockActivation"
+    category: "SourceBlockActivation"
 )
 
 extension NativeTextView {
@@ -29,7 +29,7 @@ extension NativeTextView {
               let textContainer,
               let textLayoutManager,
               let textContentStorage else {
-            codeBlockActivationLogger.debug("Code block click skipped: editor state is unavailable")
+            sourceBlockActivationLogger.debug("Source block click skipped: editor state is unavailable")
             return false
         }
 
@@ -46,16 +46,16 @@ extension NativeTextView {
             fractionOfDistanceBetweenInsertionPoints: &fraction
         )
 
-        let inactiveRanges = inactiveCodeBlockDisplayRanges(
+        let inactiveRanges = inactiveSourceBlockDisplayRanges(
             displayState: state,
             coordinator: coordinator
         )
-        codeBlockActivationLogger.debug(
-            "Code block click hit-test. hitIndex=\(hitIndex, privacy: .public), point=(\(localPoint.x, privacy: .public), \(localPoint.y, privacy: .public)), inactiveRanges=\(inactiveRanges.count, privacy: .public)"
+        sourceBlockActivationLogger.debug(
+            "Source block click hit-test. hitIndex=\(hitIndex, privacy: .public), point=(\(localPoint.x, privacy: .public), \(localPoint.y, privacy: .public)), inactiveRanges=\(inactiveRanges.count, privacy: .public)"
         )
         if hitIndex != NSNotFound,
            let displayRange = inactiveRanges.first(where: { containsDisplayLocation(hitIndex, in: $0) }),
-           activateInactiveCodeBlock(
+           activateInactiveSourceBlock(
                displayRange: displayRange,
                hitIndex: hitIndex,
                coordinator: coordinator,
@@ -65,14 +65,15 @@ extension NativeTextView {
         }
 
         if let displayRange = inactiveRanges.first(where: {
-            guard let rect = codeBlockHitRect(
+            guard let rect = sourceBlockHitRect(
                 for: $0,
                 textContainer: textContainer,
-                bridge: bridge
+                bridge: bridge,
+                displayText: state.display as NSString
             ) else { return false }
             return rect.contains(localPoint)
         }),
-           activateInactiveCodeBlock(
+           activateInactiveSourceBlock(
                displayRange: displayRange,
                hitIndex: hitIndex,
                coordinator: coordinator,
@@ -83,17 +84,17 @@ extension NativeTextView {
 
         guard let fragment = textLayoutManager.textLayoutFragment(for: containerPoint),
               let fragmentRange = displayRange(for: fragment, in: textContentStorage),
-              let displayRange = inactiveCodeBlockDisplayRange(
+              let displayRange = inactiveSourceBlockDisplayRange(
                   intersecting: fragmentRange,
                   inactiveDisplayRanges: inactiveRanges
               ) else {
-            codeBlockActivationLogger.debug(
-                "Code block click missed inactive ranges. hitIndex=\(hitIndex, privacy: .public), point=(\(localPoint.x, privacy: .public), \(localPoint.y, privacy: .public))"
+            sourceBlockActivationLogger.debug(
+                "Source block click missed inactive ranges. hitIndex=\(hitIndex, privacy: .public), point=(\(localPoint.x, privacy: .public), \(localPoint.y, privacy: .public))"
             )
             return false
         }
 
-        return activateInactiveCodeBlock(
+        return activateInactiveSourceBlock(
             displayRange: displayRange,
             hitIndex: hitIndex,
             coordinator: coordinator,
@@ -101,7 +102,7 @@ extension NativeTextView {
         )
     }
 
-    private func activateInactiveCodeBlock(
+    private func activateInactiveSourceBlock(
         displayRange: NSRange,
         hitIndex: Int,
         coordinator: NativeTextViewCoordinator,
@@ -112,12 +113,12 @@ extension NativeTextView {
         let displayLocation = hitIndex == NSNotFound
             ? lower
             : min(max(hitIndex, lower), upper)
-        let activated = coordinator.activateWYSIWYGCodeBlockForEditing(
+        let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
             displayRange: NSRange(location: displayLocation, length: 0),
             in: self
         )
-        codeBlockActivationLogger.debug(
-            "Code block click \(activated ? "activated" : "rejected", privacy: .public) via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public)"
+        sourceBlockActivationLogger.debug(
+            "Source block click \(activated ? "activated" : "rejected", privacy: .public) via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public)"
         )
         return activated
     }
@@ -138,15 +139,16 @@ extension NativeTextView {
         return NSRange(location: start, length: end - start)
     }
 
-    private func inactiveCodeBlockDisplayRanges(
+    private func inactiveSourceBlockDisplayRanges(
         displayState: MarkdownDisplayState,
         coordinator: NativeTextViewCoordinator
     ) -> [NSRange] {
         let parsed = coordinator.parsedDocument(for: displayState.storage)
-        return parsed.tokens.enumerated().compactMap { index, token in
-            guard token.kind == .codeBlock,
-                  !displayState.activeTokenIndices.contains(index),
-                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: token.range),
+        return parsed.markup.descendants(includingSelf: true).compactMap { node in
+            guard node.isSourceRevealBlockWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  !displayState.activeTokenIndices.contains(tokenIndex),
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
                   displayRange.length > 0 else {
                 return nil
             }
@@ -154,7 +156,7 @@ extension NativeTextView {
         }
     }
 
-    private func inactiveCodeBlockDisplayRange(
+    private func inactiveSourceBlockDisplayRange(
         intersecting fragmentRange: NSRange,
         inactiveDisplayRanges: [NSRange]
     ) -> NSRange? {
@@ -171,12 +173,21 @@ extension NativeTextView {
         location >= range.location && location < NSMaxRange(range)
     }
 
-    private func codeBlockHitRect(
+    private func sourceBlockHitRect(
         for displayRange: NSRange,
         textContainer: NSTextContainer,
-        bridge: LayoutBridge
+        bridge: LayoutBridge,
+        displayText: NSString
     ) -> CGRect? {
         var rect = bridge.boundingRect(forCharacterRange: displayRange, in: textContainer)
+        if !isUsableHitRect(rect) {
+            rect = estimatedSourceBlockLineRect(
+                for: displayRange,
+                displayText: displayText,
+                textContainer: textContainer,
+                bridge: bridge
+            ) ?? .zero
+        }
         guard rect.isNull == false,
               rect.isInfinite == false,
               rect.width.isFinite,
@@ -189,5 +200,125 @@ extension NativeTextView {
         rect.origin.y += textContainerOrigin.y
         rect.size.width = textContainer.containerSize.width
         return rect.insetBy(dx: -2, dy: -6)
+    }
+
+    private func estimatedSourceBlockLineRect(
+        for displayRange: NSRange,
+        displayText: NSString,
+        textContainer: NSTextContainer,
+        bridge: LayoutBridge
+    ) -> CGRect? {
+        let fullRange = NSRange(location: 0, length: displayText.length)
+        guard let paragraphRange = clampedParagraphRange(containing: displayRange, in: displayText) else {
+            return nil
+        }
+        let paragraphRect = bridge.boundingRect(forCharacterRange: paragraphRange, in: textContainer)
+        if isUsableHitRect(paragraphRect) {
+            return paragraphRect
+        }
+
+        let lineHeight = max(layoutBridgeDefaultLineHeight(for: baseFont, using: bridge), baseFont.pointSize + 4)
+        let previousRect = nearestUsableParagraphRect(
+            before: paragraphRange.location,
+            displayText: displayText,
+            fullRange: fullRange,
+            textContainer: textContainer,
+            bridge: bridge
+        )
+        let nextRect = nearestUsableParagraphRect(
+            after: NSMaxRange(paragraphRange),
+            displayText: displayText,
+            fullRange: fullRange,
+            textContainer: textContainer,
+            bridge: bridge
+        )
+
+        let y: CGFloat
+        switch (previousRect, nextRect) {
+        case let (previous?, next?) where next.minY > previous.maxY:
+            y = previous.maxY + ((next.minY - previous.maxY - lineHeight) / 2)
+        case let (previous?, _):
+            y = previous.maxY + lineHeight * 0.6
+        case let (_, next?):
+            y = max(0, next.minY - lineHeight * 1.6)
+        default:
+            let lineIndex = displayText.substring(with: NSRange(location: 0, length: paragraphRange.location))
+                .filter { $0 == "\n" }
+                .count
+            y = CGFloat(lineIndex) * lineHeight
+        }
+
+        return CGRect(
+            x: 0,
+            y: max(0, y),
+            width: max(textContainer.containerSize.width, 1),
+            height: lineHeight
+        )
+    }
+
+    private func nearestUsableParagraphRect(
+        before location: Int,
+        displayText: NSString,
+        fullRange: NSRange,
+        textContainer: NSTextContainer,
+        bridge: LayoutBridge
+    ) -> CGRect? {
+        var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+        while cursor > fullRange.location {
+            let paragraphRange = displayText.paragraphRange(for: NSRange(location: cursor - 1, length: 0))
+            cursor = paragraphRange.location
+            guard paragraphRange.length > 0,
+                  paragraphHasVisibleContent(paragraphRange, in: displayText) else {
+                continue
+            }
+            let rect = bridge.boundingRect(forCharacterRange: paragraphRange, in: textContainer)
+            if isUsableHitRect(rect) { return rect }
+        }
+        return nil
+    }
+
+    private func nearestUsableParagraphRect(
+        after location: Int,
+        displayText: NSString,
+        fullRange: NSRange,
+        textContainer: NSTextContainer,
+        bridge: LayoutBridge
+    ) -> CGRect? {
+        var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+        while cursor < NSMaxRange(fullRange) {
+            let paragraphRange = displayText.paragraphRange(for: NSRange(location: cursor, length: 0))
+            cursor = max(NSMaxRange(paragraphRange), cursor + 1)
+            guard paragraphRange.length > 0,
+                  paragraphHasVisibleContent(paragraphRange, in: displayText) else {
+                continue
+            }
+            let rect = bridge.boundingRect(forCharacterRange: paragraphRange, in: textContainer)
+            if isUsableHitRect(rect) { return rect }
+        }
+        return nil
+    }
+
+    private func clampedParagraphRange(containing range: NSRange, in text: NSString) -> NSRange? {
+        guard text.length > 0 else { return nil }
+        let location = min(max(0, range.location), text.length - 1)
+        let length = min(max(0, range.length), max(0, text.length - location))
+        return text.paragraphRange(for: NSRange(location: location, length: length))
+    }
+
+    private func paragraphHasVisibleContent(_ range: NSRange, in text: NSString) -> Bool {
+        let safeRange = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
+        guard safeRange.length > 0 else { return false }
+        return !text.substring(with: safeRange).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func isUsableHitRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.width.isFinite
+            && rect.height.isFinite
+            && rect.width > 0
+            && rect.height > 0
     }
 }

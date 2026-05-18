@@ -65,11 +65,40 @@ extension NativeTextViewCoordinator {
         let safeLocation = min(rawSelRange.location, fullLength)
         let safeSelRange = NSRange(location: safeLocation, length: 0)
         previousCaretLocation = safeSelRange.location
+        let editActiveTokenIndices = pendingPreEditActiveTokenIndices
+        let preEditActiveTokenIndices = editActiveTokenIndices ?? previousActiveTokenIndices
+        pendingPreEditActiveTokenIndices = nil
         if !wtActive {
-            let storageState = makeStorageState(
+            var storageState = makeStorageState(
                 fromDisplayText: tv.string,
                 textStorage: tv.textStorage
             )
+            if configuration.editingMode == .wysiwyg {
+                let parsedStorageState = parsedDocument(for: storageState.storage)
+                let sourceSelection = storageState.storageRange(forDisplayRange: safeSelRange)
+                var retainedActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                    selectionRange: sourceSelection,
+                    markup: parsedStorageState.markup,
+                    in: storageState.storage as NSString
+                )
+                retainedActiveTokens.formUnion(storageState.activeTokenIndices)
+                if let editActiveTokenIndices {
+                    retainedActiveTokens.formUnion(editActiveTokenIndices)
+                }
+                removeWYSIWYGAtomActiveTokens(from: &retainedActiveTokens, markup: parsedStorageState.markup)
+                let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                    from: retainedActiveTokens,
+                    markup: parsedStorageState.markup
+                )
+                if !sourceVisibleTokens.isEmpty,
+                   storageState.activeTokenIndices != sourceVisibleTokens {
+                    storageState = MarkdownDisplayService.makeDisplayState(
+                        from: storageState.storage,
+                        mode: .wysiwyg,
+                        activeTokenIndices: sourceVisibleTokens
+                    )
+                }
+            }
             self.displayState = storageState
             self.wikiLinkMetadata = storageState.wikiLinkMetadata
             if storageState.storage != self.lastSyncedText {
@@ -150,8 +179,6 @@ extension NativeTextViewCoordinator {
                 for: parsed.document,
                 policy: configuration.coreConfiguration.performance
             )
-        let preEditActiveTokenIndices = pendingPreEditActiveTokenIndices ?? previousActiveTokenIndices
-        pendingPreEditActiveTokenIndices = nil
 
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelectionRange,
@@ -160,6 +187,11 @@ extension NativeTextViewCoordinator {
         )
         if configuration.editingMode == .wysiwyg {
             removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
+            restoreWYSIWYGSourceRevealActiveTokens(
+                from: &activeTokenIndices,
+                displaySelection: currentSelectionRange,
+                markup: parsed.markup
+            )
         } else {
             filterImageEmbedActiveTokens(parsed: parsed, text: fullText, selectionLocation: currentSelectionRange.location)
         }
@@ -252,7 +284,8 @@ extension NativeTextViewCoordinator {
         if isProgrammaticEdit { return }
         let currentEventType = NSApp.currentEvent?.type
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.
-        if currentEventType != .keyDown,
+        if configuration.editingMode != .wysiwyg,
+           currentEventType != .keyDown,
            selRange.location < (tv.string as NSString).length,
            tv.textStorage?.attribute(.link, at: selRange.location, effectiveRange: nil) != nil {
             isImageEmbedActive = false
@@ -285,6 +318,11 @@ extension NativeTextViewCoordinator {
         )
         if configuration.editingMode == .wysiwyg {
             removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
+            restoreWYSIWYGSourceRevealActiveTokens(
+                from: &activeTokenIndices,
+                displaySelection: selRange,
+                markup: parsed.markup
+            )
         } else {
             filterImageEmbedActiveTokens(parsed: parsed, text: nsText, selectionLocation: selRange.location)
         }
@@ -578,6 +616,12 @@ extension NativeTextViewCoordinator {
     }
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if configuration.editingMode == .wysiwyg,
+           NSApp.currentEvent?.modifierFlags.contains(.command) != true {
+            focusClickedLinkForEditing(in: textView, at: charIndex)
+            return true
+        }
+
         guard let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) else {
             return false
         }
@@ -588,6 +632,13 @@ extension NativeTextViewCoordinator {
             self.onLinkClick?(target)
         }
         return true
+    }
+
+    private func focusClickedLinkForEditing(in textView: NSTextView, at charIndex: Int) {
+        let documentLength = (textView.string as NSString).length
+        let caretLocation = min(max(charIndex, 0), documentLength)
+        textView.window?.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
     }
 
     private func focusAndRevealClickedWikiLink(in textView: NSTextView, at charIndex: Int) {

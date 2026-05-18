@@ -303,17 +303,20 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitHeading(_ node: MarkdownMarkupNode) {
+            guard !isActiveSourceRevealBlock(node) else { return }
             appendMarkerHiding(for: node)
             defaultVisit(node)
         }
 
         mutating func visitBlockQuote(_ node: MarkdownMarkupNode) {
+            guard !isActiveSourceRevealBlock(node) else { return }
             appendMarkerHiding(for: node)
             defaultVisit(node)
         }
 
         mutating func visitThematicBreak(_ node: MarkdownMarkupNode) {
-            guard mode == .wysiwyg else { return }
+            guard mode == .wysiwyg,
+                  !isActiveSourceRevealBlock(node) else { return }
             operations.append(DisplayOperation(
                 storageRange: node.range,
                 replacement: objectReplacementCharacter,
@@ -322,7 +325,7 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
-            if !isActiveSourceVisibleBlock(node) {
+            if !isActiveSourceRevealBlock(node) {
                 appendMarkerHiding(for: node)
             }
             defaultVisit(node)
@@ -330,6 +333,7 @@ public enum MarkdownDisplayService {
 
         mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
             guard mode == .wysiwyg else { return }
+            guard !isActiveSourceRevealBlock(node) else { return }
             guard let request = node.mermaidDiagramRequest(in: sourceText) else { return }
             operations.append(DisplayOperation(
                 storageRange: node.range,
@@ -345,6 +349,7 @@ public enum MarkdownDisplayService {
                 return
             }
 
+            guard !isActiveSourceRevealBlock(node) else { return }
             if let checked, let checkboxRange = node.markerRanges.last {
                 if let markerRange = node.markerRanges.first {
                     let markerAndGapRange = NSRange(
@@ -380,6 +385,7 @@ public enum MarkdownDisplayService {
                 defaultVisit(node)
                 return
             }
+            guard !isActiveSourceRevealBlock(node) else { return }
 
             operations.append(contentsOf: tableDisplayOperations(for: node, in: nsStorage))
             defaultVisit(node)
@@ -394,6 +400,14 @@ public enum MarkdownDisplayService {
                 }
 
             case .wysiwyg:
+                if isActiveSourceRevealInline(node) {
+                    if node.kind == .wikiLink,
+                       let idTail = wikiLinkIdentifierTailRange(for: node) {
+                        operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
+                    }
+                    return
+                }
+
                 switch node.kind {
                 case .image:
                     appendMarkdownImage(for: node)
@@ -453,13 +467,22 @@ public enum MarkdownDisplayService {
             }
         }
 
-        private func isActiveSourceVisibleBlock(_ node: MarkdownMarkupNode) -> Bool {
+        private func isActiveSourceRevealBlock(_ node: MarkdownMarkupNode) -> Bool {
             guard mode == .wysiwyg,
-                  case .codeBlock = node.kind,
                   let tokenIndex = node.tokenIndex else {
                 return false
             }
             return activeTokenIndices.contains(tokenIndex)
+                && node.isSourceRevealBlockWhenActive
+        }
+
+        private func isActiveSourceRevealInline(_ node: MarkdownMarkupNode) -> Bool {
+            guard mode == .wysiwyg,
+                  let tokenIndex = node.tokenIndex else {
+                return false
+            }
+            return activeTokenIndices.contains(tokenIndex)
+                && node.isSourceRevealInlineWhenActive
         }
 
     }

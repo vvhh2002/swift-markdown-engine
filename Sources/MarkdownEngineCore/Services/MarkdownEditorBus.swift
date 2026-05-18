@@ -46,6 +46,18 @@ public struct MarkdownEditorBus: Sendable {
     /// Expected `userInfo["command"]` as either ``MarkdownTableEditCommand``
     /// or the command's raw string value.
     public var applyTableEditRequest: Notification.Name?
+    /// Posted by the host UI to insert plain text at the current editor
+    /// selection. Expected `userInfo["text"] as? String`.
+    public var insertTextRequest: Notification.Name?
+    /// Posted by the engine after handling an insert-text request. Intended for
+    /// host UI diagnostics and automation; user info includes `"applied" as Bool`,
+    /// `"selectionLocation" as Int`, `"selectionLength" as Int`, and
+    /// `"textLength" as Int`.
+    public var insertTextDidComplete: Notification.Name?
+    /// Posted by the engine after layout/restyle cycles with rendered element
+    /// geometry for UI automation. User info includes `"boxes" as String`,
+    /// `"reason" as String`, and `"count" as Int`.
+    public var renderedElementBoxesDidChange: Notification.Name?
     /// Posted by the engine after every selection change with bold state.
     /// User info includes `MarkdownBoldSelectionState.notificationUserInfoKey`
     /// as ``MarkdownBoldSelectionState`` plus the legacy `"isBold" as Bool`.
@@ -132,6 +144,9 @@ public struct MarkdownEditorBus: Sendable {
         applyListRequest: Notification.Name? = nil,
         applyTaskCheckboxToggleRequest: Notification.Name? = nil,
         applyTableEditRequest: Notification.Name? = nil,
+        insertTextRequest: Notification.Name? = nil,
+        insertTextDidComplete: Notification.Name? = nil,
+        renderedElementBoxesDidChange: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
         selectionInlineCodeDidChange: Notification.Name? = nil,
@@ -155,6 +170,9 @@ public struct MarkdownEditorBus: Sendable {
         self.applyListRequest = applyListRequest
         self.applyTaskCheckboxToggleRequest = applyTaskCheckboxToggleRequest
         self.applyTableEditRequest = applyTableEditRequest
+        self.insertTextRequest = insertTextRequest
+        self.insertTextDidComplete = insertTextDidComplete
+        self.renderedElementBoxesDidChange = renderedElementBoxesDidChange
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionInlineCodeDidChange = selectionInlineCodeDidChange

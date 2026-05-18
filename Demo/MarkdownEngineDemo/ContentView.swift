@@ -14,10 +14,20 @@ struct ContentView: View {
     @State private var pendingInlineReplacement: InlineReplacementRequest?
     @State private var status = "Ready"
     @State private var caretCenteringDebug = "Caret center: pending"
+    @State private var editStateLifecycleDebug = "Edit lifecycle: pending"
+    @State private var renderedElementBoxesDebug = "Render boxes: pending"
 
     private let configuration = DemoMarkdownFixture.editorConfiguration
     private var isCaretCenteringUITest: Bool {
         ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering")
+    }
+    private var editStateLifecycleCaseIdentifier: String? {
+        ProcessInfo.processInfo.arguments
+            .first { $0.hasPrefix("--ui-testing-edit-state-case=") }?
+            .replacingOccurrences(of: "--ui-testing-edit-state-case=", with: "")
+    }
+    private var isEditStateLifecycleUITest: Bool {
+        editStateLifecycleCaseIdentifier != nil
     }
 
     var body: some View {
@@ -46,9 +56,16 @@ struct ContentView: View {
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click") {
                     text = DemoMarkdownFixture.codeBlockClickDocument
                     status = "Ready"
+                } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-horizontal-rule-click") {
+                    text = DemoMarkdownFixture.horizontalRuleClickDocument
+                    status = "Ready"
                 } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering") {
                     text = DemoMarkdownFixture.caretCenteringDocument
                     status = "Ready"
+                } else if let caseIdentifier = editStateLifecycleCaseIdentifier,
+                          let fixture = DemoMarkdownFixture.editStateDocument(for: caseIdentifier) {
+                    text = fixture
+                    status = "Edit State Fixture \(caseIdentifier)"
                 } else {
                     resetDocument()
                 }
@@ -65,6 +82,21 @@ struct ContentView: View {
                 delta,
                 scrollY
             )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateInsertTextDidComplete)) { notification in
+            guard isEditStateLifecycleUITest else { return }
+            let applied = notification.userInfo?["applied"] as? Bool ?? false
+            let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
+            let length = notification.userInfo?["selectionLength"] as? Int ?? -1
+            let textLength = notification.userInfo?["textLength"] as? Int ?? -1
+            editStateLifecycleDebug = "Edit lifecycle: completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.renderedElementBoxesDidChange)) { notification in
+            guard isEditStateLifecycleUITest else { return }
+            let reason = notification.userInfo?["reason"] as? String ?? "unknown"
+            let count = notification.userInfo?["count"] as? Int ?? 0
+            let boxes = notification.userInfo?["boxes"] as? String ?? ""
+            renderedElementBoxesDebug = "Render boxes: reason=\(reason) count=\(count)\n\(boxes)"
         }
     }
 
@@ -116,6 +148,30 @@ struct ContentView: View {
                         .accessibilityIdentifier("markdown-demo-caret-centering-debug")
                 }
 
+                if isEditStateLifecycleUITest {
+                    Text(editStateLifecycleDebug)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(editStateLifecycleDebug)
+                        .accessibilityValue(editStateLifecycleDebug)
+                        .accessibilityIdentifier("markdown-demo-edit-state-debug")
+
+                    Text(renderedElementBoxesDebug)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                        .accessibilityLabel(renderedElementBoxesDebug)
+                        .accessibilityValue(renderedElementBoxesDebug)
+                        .accessibilityIdentifier("markdown-demo-render-box-debug")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
+                        lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
+                        lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
+                        lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                    }
+                }
+
                 ForEach(DemoMarkdownTag.allCases) { tag in
                     Button {
                         append(tag)
@@ -148,11 +204,30 @@ struct ContentView: View {
         status = "Inserted \(tag.title)"
     }
 
+    private func lifecycleButton(title: String, identifier: String, text: String) -> some View {
+        Button(title) {
+            editStateLifecycleDebug = "Edit lifecycle: requested \(title) text=\(text)"
+            NotificationCenter.default.post(
+                name: DemoMarkdownFixture.editStateInsertTextRequest,
+                object: nil,
+                userInfo: ["text": text]
+            )
+        }
+        .accessibilityIdentifier(identifier)
+    }
+
     private var characterCountText: String {
         "Characters: \((text as NSString).length)"
     }
 
     private func resetDocument() {
+        if let caseIdentifier = editStateLifecycleCaseIdentifier,
+           let fixture = DemoMarkdownFixture.editStateDocument(for: caseIdentifier) {
+            text = fixture
+            status = "Edit State Fixture \(caseIdentifier)"
+            return
+        }
+
         text = DemoMarkdownFixture.initialDocument
         status = "Ready"
     }
@@ -308,8 +383,16 @@ private enum DemoMarkdownFixture {
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
         configuration.services.images = URLLoadingEmbeddedImageProvider()
+        configuration.services.bus = MarkdownEditorBus(
+            insertTextRequest: editStateInsertTextRequest,
+            insertTextDidComplete: editStateInsertTextDidComplete,
+            renderedElementBoxesDidChange: renderedElementBoxesDidChange
+        )
         return configuration
     }()
+    static let editStateInsertTextRequest = Notification.Name("MarkdownEngineDemoEditStateInsertText")
+    static let editStateInsertTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateInsertTextDidComplete")
+    static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")
 
     static let initialDocument = """
     # MarkdownEngine
@@ -374,9 +457,88 @@ private enum DemoMarkdownFixture {
     After code block
     """
 
+    static let horizontalRuleClickDocument = """
+    Before horizontal rule
+
+    ---
+
+    After horizontal rule
+    """
+
     static let caretCenteringDocument = (1...90)
         .map { String(format: "Caret centering fixture line %03d", $0) }
         .joined(separator: "\n")
+
+    static func editStateDocument(for identifier: String) -> String? {
+        let source: String
+        switch identifier {
+        case "heading1":
+            source = "# Lifecycle H1 Heading"
+        case "heading2":
+            source = "## Lifecycle H2 Heading"
+        case "bold":
+            source = "**Lifecycle bold**"
+        case "italic":
+            source = "*Lifecycle italic*"
+        case "strikethrough":
+            source = "~~Lifecycle strikethrough~~"
+        case "link":
+            source = "[Lifecycle link](https://example.com/lifecycle)"
+        case "wikiLink":
+            source = "[[Lifecycle Wiki|lifecycle-wiki]]"
+        case "inlineCode":
+            source = "Inline `lifecycleCode()` text"
+        case "codeBlock":
+            source = """
+            ```swift
+            let lifecycle = "code block"
+            print(lifecycle)
+            ```
+            """
+        case "blockquote":
+            source = "> Lifecycle blockquote"
+        case "unorderedList":
+            source = """
+            + Lifecycle unordered
+              * Lifecycle nested unordered
+            """
+        case "orderedList":
+            source = """
+            7. Lifecycle ordered first
+            1. Lifecycle ordered second
+            """
+        case "taskList":
+            source = "- [ ] Lifecycle task"
+        case "table":
+            source = """
+            | Option | Value |
+            | :----- | ----: |
+            | data | 42 |
+            | engine | 108 |
+            """
+        case "image":
+            source = "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
+        case "horizontalRule":
+            source = "---"
+        case "mermaid":
+            source = """
+            ```mermaid
+            graph TD
+              A[Lifecycle] --> B[Mermaid]
+            ```
+            """
+        default:
+            return nil
+        }
+
+        return """
+        Before edit lifecycle
+
+        \(source)
+
+        After edit lifecycle
+        """
+    }
 }
 
 private struct DemoWikiLinkResolver: WikiLinkResolver {
