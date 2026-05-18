@@ -1541,6 +1541,51 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitWysiwygBackspaceAtLineStartAfterHiddenHeadingDeletesNewline() throws {
+        var storageText = """
+        Before delete previous
+
+        # Lifecycle H1 Heading
+        DELETE_BACKSPACE_TARGET
+
+        After delete previous
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        coordinator.textView = textView
+        let targetDisplayLocation = (state.display as NSString).range(of: "DELETE_BACKSPACE_TARGET").location
+        try #require(targetDisplayLocation != NSNotFound)
+        textView.setSelectedRange(NSRange(location: targetDisplayLocation, length: 0))
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: targetDisplayLocation - 1, length: 1),
+            replacementString: ""
+        )
+
+        #expect(!shouldProceed)
+        #expect(storageText.contains("# Lifecycle H1 HeadingDELETE_BACKSPACE_TARGET"))
+        #expect(!storageText.contains("# Lifecycle H1 Heading\nDELETE_BACKSPACE_TARGET"))
+        let joinedTargetLocation = (textView.string as NSString).range(of: "DELETE_BACKSPACE_TARGET").location
+        try #require(joinedTargetLocation != NSNotFound)
+        #expect(textView.selectedRange().location == joinedTargetLocation)
+    }
+
+    @MainActor
     @Test func appKitSelectionOpensWysiwygTableSourceForEditing() throws {
         var storageText = """
         Before

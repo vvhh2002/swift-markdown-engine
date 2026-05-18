@@ -666,6 +666,44 @@ struct MarkdownEngineCoreTests {
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
     }
 
+    @Test func wysiwygStorageLineStartAfterHiddenMarkersMapsToNextDisplayLine() throws {
+        let text = """
+        Before delete previous
+
+        # Lifecycle H1 Heading
+        DELETE_BACKSPACE_TARGET
+
+        After delete previous
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let targetStorageLocation = (text as NSString).range(of: "DELETE_BACKSPACE_TARGET").location
+        let targetDisplayLocation = (state.display as NSString).range(of: "DELETE_BACKSPACE_TARGET").location
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let headingIndex = try #require(tokens.firstIndex { $0.kind == .heading })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex]
+        )
+        let activeTargetDisplayLocation = (activeState.display as NSString).range(of: "DELETE_BACKSPACE_TARGET").location
+
+        #expect(targetStorageLocation != NSNotFound)
+        #expect(targetDisplayLocation != NSNotFound)
+        #expect(activeTargetDisplayLocation != NSNotFound)
+        #expect(state.displayRange(forStorageRange: NSRange(location: targetStorageLocation, length: 0)) == NSRange(
+            location: targetDisplayLocation,
+            length: 0
+        ))
+        let newlineStorageRange = state.storageRange(forDisplayRange: NSRange(location: targetDisplayLocation - 1, length: 1))
+        #expect((text as NSString).substring(with: newlineStorageRange) == "\n")
+        #expect(activeState.displayRange(forStorageRange: NSRange(location: targetStorageLocation, length: 0)) == NSRange(
+            location: activeTargetDisplayLocation,
+            length: 0
+        ))
+        let activeNewlineStorageRange = activeState.storageRange(forDisplayRange: NSRange(location: activeTargetDisplayLocation - 1, length: 1))
+        #expect((text as NSString).substring(with: activeNewlineStorageRange) == "\n")
+    }
+
     @Test func wysiwygDisplayStateShowsActiveInlineSourceMarkers() throws {
         let text = "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|node-id]] `code` end"
         let tokens = MarkdownTokenizer.parseTokens(in: text)

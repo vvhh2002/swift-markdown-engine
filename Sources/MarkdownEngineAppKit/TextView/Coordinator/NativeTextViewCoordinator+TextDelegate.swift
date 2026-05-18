@@ -541,6 +541,18 @@ extension NativeTextViewCoordinator {
             in: sourceText as NSString
         )
         if configuration.editingMode == .wysiwyg {
+            if let edit = wysiwygLineStartBackspaceEdit(
+                textView: textView,
+                affectedCharRange: affectedCharRange,
+                replacementString: replacementString
+            ) {
+                return !applyWYSIWYGStorageEdit(
+                    edit,
+                    to: textView,
+                    checksShouldChange: false,
+                    reassertSelectionAsync: true
+                )
+            }
             let storageRange = storageSelectionRange(forDisplaySelection: affectedCharRange)
             if let edit = MarkdownTypingRules.edit(
                 for: sourceText,
@@ -593,6 +605,45 @@ extension NativeTextViewCoordinator {
         }
 
         return MarkdownInputHandler.handleListInsertion(textView: textView, affectedCharRange: affectedCharRange, replacementString: replacementString)
+    }
+
+    private func wysiwygLineStartBackspaceEdit(
+        textView: NSTextView,
+        affectedCharRange: NSRange,
+        replacementString: String?
+    ) -> MarkdownTextEdit? {
+        guard (replacementString ?? "").isEmpty,
+              affectedCharRange.length == 1 else {
+            return nil
+        }
+
+        let selection = textView.selectedRange()
+        guard selection.length == 0,
+              affectedCharRange.location < selection.location,
+              selection.location > 0 else {
+            return nil
+        }
+
+        let displayText = textView.string as NSString
+        let previousDisplayRange = NSRange(location: selection.location - 1, length: 1)
+        guard NSMaxRange(previousDisplayRange) <= displayText.length,
+              displayText.substring(with: previousDisplayRange) == "\n" else {
+            return nil
+        }
+
+        let storageRange = storageSelectionRange(forDisplaySelection: previousDisplayRange)
+        let sourceText = styleSourceText(for: textView.string) as NSString
+        guard storageRange.length > 0,
+              NSMaxRange(storageRange) <= sourceText.length,
+              sourceText.substring(with: storageRange) == "\n" else {
+            return nil
+        }
+
+        return MarkdownTextEdit(
+            range: storageRange,
+            replacement: "",
+            selectedRange: NSRange(location: storageRange.location, length: 0)
+        )
     }
 
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

@@ -52,9 +52,37 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         EditStateCase(identifier: "horizontalRule", title: "Horizontal Rule", renderedProbe: "Before edit lifecycle", sourceProbe: "---", hiddenSourceProbe: "---", activationOffsets: [CGVector(dx: 0.45, dy: 0.16), CGVector(dx: 0.25, dy: 0.18)], keyboardMoveKey: XCUIKeyboardKey.rightArrow),
         EditStateCase(identifier: "mermaid", title: "Mermaid", renderedProbe: "Lifecycle", sourceProbe: "```mermaid", hiddenSourceProbe: "```mermaid", activationOffsets: [CGVector(dx: 0.30, dy: 0.18), CGVector(dx: 0.48, dy: 0.23)])
     ]
+    private let deletePreviousTargetLine = "DELETE_BACKSPACE_TARGET"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        addUIInterruptionMonitor(withDescription: "Dismiss warning notifications") { element in
+            let warningLabels = ["警告", "Warning", "Alert"]
+            let looksLikeWarning = warningLabels.contains(element.label) || warningLabels.contains(element.identifier)
+            guard looksLikeWarning else {
+                return false
+            }
+
+            let buttonNames = [
+                "OK", "Ok", "Close", "Dismiss", "Cancel",
+                "确定", "好", "关闭", "取消",
+                "action-button-1", "action-button-2", "action-button-3"
+            ]
+            for name in buttonNames {
+                let button = element.buttons[name].firstMatch
+                if button.exists {
+                    button.click()
+                    return true
+                }
+            }
+
+            let firstButton = element.buttons.firstMatch
+            if firstButton.exists {
+                firstButton.click()
+                return true
+            }
+            return looksLikeWarning
+        }
     }
 
     func testDemoRendersMarkdownTagsInMemoryScreenshot() throws {
@@ -307,6 +335,12 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         }
     }
 
+    func testDeleteAtLineStartAfterEachPreviousElementJoinsWithPreviousLine() throws {
+        for editCase in editStateCases {
+            try runDeleteAtLineStartAfterPreviousElement(editCase)
+        }
+    }
+
     private func runEditStateLifecycle(_ identifier: String) throws {
         guard let editCase = editStateCases.first(where: { $0.identifier == identifier }) else {
             XCTFail("Missing edit-state fixture \(identifier)")
@@ -449,6 +483,67 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         XCTAssertEqual(selection.length, 0, "\(editCase.title) marked-text caret unexpectedly selected content. Debug: \(debug)")
     }
 
+    private func runDeleteAtLineStartAfterPreviousElement(_ editCase: EditStateCase) throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-delete-previous-case=\(editCase.identifier)"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(editCase.title)")
+        XCTAssertTrue(
+            waitForDeletePreviousFixtureLoaded(for: editCase, in: app, timeout: 3),
+            "\(editCase.title) delete-previous fixture did not load. Debug: \(deletePreviousDebug(in: app)) Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertTrue(
+            waitForDeletePreviousDebug(containing: "\\n\(deletePreviousTargetLine)", in: app, timeout: 3) != nil,
+            "\(editCase.title) delete target was not at a line start before Delete. Debug: \(deletePreviousDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-delete-previous-select-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 1),
+            "\(editCase.title) delete target selection was not applied. Debug: \(editStateDebug(in: app))"
+        )
+
+        clearSystemWarningIfPresent()
+        app.activate()
+        let beforeDeleteDebug = deletePreviousDebug(in: app)
+        app.typeKey(.delete, modifierFlags: [])
+        let firstDebug = waitForDeletePreviousDebug(
+            containing: deletePreviousTargetLine,
+            notContaining: "\\n\(deletePreviousTargetLine)",
+            in: app,
+            timeout: 3
+        )
+        let debug: String?
+        if let firstDebug {
+            debug = firstDebug
+        } else {
+            if deletePreviousDebug(in: app) == beforeDeleteDebug {
+                clearSystemWarningIfPresent()
+                app.activate()
+                app.typeKey(.delete, modifierFlags: [])
+                debug = waitForDeletePreviousDebug(
+                    containing: deletePreviousTargetLine,
+                    notContaining: "\\n\(deletePreviousTargetLine)",
+                    in: app,
+                    timeout: 3
+                )
+            } else {
+                debug = nil
+            }
+        }
+
+        guard let debug else {
+            XCTFail("\(editCase.title) Delete at line start did not remove the newline before the target. Debug: \(deletePreviousDebug(in: app)) Selection: \(editStateDebug(in: app))")
+            return
+        }
+        XCTAssertTrue(
+            debug.contains(escapedDeletePreviousDebug(editCase.sourceProbe)),
+            "\(editCase.title) previous element source disappeared after Delete. Debug: \(debug)"
+        )
+    }
+
     private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + extraArguments
@@ -503,6 +598,39 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             return value
         }
         return element.label
+    }
+
+    private func deletePreviousDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-delete-previous-debug"]
+        guard element.exists else { return "<missing>" }
+        if let value = element.value as? String, !value.isEmpty {
+            return value
+        }
+        return element.label
+    }
+
+    private func clearSystemWarningIfPresent() {
+        let notificationCenter = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
+        let warning = notificationCenter.dialogs["警告"].firstMatch
+        guard warning.exists else { return }
+
+        let buttonNames = [
+            "OK", "Ok", "Close", "Dismiss", "Cancel",
+            "确定", "好", "关闭", "取消",
+            "action-button-1", "action-button-2", "action-button-3"
+        ]
+        for name in buttonNames {
+            let button = warning.buttons[name].firstMatch
+            if button.exists {
+                button.click()
+                return
+            }
+        }
+
+        let firstButton = warning.buttons.firstMatch
+        if firstButton.exists {
+            firstButton.click()
+        }
     }
 
     private func editorElement(in app: XCUIApplication) -> XCUIElement {
@@ -590,6 +718,29 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return fixtureIsLoaded(for: editCase, in: app, editor: editor)
+    }
+
+    private func waitForDeletePreviousFixtureLoaded(
+        for editCase: EditStateCase,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if deletePreviousFixtureIsLoaded(for: editCase, in: app) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return deletePreviousFixtureIsLoaded(for: editCase, in: app)
+    }
+
+    private func deletePreviousFixtureIsLoaded(for editCase: EditStateCase, in app: XCUIApplication) -> Bool {
+        let debug = deletePreviousDebug(in: app)
+        return debug.contains("Before delete previous")
+            && debug.contains(deletePreviousTargetLine)
+            && debug.contains("After delete previous")
+            && debug.contains(escapedDeletePreviousDebug(editCase.sourceProbe))
     }
 
     private func fixtureIsLoaded(for editCase: EditStateCase, in app: XCUIApplication, editor: XCUIElement) -> Bool {
@@ -866,6 +1017,33 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return editStateDebug(in: app).contains(marker)
     }
 
+    private func waitForDeletePreviousDebug(
+        containing expected: String,
+        notContaining unexpected: String? = nil,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> String? {
+        let element = app.descendants(matching: .any)["markdown-demo-delete-previous-debug"]
+        guard element.waitForExistence(timeout: min(2, max(0.05, timeout))) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastValue = deletePreviousDebug(in: app)
+        repeat {
+            lastValue = deletePreviousDebug(in: app)
+            if lastValue.contains(expected),
+               unexpected.map({ !lastValue.contains($0) }) ?? true {
+                return lastValue
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        lastValue = deletePreviousDebug(in: app)
+        if lastValue.contains(expected),
+           unexpected.map({ !lastValue.contains($0) }) ?? true {
+            return lastValue
+        }
+        return nil
+    }
+
     private func waitForMarkedTextCompletion(in app: XCUIApplication, timeout: TimeInterval) throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var lastValue = editStateDebug(in: app)
@@ -886,6 +1064,12 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         let parts = token.split(separator: ",").compactMap { Int($0) }
         guard parts.count == 2 else { return nil }
         return (parts[0], parts[1])
+    }
+
+    private func escapedDeletePreviousDebug(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: "\\n")
     }
 
     private func editorValue(_ editor: XCUIElement) -> String {

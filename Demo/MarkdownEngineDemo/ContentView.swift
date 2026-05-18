@@ -9,7 +9,7 @@ import SwiftUI
 import MarkdownEngine
 
 struct ContentView: View {
-    @State private var text: String = DemoMarkdownFixture.initialDocument
+    @State private var text: String = DemoMarkdownFixture.startupDocument(for: ProcessInfo.processInfo.arguments)
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
     @State private var status = "Ready"
@@ -25,9 +25,18 @@ struct ContentView: View {
         ProcessInfo.processInfo.arguments
             .first { $0.hasPrefix("--ui-testing-edit-state-case=") }?
             .replacingOccurrences(of: "--ui-testing-edit-state-case=", with: "")
+            ?? deletePreviousElementCaseIdentifier
+    }
+    private var deletePreviousElementCaseIdentifier: String? {
+        ProcessInfo.processInfo.arguments
+            .first { $0.hasPrefix("--ui-testing-delete-previous-case=") }?
+            .replacingOccurrences(of: "--ui-testing-delete-previous-case=", with: "")
     }
     private var isEditStateLifecycleUITest: Bool {
         editStateLifecycleCaseIdentifier != nil
+    }
+    private var isDeletePreviousElementUITest: Bool {
+        deletePreviousElementCaseIdentifier != nil
     }
 
     var body: some View {
@@ -53,19 +62,9 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-demo-root")
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click") {
-                    text = DemoMarkdownFixture.codeBlockClickDocument
-                    status = "Ready"
-                } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-horizontal-rule-click") {
-                    text = DemoMarkdownFixture.horizontalRuleClickDocument
-                    status = "Ready"
-                } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering") {
-                    text = DemoMarkdownFixture.caretCenteringDocument
-                    status = "Ready"
-                } else if let caseIdentifier = editStateLifecycleCaseIdentifier,
-                          let fixture = DemoMarkdownFixture.editStateDocument(for: caseIdentifier) {
-                    text = fixture
-                    status = "Edit State Fixture \(caseIdentifier)"
+                if let fixture = DemoMarkdownFixture.uiTestingFixture(for: ProcessInfo.processInfo.arguments) {
+                    text = fixture.document
+                    status = fixture.status
                 } else {
                     resetDocument()
                 }
@@ -186,15 +185,29 @@ struct ContentView: View {
                         .accessibilityIdentifier("markdown-demo-render-box-debug")
 
                     VStack(alignment: .leading, spacing: 6) {
-                        lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
-                        lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
-                        lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
-                        lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
-                        markedTextTargetSelectionButton
-                        markedTextButton
-                        if editStateLifecycleCaseIdentifier == "blockquote" {
-                            blockquoteEndSelectionButton
+                        if isDeletePreviousElementUITest {
+                            deletePreviousTargetSelectionButton
+                        } else {
+                            lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
+                            lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
+                            lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
+                            lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                            markedTextTargetSelectionButton
+                            markedTextButton
+                            if editStateLifecycleCaseIdentifier == "blockquote" {
+                                blockquoteEndSelectionButton
+                            }
                         }
+                    }
+
+                    if isDeletePreviousElementUITest {
+                        Text(deletePreviousStorageDebugText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(deletePreviousStorageDebugText)
+                            .accessibilityValue(deletePreviousStorageDebugText)
+                            .accessibilityIdentifier("markdown-demo-delete-previous-debug")
                     }
                 }
 
@@ -268,6 +281,13 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-action-lifecycle-simulate-ime")
     }
 
+    private var deletePreviousTargetSelectionButton: some View {
+        Button("Delete Target") {
+            requestDeletePreviousTargetSelection()
+        }
+        .accessibilityIdentifier("markdown-action-delete-previous-select-target")
+    }
+
     private func requestBlockquoteEndSelection() {
         let nsText = text as NSString
         let range = nsText.range(of: "> Lifecycle blockquote")
@@ -319,11 +339,47 @@ struct ContentView: View {
         )
     }
 
+    private func requestDeletePreviousTargetSelection() {
+        let nsText = text as NSString
+        let range = nsText.range(of: DemoMarkdownFixture.deletePreviousTargetLine)
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: delete target missing"
+            return
+        }
+        let target = NSRange(location: range.location, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Delete Target selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
     private var characterCountText: String {
         "Characters: \((text as NSString).length)"
     }
 
+    private var deletePreviousStorageDebugText: String {
+        "Delete previous: text=\(escapedDebugText(text))"
+    }
+
+    private func escapedDebugText(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
     private func resetDocument() {
+        if let caseIdentifier = deletePreviousElementCaseIdentifier,
+           let fixture = DemoMarkdownFixture.deletePreviousElementDocument(for: caseIdentifier) {
+            text = fixture
+            status = "Delete Previous Fixture \(caseIdentifier)"
+            return
+        }
+
         if let caseIdentifier = editStateLifecycleCaseIdentifier,
            let fixture = DemoMarkdownFixture.editStateDocument(for: caseIdentifier) {
             text = fixture
@@ -504,6 +560,15 @@ private enum DemoMarkdownFixture {
     static let editStateMarkedTextRequest = Notification.Name("MarkdownEngineDemoEditStateMarkedText")
     static let editStateMarkedTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateMarkedTextDidComplete")
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")
+    static let deletePreviousTargetLine = "DELETE_BACKSPACE_TARGET"
+    static let deletePreviousAfterLine = "After delete previous"
+
+    static func startupDocument(for arguments: [String]) -> String {
+        if let fixture = uiTestingFixture(for: arguments) {
+            return fixture.document
+        }
+        return initialDocument
+    }
 
     static let initialDocument = """
     # MarkdownEngine
@@ -671,6 +736,48 @@ private enum DemoMarkdownFixture {
 
         After edit lifecycle
         """
+    }
+
+    static func deletePreviousElementDocument(for identifier: String) -> String? {
+        guard let source = editStateSource(for: identifier) else {
+            return nil
+        }
+
+        return """
+        Before delete previous
+
+        \(source)
+        \(deletePreviousTargetLine)
+
+        \(deletePreviousAfterLine)
+        """
+    }
+
+    static func uiTestingFixture(for arguments: [String]) -> (document: String, status: String)? {
+        if arguments.contains("--ui-testing-code-block-click") {
+            return (codeBlockClickDocument, "Ready")
+        }
+        if arguments.contains("--ui-testing-horizontal-rule-click") {
+            return (horizontalRuleClickDocument, "Ready")
+        }
+        if arguments.contains("--ui-testing-caret-centering") {
+            return (caretCenteringDocument, "Ready")
+        }
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-delete-previous-case="),
+           let document = deletePreviousElementDocument(for: identifier) {
+            return (document, "Delete Previous Fixture \(identifier)")
+        }
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-edit-state-case="),
+           let document = editStateDocument(for: identifier) {
+            return (document, "Edit State Fixture \(identifier)")
+        }
+        return nil
+    }
+
+    private static func argumentValue(in arguments: [String], prefix: String) -> String? {
+        arguments
+            .first { $0.hasPrefix(prefix) }?
+            .replacingOccurrences(of: prefix, with: "")
     }
 }
 
