@@ -24,10 +24,13 @@ extension NativeTextViewCoordinator {
         self.displayState = displayState
         let displayText = displayState.display
         wikiLinkMetadata = displayState.wikiLinkMetadata
+        syncEditorSession(
+            storageText: text,
+            displayState: displayState,
+            displaySelection: textView.selectedRange()
+        )
 
-        if textView.string != displayText {
-            textView.string = displayText
-        }
+        AppKitRenderAdapter.applyDisplayText(displayText, to: textView)
         lastSyncedText = text
         let nsDisplay = displayText as NSString
         guard let textStorage = textView.textStorage else { return }
@@ -49,11 +52,6 @@ extension NativeTextViewCoordinator {
             .foregroundColor: configuration.theme.bodyText,
             .paragraphStyle: paragraph
         ]
-        textStorage.beginEditing()
-        if fullRange.length > 0 {
-            textStorage.removeAttribute(.link, range: fullRange)
-            textStorage.setAttributes(baseAttrs, range: fullRange)
-        }
 
         let sourceText = styleSourceText(for: displayText)
         let sourceSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
@@ -84,14 +82,13 @@ extension NativeTextViewCoordinator {
             displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
-        for (range, attrs) in ranges {
-            let safeRange = NSIntersectionRange(range, fullRange)
-            guard safeRange.length > 0 else { continue }
-            for (key, value) in attrs {
-                textStorage.addAttribute(key, value: value, range: safeRange)
-            }
-        }
-        textStorage.endEditing()
+        AppKitRenderAdapter.apply(
+            styledRanges: ranges,
+            to: textStorage,
+            targetRanges: [fullRange],
+            baseAttributes: baseAttrs,
+            layoutBridge: layoutBridge
+        )
 
         textView.typingAttributes = TextStylingService.makeBaseTypingAttributes(
             font: baseFont,
@@ -268,7 +265,7 @@ extension NativeTextViewCoordinator {
         }
 
         return displaySelection.location >= displayRange.location
-            && displaySelection.location < NSMaxRange(displayRange)
+            && displaySelection.location <= NSMaxRange(displayRange)
     }
 
     func activeWYSIWYGSourceVisibleTokenIndices(
@@ -302,13 +299,17 @@ extension NativeTextViewCoordinator {
             from: activeTokenIndices,
             markup: parsed.markup
         )
-        guard displayState?.activeTokenIndices != sourceVisibleTokens else { return false }
 
         let nextState = MarkdownDisplayService.makeDisplayState(
             from: sourceText,
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens
         )
+        guard displayState?.activeTokenIndices != sourceVisibleTokens
+                || displayState?.display != nextState.display
+                || textView.string != nextState.display else {
+            return false
+        }
         let adjustedSourceSelection = normalizedWYSIWYGSourceRevealSelection(
             sourceSelection,
             markup: parsed.markup,
@@ -329,9 +330,7 @@ extension NativeTextViewCoordinator {
         displayState = nextState
         wikiLinkMetadata = nextState.wikiLinkMetadata
         lastSyncedText = nextState.storage
-        if textView.string != nextState.display {
-            textView.string = nextState.display
-        }
+        AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
         textView.setSelectedRange(safeSelection)
         isProgrammaticEdit = false
         markdownEditorLogger.debug(
@@ -374,6 +373,11 @@ extension NativeTextViewCoordinator {
 
         guard node.isSourceRevealInlineWhenActive || sourceRevealSelectionUsesContentRange(node.kind) else {
             return sourceSelection
+        }
+
+        if sourceSelection.length == 0,
+           sourceSelection.location >= NSMaxRange(node.range) {
+            return NSRange(location: NSMaxRange(node.range), length: 0)
         }
 
         return NSRange(
@@ -422,12 +426,26 @@ extension NativeTextViewCoordinator {
 
         let sourceText = currentState.storage
         let parsed = parsedDocument(for: sourceText)
-        let sourceSelection = currentState.storageRange(forDisplayRange: displayRange)
+        var sourceSelection = currentState.storageRange(forDisplayRange: displayRange)
+        let sourceRevealNode = sourceRevealNode(
+            containingDisplayLocation: displayRange.location,
+            displayState: currentState,
+            markup: parsed.markup
+        )
+        if sourceSelection.length == 0,
+           let sourceRevealNode,
+           let nodeDisplayRange = currentState.mergedDisplayRange(intersectingStorageRange: sourceRevealNode.range),
+           displayRange.location >= NSMaxRange(nodeDisplayRange) {
+            sourceSelection = sourceRevealEndSelection(for: sourceRevealNode)
+        }
         var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelection,
             markup: parsed.markup,
             in: sourceText as NSString
         )
+        if let tokenIndex = sourceRevealNode?.tokenIndex {
+            nextActiveTokens.insert(tokenIndex)
+        }
         removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
 
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
@@ -467,6 +485,33 @@ extension NativeTextViewCoordinator {
         return true
     }
 
+    private func sourceRevealNode(
+        containingDisplayLocation displayLocation: Int,
+        displayState: MarkdownDisplayState,
+        markup: MarkdownMarkupNode
+    ) -> MarkdownMarkupNode? {
+        markup.descendants(includingSelf: true)
+            .filter { node in
+                guard node.isSourceRevealWhenActive,
+                      node.tokenIndex != nil,
+                      let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
+                    return false
+                }
+                return displayLocation >= displayRange.location
+                    && displayLocation <= NSMaxRange(displayRange)
+            }
+            .min { $0.range.length < $1.range.length }
+    }
+
+    private func sourceRevealEndSelection(for node: MarkdownMarkupNode) -> NSRange {
+        if node.isSourceRevealInlineWhenActive,
+           let contentRange = node.contentRange {
+            return NSRange(location: NSMaxRange(contentRange), length: 0)
+        }
+
+        return NSRange(location: NSMaxRange(node.range), length: 0)
+    }
+
     func applyWYSIWYGStorageEdit(
         _ edit: MarkdownTextEdit,
         to textView: NSTextView,
@@ -480,10 +525,14 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        let nextStorage = (currentState.storage as NSString).replacingCharacters(
-            in: edit.range,
-            with: edit.replacement
+        let transaction = dispatchEditorTextEdit(
+            edit,
+            source: .programmatic,
+            storageText: currentState.storage,
+            displayState: currentState,
+            displaySelection: textView.selectedRange()
         )
+        let nextStorage = transaction.state.sourceText
         let nextParsed = parsedDocument(for: nextStorage)
         let nextStorageLength = (nextStorage as NSString).length
         let safeSourceSelection = NSRange(
@@ -527,12 +576,16 @@ extension NativeTextViewCoordinator {
         lastSyncedText = nextState.storage
         text = nextState.storage
         activeTokenIndices = nextActiveTokens
-        textView.textStorage?.replaceCharacters(in: fullDisplayRange, with: nextState.display)
+        AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
         textView.setSelectedRange(safeSelection)
         textView.didChangeText()
         restyleTextView(
             textView,
-            paragraphCandidates: [NSRange(location: 0, length: displayLength)],
+            paragraphCandidates: restyleParagraphCandidates(
+                for: transaction,
+                displayText: nextState.display,
+                fallbackSelection: safeSelection
+            ),
             tokens: nextParsed.tokens,
             document: nextParsed.document
         )
@@ -540,6 +593,11 @@ extension NativeTextViewCoordinator {
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
+        syncEditorSession(
+            storageText: nextState.storage,
+            displayState: nextState,
+            displaySelection: safeSelection
+        )
         (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
         if reassertSelectionAsync {
             let expectedDisplay = nextState.display
@@ -556,64 +614,11 @@ extension NativeTextViewCoordinator {
     }
 
     func parsedDocument(for text: String) -> ParsedDocument {
-        if cachedParsedText == text, let cachedParsedDocument {
-            return cachedParsedDocument
+        if editorSession.state.sourceText == text {
+            return MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
         }
 
-        let document = MarkdownParsedDocument.parse(text)
-        let tokens = document.tokens
-        let markup = document.markup
-        var codeTokens: [MarkdownToken] = []
-        var latexTokens: [MarkdownToken] = []
-        var blockLatexTokens: [MarkdownToken] = []
-        var mermaidTokens: [MarkdownToken] = []
-        var wikiLinkTokens: [MarkdownToken] = []
-        var imageEmbedTokens: [MarkdownToken] = []
-        var markdownImageTokens: [MarkdownToken] = []
-
-        codeTokens.reserveCapacity(tokens.count / 2)
-        latexTokens.reserveCapacity(tokens.count / 4)
-        blockLatexTokens.reserveCapacity(tokens.count / 4)
-        mermaidTokens.reserveCapacity(tokens.count / 8)
-        wikiLinkTokens.reserveCapacity(tokens.count / 4)
-
-        for token in tokens {
-            switch token.kind {
-            case .codeBlock, .inlineCode:
-                codeTokens.append(token)
-            case .mermaidBlock:
-                codeTokens.append(token)
-                mermaidTokens.append(token)
-            case .inlineLatex:
-                latexTokens.append(token)
-            case .blockLatex:
-                blockLatexTokens.append(token)
-            case .wikiLink:
-                wikiLinkTokens.append(token)
-            case .imageEmbed:
-                imageEmbedTokens.append(token)
-            case .image:
-                markdownImageTokens.append(token)
-            default:
-                break
-            }
-        }
-
-        let parsed = ParsedDocument(
-            document: document,
-            tokens: tokens,
-            markup: markup,
-            codeTokens: codeTokens,
-            latexTokens: latexTokens,
-            blockLatexTokens: blockLatexTokens,
-            mermaidTokens: mermaidTokens,
-            wikiLinkTokens: wikiLinkTokens,
-            imageEmbedTokens: imageEmbedTokens,
-            markdownImageTokens: markdownImageTokens
-        )
-        cachedParsedText = text
-        cachedParsedDocument = parsed
-        return parsed
+        return MarkdownDocumentQuery.snapshot(for: text)
     }
 
     func paragraphRanges(
@@ -733,53 +738,35 @@ extension NativeTextViewCoordinator {
             return
         }
 
-        let replacementDisplay: String
-        let linkID: String?
-        if request.isImageEmbedMode {
-            replacementDisplay = request.storageFragment
-            linkID = nil
-        } else {
-            let replacementInfo = WikiLinkService.displayFragmentAndID(from: request.storageFragment)
-            replacementDisplay = replacementInfo.display
-            linkID = replacementInfo.id
-        }
-
         let undoActionName = request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link"
         textView.breakUndoCoalescing()
-
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
-
-        guard textView.shouldChangeText(in: range, replacementString: replacementDisplay) else {
-            return
-        }
-
-        textView.textStorage?.replaceCharacters(in: range, with: replacementDisplay)
-
-        if let linkID, !linkID.isEmpty {
-            let contentLength = max(0, (replacementDisplay as NSString).length - 4)
-            if contentLength > 0 {
-                let contentRange = NSRange(location: range.location + 2, length: contentLength)
-                textView.textStorage?.addAttribute(.wikiLinkID, value: linkID, range: contentRange)
-            }
-        }
-
-        textView.didChangeText()
+        let storageText = displayState?.storage ?? styleSourceText(for: textView.string)
+        let storageRange = request.selection.storageRange
+            ?? displayState?.storageRange(forDisplayRange: range)
+            ?? range
+        let selectedStorageRange = NSRange(
+            location: storageRange.location + (request.storageFragment as NSString).length,
+            length: 0
+        )
+        let result = dispatchEditorTextEdit(
+            MarkdownTextEdit(
+                range: storageRange,
+                replacement: request.storageFragment,
+                selectedRange: selectedStorageRange
+            ),
+            source: .programmatic,
+            storageText: storageText,
+            displayState: displayState,
+            displaySelection: textView.selectedRange()
+        )
+        applyEditorSessionResult(result, to: textView, reason: "inlineReplacement")
         textView.undoManager?.setActionName(undoActionName)
         textView.breakUndoCoalescing()
-
-        let caretRange = WikiLinkService.caretRangeAfterReplacing(
-            displayRange: range,
-            with: request.storageFragment
-        )
-        let documentLength = (textView.string as NSString).length
-        let clampedCaret = NSRange(location: min(max(caretRange.location, 0), documentLength), length: 0)
 
         if let bottomTextView = textView as? NativeTextView {
             bottomTextView.suppressAutoRevealOnce = true
         }
         textView.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(clampedCaret)
         (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "inlineReplacement")
     }
 
@@ -792,56 +779,19 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        let replacementDisplay = MarkdownDisplayService.makeDisplayState(
-            from: request.storageFragment,
-            mode: .wysiwyg
-        ).display
-        guard textView.shouldChangeText(in: displayRange, replacementString: replacementDisplay) else {
-            return true
-        }
-
         let storageRange = currentState.storageRange(forDisplayRange: displayRange)
-        let nextStorage = (currentState.storage as NSString).replacingCharacters(
-            in: storageRange,
-            with: request.storageFragment
+        return applyWYSIWYGStorageEdit(
+            MarkdownTextEdit(
+                range: storageRange,
+                replacement: request.storageFragment,
+                selectedRange: NSRange(
+                    location: storageRange.location + (request.storageFragment as NSString).length,
+                    length: 0
+                )
+            ),
+            to: textView,
+            actionName: request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link",
+            reassertSelectionAsync: true
         )
-        let nextState = makeDisplayState(fromStorageText: nextStorage)
-        let insertedStorageRange = NSRange(
-            location: storageRange.location,
-            length: (request.storageFragment as NSString).length
-        )
-        let insertedDisplayRange = nextState.mergedDisplayRange(intersectingStorageRange: insertedStorageRange)
-            ?? NSRange(location: displayRange.location, length: (replacementDisplay as NSString).length)
-        let caretLocation = min(NSMaxRange(insertedDisplayRange), (nextState.display as NSString).length)
-
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
-
-        displayState = nextState
-        wikiLinkMetadata = nextState.wikiLinkMetadata
-        lastSyncedText = nextState.storage
-        text = nextState.storage
-
-        textView.textStorage?.replaceCharacters(
-            in: NSRange(location: 0, length: currentTextLength(textView)),
-            with: nextState.display
-        )
-        textView.didChangeText()
-        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
-        let parsed = parsedDocument(for: nextState.storage)
-        restyleTextView(
-            textView,
-            paragraphCandidates: [NSRange(location: 0, length: (nextState.display as NSString).length)],
-            tokens: parsed.tokens,
-            document: parsed.document
-        )
-        textView.undoManager?.setActionName(request.isImageEmbedMode ? "Insert Image Embed" : "Insert Link")
-        textView.breakUndoCoalescing()
-        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygInlineReplacement")
-        return true
-    }
-
-    private func currentTextLength(_ textView: NSTextView) -> Int {
-        (textView.string as NSString).length
     }
 }

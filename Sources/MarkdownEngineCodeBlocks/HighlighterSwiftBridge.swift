@@ -34,6 +34,7 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
     private let lightTheme: String
     private let darkTheme: String
     private let autoSwitchAppearance: Bool
+    private let mode: HighlighterSwiftHighlightingMode
     private let lightBackground: NSColor
     private let darkBackground: NSColor
     private let preferredFontNames: [String]
@@ -42,13 +43,20 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
     // HighlighterSwift's JavaScriptCore bridge is expensive — cache by (theme, language, code).
     private let highlightCache = NSCache<NSString, NSAttributedString>()
     private let failedCache = NSCache<NSString, NSNumber>()
+    private let highlightQueue = DispatchQueue.main
+    private let stateLock = NSRecursiveLock()
     private var unsupportedLanguages: Set<String> = []
+    private var inFlightKeys: Set<String> = []
+    private var cacheGeneration = 0
 
     /// - Parameters:
     ///   - lightTheme: HighlighterSwift theme name applied in light mode.
     ///   - darkTheme: HighlighterSwift theme name applied in dark mode.
     ///   - autoSwitchAppearance: When `true`, observes the system appearance
     ///     and swaps themes automatically. Set to `false` to pin to `lightTheme`.
+    ///   - mode: Use `.asynchronous` to avoid running Highlight.js during the
+    ///     current styling pass. Cache misses are computed after that pass
+    ///     and trigger ``Notification/Name/markdownEngineHighlighterDidChangeAppearance``.
     ///   - lightBackground: Code-block background in light mode. Pass `nil`
     ///     to use HighlighterSwift's CSS-theme background instead.
     ///   - darkBackground: Code-block background in dark mode. Pass `nil`
@@ -59,6 +67,7 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
         lightTheme: String = "atom-one-light",
         darkTheme: String = "atom-one-dark",
         autoSwitchAppearance: Bool = true,
+        mode: HighlighterSwiftHighlightingMode = .synchronous,
         lightBackground: NSColor? = NSColor(calibratedWhite: 0.95, alpha: 1.0),
         darkBackground: NSColor? = NSColor(calibratedWhite: 0.13, alpha: 1.0),
         preferredFontNames: [String] = ["SF Mono", "Menlo"]
@@ -67,6 +76,7 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
         self.lightTheme = lightTheme
         self.darkTheme = darkTheme
         self.autoSwitchAppearance = autoSwitchAppearance
+        self.mode = mode
         self.lightBackground = lightBackground ?? .clear
         self.darkBackground = darkBackground ?? .clear
         self.preferredFontNames = preferredFontNames
@@ -94,31 +104,58 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
 
     /// Drops the internal highlight cache. Call after manual theme changes the bridge can't observe.
     public func clearCache() {
+        stateLock.lock()
+        cacheGeneration += 1
+        inFlightKeys.removeAll()
+        unsupportedLanguages.removeAll()
+        stateLock.unlock()
         highlightCache.removeAllObjects()
         failedCache.removeAllObjects()
     }
 
     private func applyAppearanceTheme() {
+        let theme = resolvedTheme()
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        applyThemeIfNeeded(theme, invalidatesCache: true)
+    }
+
+    private func applyThemeIfNeeded(_ theme: String, invalidatesCache: Bool) {
         guard let highlighter else { return }
-        let theme = isDarkAppearance() ? darkTheme : lightTheme
         if currentTheme != theme {
             currentTheme = theme
             highlighter.setTheme(theme)
-            highlightCache.removeAllObjects()
-            failedCache.removeAllObjects()
+            if invalidatesCache {
+                cacheGeneration += 1
+                inFlightKeys.removeAll()
+                unsupportedLanguages.removeAll()
+                highlightCache.removeAllObjects()
+                failedCache.removeAllObjects()
+            }
         }
+    }
+
+    private func resolvedTheme() -> String {
+        isDarkAppearance() ? darkTheme : lightTheme
     }
 
     private func isDarkAppearance() -> Bool {
         guard autoSwitchAppearance else { return false }
-        let appearance = NSApp.keyWindow?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let appearance: NSAppearance
+        if let app = NSApp {
+            appearance = app.keyWindow?.effectiveAppearance ?? app.effectiveAppearance
+        } else {
+            appearance = NSAppearance.currentDrawing()
+        }
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
     // MARK: - SyntaxHighlighter
 
     public var appearanceDidChangeNotification: Notification.Name? {
-        autoSwitchAppearance ? .markdownEngineHighlighterDidChangeAppearance : nil
+        (autoSwitchAppearance || mode == .asynchronous)
+            ? .markdownEngineHighlighterDidChangeAppearance
+            : nil
     }
 
     public func codeFont(size: CGFloat) -> NSFont {
@@ -135,12 +172,19 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
     }
 
     public func highlight(code: String, language: String?) -> NSAttributedString? {
-        applyAppearanceTheme()
-        guard let highlighter else { return nil }
+        switch mode {
+        case .synchronous:
+            return highlightSynchronously(code: code, language: language)
+        case .asynchronous:
+            return highlightAsynchronously(code: code, language: language)
+        }
+    }
 
+    private func highlightSynchronously(code: String, language: String?) -> NSAttributedString? {
+        let theme = resolvedTheme()
         let normalized = language?.lowercased().trimmingCharacters(in: .whitespaces)
         let langKey = (normalized?.isEmpty == false) ? normalized! : "auto"
-        let cacheKey = "\(currentTheme)|\(langKey)|\(code)" as NSString
+        let cacheKey = "\(theme)|\(langKey)|\(code)" as NSString
 
         if let cached = highlightCache.object(forKey: cacheKey) {
             return cached
@@ -150,6 +194,82 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
         }
 
         let explicit = normalized.flatMap { $0.isEmpty ? nil : $0 }
+        let result = computeHighlight(code: code, explicitLanguage: explicit, theme: theme)
+        if let result {
+            highlightCache.setObject(result, forKey: cacheKey, cost: code.utf16.count)
+            failedCache.removeObject(forKey: cacheKey)
+            return result
+        }
+        failedCache.setObject(NSNumber(value: true), forKey: cacheKey, cost: code.utf16.count)
+        return nil
+    }
+
+    private func highlightAsynchronously(code: String, language: String?) -> NSAttributedString? {
+        let theme = resolvedTheme()
+        let normalized = language?.lowercased().trimmingCharacters(in: .whitespaces)
+        let langKey = (normalized?.isEmpty == false) ? normalized! : "auto"
+        let key = "\(theme)|\(langKey)|\(code)"
+        let cacheKey = key as NSString
+
+        if let cached = highlightCache.object(forKey: cacheKey) {
+            return cached
+        }
+        if failedCache.object(forKey: cacheKey) != nil {
+            return nil
+        }
+
+        let explicit = normalized.flatMap { $0.isEmpty ? nil : $0 }
+        stateLock.lock()
+        if inFlightKeys.contains(key) {
+            stateLock.unlock()
+            return nil
+        }
+        inFlightKeys.insert(key)
+        let generation = cacheGeneration
+        stateLock.unlock()
+
+        highlightQueue.async { [weak self] in
+            guard let self else { return }
+            let result = self.computeHighlight(code: code, explicitLanguage: explicit, theme: theme)
+
+            var shouldNotify = false
+            self.stateLock.lock()
+            self.inFlightKeys.remove(key)
+            if self.cacheGeneration == generation {
+                if let result {
+                    self.highlightCache.setObject(result, forKey: cacheKey, cost: code.utf16.count)
+                    self.failedCache.removeObject(forKey: cacheKey)
+                    shouldNotify = true
+                } else {
+                    self.failedCache.setObject(NSNumber(value: true), forKey: cacheKey, cost: code.utf16.count)
+                }
+            }
+            self.stateLock.unlock()
+
+            if shouldNotify {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: .markdownEngineHighlighterDidChangeAppearance,
+                        object: nil
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private func computeHighlight(
+        code: String,
+        explicitLanguage: String?,
+        theme: String
+    ) -> NSAttributedString? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard let highlighter else { return nil }
+        applyThemeIfNeeded(theme, invalidatesCache: false)
+
+        let explicit = explicitLanguage
         let skipExplicit = explicit.map { unsupportedLanguages.contains($0) } ?? false
 
         var highlighted: NSAttributedString?
@@ -165,14 +285,7 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
         }
 
         // Immutable copy so the cached entry can't be mutated by callers.
-        let result = highlighted.map { NSAttributedString(attributedString: $0) }
-        if let result {
-            highlightCache.setObject(result, forKey: cacheKey, cost: code.utf16.count)
-            failedCache.removeObject(forKey: cacheKey)
-            return result
-        }
-        failedCache.setObject(NSNumber(value: true), forKey: cacheKey, cost: code.utf16.count)
-        return nil
+        return highlighted.map { NSAttributedString(attributedString: $0) }
     }
 }
 #endif

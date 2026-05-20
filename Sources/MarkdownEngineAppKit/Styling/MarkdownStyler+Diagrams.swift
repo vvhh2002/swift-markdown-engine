@@ -50,23 +50,11 @@ extension MarkdownStyler {
         ctx: StylingContext,
         attrs: inout [StyledRange]
     ) {
-        let codeContent = ctx.nsText.substring(with: token.contentRange)
-        let language = MarkdownTokenizer.extractLanguage(from: token, in: ctx.text)
         attrs.append((token.range, [
             .font: ctx.codeFont,
             .backgroundColor: ctx.codeBackgroundColor,
             .paragraphStyle: ctx.codeParagraphStyle
         ]))
-
-        if !codeContent.isEmpty,
-           ctx.shouldRunSyntaxHighlighting(for: token),
-           let highlighted = ctx.services.syntaxHighlighter.highlight(code: codeContent, language: language) {
-            highlighted.enumerateAttributes(in: NSRange(location: 0, length: highlighted.length)) { highlightAttrs, range, _ in
-                guard let foregroundColor = highlightAttrs[.foregroundColor] else { return }
-                let absoluteRange = NSRange(location: token.contentRange.location + range.location, length: range.length)
-                attrs.append((absoluteRange, [.foregroundColor: foregroundColor]))
-            }
-        }
 
         let markerAttributes: [NSAttributedString.Key: Any] = isActive
             ? [.foregroundColor: ctx.configuration.theme.mutedText, .font: ctx.codeFont]

@@ -12,6 +12,13 @@ import AppKit
 import MarkdownEngineCore
 
 extension NativeTextView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(point), isHidden == false, alphaValue > 0 else {
+            return super.hitTest(point)
+        }
+        return super.hitTest(point) ?? self
+    }
+
     override func mouseDown(with event: NSEvent) {
         if let toggled = toggleTaskCheckboxIfHit(event: event), toggled {
             return

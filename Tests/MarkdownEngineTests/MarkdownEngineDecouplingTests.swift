@@ -80,6 +80,7 @@ struct MarkdownEngineDecouplingTests {
         #expect(services.syntaxHighlighter is PlainTextSyntaxHighlighter)
         #expect(services.latex is NoOpLatexRenderer)
         #expect(services.diagrams is NoOpMermaidDiagramRenderer)
+        #expect(services.completions is NoOpMarkdownCompletionProvider)
     }
 
     @Test func defaultBusHasNoNotificationNames() {
@@ -109,6 +110,8 @@ struct MarkdownEngineDecouplingTests {
         #expect(bus.selectionTableEditAvailabilityDidChange == nil)
         #expect(bus.findScrollToRange == nil)
         #expect(bus.findClearHighlights == nil)
+        #expect(bus.highlightRangesRequest == nil)
+        #expect(bus.clearRangeHighlightsRequest == nil)
     }
 
     // MARK: Styler runs end-to-end with defaults

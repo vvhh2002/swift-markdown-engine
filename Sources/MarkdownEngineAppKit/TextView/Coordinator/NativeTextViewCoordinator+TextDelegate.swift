@@ -61,6 +61,7 @@ extension NativeTextViewCoordinator {
 
         let rawSelRange = tv.selectedRange()
         let fullLength = (tv.string as NSString).length
+        invalidateSelectionDerivedWork()
         guard !tv.hasMarkedText() else { return }
         let safeLocation = min(rawSelRange.location, fullLength)
         let safeSelRange = NSRange(location: safeLocation, length: 0)
@@ -101,6 +102,11 @@ extension NativeTextViewCoordinator {
             }
             self.displayState = storageState
             self.wikiLinkMetadata = storageState.wikiLinkMetadata
+            syncEditorSession(
+                storageText: storageState.storage,
+                displayState: storageState,
+                displaySelection: tv.selectedRange()
+            )
             if storageState.storage != self.lastSyncedText {
                 DispatchQueue.main.async {
                     self.lastSyncedText = storageState.storage
@@ -115,7 +121,7 @@ extension NativeTextViewCoordinator {
                     "textDidChange normalizing WYSIWYG display. textViewContainsFence=\(tv.string.contains("```"), privacy: .public), storageStateContainsFence=\(storageState.display.contains("```"), privacy: .public), selected=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"
                 )
                 isProgrammaticEdit = true
-                tv.string = storageState.display
+                AppKitRenderAdapter.applyDisplayText(storageState.display, to: tv)
                 tv.setSelectedRange(NSRange(
                     location: min(selection.location, displayLength),
                     length: 0
@@ -297,7 +303,6 @@ extension NativeTextViewCoordinator {
             onInlineSelectionChange?(nil)
             return
         }
-        updateSelectionStates(tv)
 
         let sourceText = styleSourceText(for: tv.string)
         let sourceNSString = sourceText as NSString
@@ -357,7 +362,20 @@ extension NativeTextViewCoordinator {
             }
             previousActiveTokenIndices = activeTokenIndices
             previousCaretLocation = tv.selectedRange().location
-            updateCodeBlockSelection(textView: tv, tokens: tokens)
+            scheduleSelectionDerivedWork(
+                textView: tv,
+                sourceText: sourceText,
+                displayState: displayState,
+                selection: currentEditorSelectionForDerivedWork(
+                    textView: tv,
+                    sourceSelection: storageSelectionRange(forDisplaySelection: tv.selectedRange())
+                ),
+                parsed: parsed,
+                activeTokenIndices: activeTokenIndices,
+                includeInlineSelection: false,
+                imageEmbedPreviewIsAllowed: false,
+                refreshCodeBlockSelections: true
+            )
             return
         }
         let caretLoc = selRange.location
@@ -416,16 +434,22 @@ extension NativeTextViewCoordinator {
         }
 
         if configuration.editingMode == .wysiwyg {
-            DispatchQueue.main.async {
-                self.isWikiLinkActive = false
-                self.isImageEmbedActive = false
-                self.onInlineSelectionChange?(nil)
-            }
             self.previousActiveTokenIndices = self.activeTokenIndices
             self.previousCaretLocation = caretLoc
-            if !shouldSkipSelectionRestyle {
-                updateCodeBlockSelection(textView: tv, tokens: tokens)
-            }
+            scheduleSelectionDerivedWork(
+                textView: tv,
+                sourceText: sourceText,
+                displayState: displayState,
+                selection: currentEditorSelectionForDerivedWork(
+                    textView: tv,
+                    sourceSelection: sourceSelectionRange
+                ),
+                parsed: parsed,
+                activeTokenIndices: activeTokenIndices,
+                includeInlineSelection: false,
+                imageEmbedPreviewIsAllowed: false,
+                refreshCodeBlockSelections: !shouldSkipSelectionRestyle
+            )
             return
         }
 
@@ -451,68 +475,24 @@ extension NativeTextViewCoordinator {
             }
         }
 
-        let nsString = tv.string as NSString
-        let selLocation = tv.selectedRange().location
-        let inlineContext = inlineTokenContext(
-            at: selLocation,
-            parsed: parsed,
-            codeTokens: codeTokens,
-            text: nsText
-        )
-        let isInsideImageEmbed = {
-            guard case .imageEmbed = inlineContext else { return false }
-            return true
-        }()
-        // Preview must only trigger inside the `![[…]]` content area
-        let isInsideImageEmbedContent: Bool = {
-            guard case .imageEmbed(let token) = inlineContext else { return false }
-            let start = token.range.location + 3
-            let end = NSMaxRange(token.range) - 2
-            return selLocation >= start && selLocation <= end
-        }()
-
-        let isTyping = currentEventType == .keyDown
-        let imageEmbedShowsInlinePreview = isInsideImageEmbedContent && isTyping
-        var inlineSelectionState: InlineSelectionState? = nil
-        if let inlineContext {
-            let openingMarkerLength = inlineContext.selectionKind == .imageEmbed ? 3 : 2
-            let displayRange = selectionDisplayRange(for: inlineContext.token, openingMarkerLength: openingMarkerLength)
-            let placeholder = nsString.substring(with: displayRange)
-            let storageRange = inlineContext.selectionKind == .wikiLink
-                ? storageRange(containingDisplayLocation: selLocation) ?? storageRange(forDisplayRange: displayRange)
-                : nil
-            let previewRect = tv.viewRect(forCharacterRange: displayRange, using: layoutBridge)
-                ?? tv.viewRect(forCharacterRange: tv.selectedRange(), using: layoutBridge)
-
-            let shouldShowInlinePreview =
-                inlineContext.selectionKind == .wikiLink
-                || (inlineContext.selectionKind == .imageEmbed && imageEmbedShowsInlinePreview)
-            if shouldShowInlinePreview, let previewRect {
-                let selection = WikiLinkSelection(
-                    displayRange: displayRange,
-                    storageRange: storageRange,
-                    placeholder: placeholder
-                )
-                inlineSelectionState = InlineSelectionState(kind: inlineContext.selectionKind, selection: selection)
-                DispatchQueue.main.async {
-                    self.onCaretRectChange?(previewRect)
-                }
-            }
-        }
-
-        DispatchQueue.main.async {
-            self.isWikiLinkActive = inlineSelectionState?.kind == .wikiLink
-            self.isImageEmbedActive = isInsideImageEmbed
-            self.onInlineSelectionChange?(inlineSelectionState)
-        }
-
         self.previousActiveTokenIndices = self.activeTokenIndices
         self.previousCaretLocation = caretLoc
 
         // Skip during a pending edit — viewRect is stale until textDidChange's restyle runs; otherwise the overlay flashes to the old Y before settling.
-        if !shouldSkipSelectionRestyle {
-            updateCodeBlockSelection(textView: tv, tokens: tokens)
-        }
+        scheduleSelectionDerivedWork(
+            textView: tv,
+            sourceText: sourceText,
+            displayState: displayState,
+            selection: currentEditorSelectionForDerivedWork(
+                textView: tv,
+                sourceSelection: storageSelectionRange(forDisplaySelection: tv.selectedRange())
+            ),
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices,
+            includeInlineSelection: true,
+            imageEmbedPreviewIsAllowed: currentEventType == .keyDown,
+            refreshCodeBlockSelections: !shouldSkipSelectionRestyle
+        )
     }
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -546,12 +526,13 @@ extension NativeTextViewCoordinator {
                 affectedCharRange: affectedCharRange,
                 replacementString: replacementString
             ) {
-                return !applyWYSIWYGStorageEdit(
+                _ = applyWYSIWYGStorageEdit(
                     edit,
                     to: textView,
                     checksShouldChange: false,
                     reassertSelectionAsync: true
                 )
+                return false
             }
             let storageRange = storageSelectionRange(forDisplaySelection: affectedCharRange)
             if let edit = MarkdownTypingRules.edit(
@@ -561,14 +542,21 @@ extension NativeTextViewCoordinator {
                 configuration: configuration.coreConfiguration,
                 horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
             ) {
-                return !applyWYSIWYGStorageEdit(
+                _ = applyWYSIWYGStorageEdit(
                     edit,
                     to: textView,
                     checksShouldChange: false,
                     reassertSelectionAsync: true
                 )
+                return false
             }
-            return true
+            applyNativeTextEdit(
+                textView: textView,
+                affectedDisplayRange: affectedCharRange,
+                replacement: replacementString ?? "",
+                reason: "typing"
+            )
+            return false
         }
 
         if let edit = MarkdownTypingRules.edit(
@@ -578,11 +566,12 @@ extension NativeTextViewCoordinator {
             configuration: configuration.coreConfiguration,
             horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
         ) {
-            return !applySourceTextEdit(
+            _ = applySourceTextEdit(
                 edit,
                 to: textView,
                 checksShouldChange: false
             )
+            return false
         }
 
         // Block LaTeX auto-wrap: insert newlines to keep $$ on its own line
@@ -604,7 +593,21 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        return MarkdownInputHandler.handleListInsertion(textView: textView, affectedCharRange: affectedCharRange, replacementString: replacementString)
+        let didHandleListInsertion = !MarkdownInputHandler.handleListInsertion(
+            textView: textView,
+            affectedCharRange: affectedCharRange,
+            replacementString: replacementString
+        )
+        if didHandleListInsertion {
+            return false
+        }
+        applyNativeTextEdit(
+            textView: textView,
+            affectedDisplayRange: affectedCharRange,
+            replacement: replacementString ?? "",
+            reason: "typing"
+        )
+        return false
     }
 
     private func wysiwygLineStartBackspaceEdit(
@@ -647,6 +650,56 @@ extension NativeTextViewCoordinator {
     }
 
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == Selector(("undo:")) {
+            return performCoreUndo(in: textView)
+        }
+        if commandSelector == Selector(("redo:")) {
+            return performCoreRedo(in: textView)
+        }
+        if commandSelector == #selector(NSText.selectAll(_:)) {
+            let displayLength = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: 0, length: displayLength))
+            return true
+        }
+        if commandSelector == #selector(NSResponder.deleteBackward(_:))
+            || commandSelector == #selector(NSResponder.deleteForward(_:)) {
+            let displayLength = (textView.string as NSString).length
+            let displaySelection = clampedCommandRange(textView.selectedRange(), inLength: displayLength)
+            if displaySelection.length > 0 {
+                if configuration.editingMode == .wysiwyg {
+                    let storageSelection: NSRange
+                    if displaySelection.location == 0,
+                       NSMaxRange(displaySelection) >= displayLength,
+                       let storageText = displayState?.storage {
+                        storageSelection = NSRange(location: 0, length: (storageText as NSString).length)
+                    } else {
+                        storageSelection = storageSelectionRange(forDisplaySelection: displaySelection)
+                    }
+                    return applyWYSIWYGStorageEdit(
+                        MarkdownTextEdit(
+                            range: storageSelection,
+                            replacement: "",
+                            selectedRange: NSRange(location: storageSelection.location, length: 0)
+                        ),
+                        to: textView,
+                        checksShouldChange: false,
+                        actionName: "Delete Selection"
+                    )
+                }
+
+                let sourceSelection = storageSelectionRange(forDisplaySelection: displaySelection)
+                return applySourceTextEdit(
+                    MarkdownTextEdit(
+                        range: sourceSelection,
+                        replacement: "",
+                        selectedRange: NSRange(location: sourceSelection.location, length: 0)
+                    ),
+                    to: textView,
+                    checksShouldChange: false,
+                    actionName: "Delete Selection"
+                )
+            }
+        }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
             let sourceText = configuration.editingMode == .wysiwyg
                 ? displayState?.storage ?? styleSourceText(for: textView.string)
@@ -673,6 +726,12 @@ extension NativeTextViewCoordinator {
             return handleBacktab(textView)
         }
         return false
+    }
+
+    private func clampedCommandRange(_ range: NSRange, inLength length: Int) -> NSRange {
+        let location = min(max(range.location, 0), length)
+        let maxLength = max(0, length - location)
+        return NSRange(location: location, length: min(max(range.length, 0), maxLength))
     }
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -737,12 +796,21 @@ extension NativeTextViewCoordinator {
     }
 
     func updateSelectionStates(_ tv: NSTextView) {
-        let nsText = tv.string as NSString
-        let selRange = tv.selectedRange()
+        let currentDisplayState = displayState?.display == tv.string ? displayState : nil
+        syncEditorSession(
+            storageText: currentDisplayState?.storage ?? styleSourceText(for: tv.string),
+            displayState: currentDisplayState,
+            displaySelection: tv.selectedRange()
+        )
+        let selectionContext = editorSession.viewSnapshot.selectionContext
+        postSelectionStates(selectionContext)
+    }
+
+    func postSelectionStates(_ selectionContext: EditorSelectionContext) {
         let bus = configuration.services.bus
         let center = NotificationCenter.default
         if let name = bus.selectionBoldDidChange {
-            let state = MarkdownBoldSelectionState(isBold: isSelectionBold(in: nsText, range: selRange))
+            let state = selectionContext.bold
             center.post(
                 name: name, object: nil,
                 userInfo: [
@@ -752,7 +820,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionItalicDidChange {
-            let state = MarkdownItalicSelectionState(isItalic: isSelectionItalic(in: nsText, range: selRange))
+            let state = selectionContext.italic
             center.post(
                 name: name, object: nil,
                 userInfo: [
@@ -762,7 +830,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionInlineCodeDidChange {
-            let state = MarkdownInlineCodeSelectionState(isInlineCode: isSelectionInlineCode(in: nsText, range: selRange))
+            let state = selectionContext.inlineCode
             center.post(
                 name: name, object: nil,
                 userInfo: [
@@ -772,12 +840,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionCodeBlockDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let state = MarkdownFormattingRules.codeBlockSelectionState(
-                text: sourceText,
-                selectedRange: sourceSelection
-            )
+            let state = selectionContext.codeBlock
             var userInfo: [AnyHashable: Any] = [
                 MarkdownCodeBlockSelectionState.notificationUserInfoKey: state,
                 MarkdownCodeBlockSelectionState.isCodeBlockUserInfoKey: state.isCodeBlock
@@ -788,12 +851,7 @@ extension NativeTextViewCoordinator {
             center.post(name: name, object: nil, userInfo: userInfo)
         }
         if let name = bus.selectionLinkDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let state = MarkdownFormattingRules.linkSelectionState(
-                text: sourceText,
-                selectedRange: sourceSelection
-            )
+            let state = selectionContext.link
             var userInfo: [AnyHashable: Any] = [
                 MarkdownLinkSelectionState.notificationUserInfoKey: state,
                 MarkdownLinkSelectionState.isLinkUserInfoKey: state.isLink
@@ -807,12 +865,7 @@ extension NativeTextViewCoordinator {
             center.post(name: name, object: nil, userInfo: userInfo)
         }
         if let name = bus.selectionWikiLinkDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let state = MarkdownFormattingRules.wikiLinkSelectionState(
-                text: sourceText,
-                selectedRange: sourceSelection
-            )
+            let state = selectionContext.wikiLink
             var userInfo: [AnyHashable: Any] = [
                 MarkdownWikiLinkSelectionState.notificationUserInfoKey: state,
                 MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey: state.isWikiLink
@@ -826,12 +879,7 @@ extension NativeTextViewCoordinator {
             center.post(name: name, object: nil, userInfo: userInfo)
         }
         if let name = bus.selectionHeadingDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let state = MarkdownFormattingRules.headingSelectionState(
-                text: sourceText,
-                selectedRange: sourceSelection
-            )
+            let state = selectionContext.heading
             var userInfo: [AnyHashable: Any] = [
                 MarkdownHeadingSelectionState.notificationUserInfoKey: state,
                 MarkdownHeadingSelectionState.isHeadingUserInfoKey: state.isHeading
@@ -846,12 +894,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionListDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let state = MarkdownFormattingRules.listSelectionState(
-                text: sourceText,
-                selectedRange: sourceSelection
-            )
+            let state = selectionContext.list
             var userInfo: [AnyHashable: Any] = [
                 MarkdownListSelectionState.notificationUserInfoKey: state,
                 MarkdownListSelectionState.isListUserInfoKey: state.isList
@@ -866,12 +909,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionTaskCheckboxAvailabilityDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let availability = MarkdownTaskEditingRules.availability(
-                for: sourceText,
-                selectedRange: sourceSelection
-            )
+            let availability = selectionContext.taskCheckbox
             var userInfo: [AnyHashable: Any] = [
                 MarkdownTaskCheckboxAvailability.notificationUserInfoKey: availability,
                 MarkdownTaskCheckboxAvailability.canToggleUserInfoKey: availability.canToggle
@@ -886,12 +924,7 @@ extension NativeTextViewCoordinator {
             )
         }
         if let name = bus.selectionTableEditAvailabilityDidChange {
-            let sourceText = styleSourceText(for: tv.string)
-            let sourceSelection = storageSelectionRange(forDisplaySelection: selRange)
-            let availability = MarkdownTableEditingRules.availability(
-                for: sourceText,
-                selectedRange: sourceSelection
-            )
+            let availability = selectionContext.tableEdit
             var userInfo: [AnyHashable: Any] = [
                 MarkdownTableEditAvailability.notificationUserInfoKey: availability,
                 MarkdownTableEditAvailability.availableCommandsUserInfoKey: availability.availableCommandRawValues,

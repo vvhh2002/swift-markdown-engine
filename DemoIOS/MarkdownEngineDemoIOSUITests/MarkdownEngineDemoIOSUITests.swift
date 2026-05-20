@@ -184,6 +184,29 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         XCTAssertLessThan(selectionLocation, afterText.location)
     }
 
+    func testDefaultEditorUsesTextKit2RuntimeLayoutBridge() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-keyboard-navigation"])
+        _ = try demoRoot(in: app)
+        XCTAssertTrue(editorElement(in: app).waitForExistence(timeout: 4), "Editor text view is missing")
+
+        focusDoneTaskButton(in: app).tap()
+
+        let debug = try waitForEditorDebug(reason: "setSelectionRequest", in: app, timeout: 3)
+        XCTAssertTrue(debug.contains("textKit2=true"), "Editor is not reporting a TextKit 2 layout manager. Debug: \(debug)")
+        XCTAssertTrue(
+            debug.contains("bridge=UIKitTextKit2LayoutBridge"),
+            "Editor is not reporting the UIKit TextKit 2 layout bridge. Debug: \(debug)"
+        )
+        XCTAssertTrue(debug.contains("bridgeVisible=true"), "Bridge did not report a visible range. Debug: \(debug)")
+        XCTAssertTrue(debug.contains("bridgeContentRect=true"), "Bridge did not report content geometry. Debug: \(debug)")
+        XCTAssertTrue(debug.contains("bridgeHitTest=true"), "Bridge did not report hit-test geometry. Debug: \(debug)")
+        XCTAssertGreaterThan(
+            try parseDebugInt("bridgeLines", from: debug),
+            0,
+            "Bridge did not report line-fragment geometry. Debug: \(debug)"
+        )
+    }
+
     func testInsertAndInputProbeKeepCaretNearEditorCenter() throws {
         let app = launchDemo(extraArguments: ["--ui-testing-caret-centering"])
         _ = try demoRoot(in: app)
@@ -218,6 +241,331 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
 
         let inputDelta = try waitForCaretCenteringDelta(reason: "externalAppend", in: app, timeout: 3)
         XCTAssertLessThanOrEqual(abs(inputDelta), 90, "Input probe caret is not centered enough")
+    }
+
+    func testRepeatedVerticalArrowKeysMoveCaretWithoutChangingText() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-caret-centering"])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEditorValue(containing: "Caret centering fixture line 001", in: editor, timeout: 3),
+            "Keyboard navigation fixture did not load"
+        )
+        inputProbeButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Inserted Input Probe", in: app))
+        let initialCharacterCount = try readCharacterCount(from: characterCountElement(in: app))
+        XCTAssertTrue(
+            waitForEditorValue(containing: "CENTERINGTYPETEST", in: editor, timeout: 3),
+            "Input probe marker did not focus the editor"
+        )
+        let initialSelection = try waitForEditorSelection(
+            reason: "externalAppend",
+            in: app,
+            timeout: 2,
+            matching: { $0.location >= 0 }
+        )
+        XCTAssertEqual(initialSelection.length, 0, "Initial keyboard navigation selection should be an insertion point")
+        XCTAssertTrue(initialSelection.debug.contains("firstResponder=true"), "Editor should keep focus before arrow navigation")
+
+        for _ in 0..<12 {
+            app.typeKey(.upArrow, modifierFlags: [])
+        }
+        let afterUpSelection = try waitForEditorSelection(
+            reason: "selectionDidChange",
+            in: app,
+            timeout: 3,
+            matching: { $0.location < initialSelection.location }
+        )
+        XCTAssertEqual(afterUpSelection.length, 0, "Up arrow navigation should leave an insertion point")
+        XCTAssertTrue(afterUpSelection.debug.contains("firstResponder=true"), "Editor should keep focus after repeated Up arrows")
+        _ = try waitForCaretReveal(reason: "selectionDidChange", in: app, timeout: 3)
+
+        for _ in 0..<6 {
+            app.typeKey(.downArrow, modifierFlags: [])
+        }
+        let afterDownSelection = try waitForEditorSelection(
+            reason: "selectionDidChange",
+            in: app,
+            timeout: 3,
+            matching: { $0.location > afterUpSelection.location }
+        )
+        XCTAssertEqual(afterDownSelection.length, 0, "Down arrow navigation should leave an insertion point")
+        XCTAssertTrue(afterDownSelection.debug.contains("firstResponder=true"), "Editor should keep focus after repeated Down arrows")
+        XCTAssertEqual(
+            try readCharacterCount(from: characterCountElement(in: app)),
+            initialCharacterCount,
+            "Repeated vertical arrow keys should not mutate the document"
+        )
+    }
+
+    func testDefaultDocumentDownArrowFromDoneTaskKeepsCaretInsideCodeBlock() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-keyboard-navigation"])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(waitForEditorValue(containing: "Done task", in: editor, timeout: 3))
+        XCTAssertFalse(editorValue(editor).contains("```swift"), "Default code block should start collapsed in WYSIWYG")
+        let initialCharacterCount = try readCharacterCount(from: characterCountElement(in: app))
+
+        focusDoneTaskButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Focused Done task", in: app))
+        let focusedSelection = try waitForEditorSelection(
+            reason: "setSelectionRequest",
+            in: app,
+            timeout: 2,
+            matching: { $0.location > 0 && $0.length == 0 }
+        )
+        XCTAssertTrue(focusedSelection.debug.contains("firstResponder=true"))
+
+        var enteredCodeBlock: EditorSelectionDebug?
+        for _ in 0..<8 {
+            app.typeKey(.downArrow, modifierFlags: [])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            if let selection = currentEditorSelection(in: app),
+               selection.debug.contains("reason=selectionDidChange"),
+               selectionIsInsideSwiftCodeBlock(selection, editor: editor) {
+                enteredCodeBlock = selection
+                break
+            }
+        }
+
+        guard let codeBlockSelection = enteredCodeBlock else {
+            XCTFail("Repeated Down arrows did not place the caret inside the expanded code block. Value: \(editorValue(editor)); debug: \(editorDebug(in: app))")
+            return
+        }
+        XCTAssertEqual(codeBlockSelection.length, 0, "Code block keyboard navigation should leave an insertion point")
+        XCTAssertTrue(codeBlockSelection.debug.contains("firstResponder=true"), "Editor should keep focus inside the code block")
+
+        app.typeKey(.downArrow, modifierFlags: [])
+        let afterAdditionalDown = try waitForEditorSelection(
+            reason: "selectionDidChange",
+            in: app,
+            timeout: 2,
+            matching: { selection in
+                selection.location >= codeBlockSelection.location
+                    && selectionIsInsideSwiftCodeBlock(selection, editor: editor)
+            }
+        )
+        XCTAssertEqual(afterAdditionalDown.length, 0, "Continuing Down inside the code block should keep an insertion point")
+        XCTAssertEqual(
+            try readCharacterCount(from: characterCountElement(in: app)),
+            initialCharacterCount,
+            "Keyboard navigation into the code block should not mutate the document"
+        )
+    }
+
+    func testDownArrowTypeKeyPublishesKeyboardDispatchRoute() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-keyboard-navigation"])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(waitForEditorValue(containing: "Done task", in: editor, timeout: 3))
+
+        focusDoneTaskButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Focused Done task", in: app))
+        _ = try waitForEditorSelection(
+            reason: "setSelectionRequest",
+            in: app,
+            timeout: 2,
+            matching: { $0.location > 0 && $0.length == 0 }
+        )
+
+        app.typeKey(.downArrow, modifierFlags: [])
+        let keyboardDebug = try waitForKeyboardDebug(
+            in: app,
+            timeout: 2,
+            matching: { raw in
+                raw.contains("key=down")
+                    && raw.contains("handled=true")
+                    && (
+                        raw.contains("source=keyCommand")
+                            || raw.contains("source=pressesBegan")
+                            || raw.contains("source=pressesEnded")
+                    )
+            }
+        )
+        XCTAssertTrue(
+            keyboardDebug.contains("firstResponder=true"),
+            "Down arrow dispatch should keep editor focused. Keyboard debug: \(keyboardDebug)"
+        )
+        let afterSelection = try parseSelection(from: editorDebug(in: app))
+        XCTAssertEqual(afterSelection.length, 0, "Down arrow dispatch should leave an insertion point")
+    }
+
+    func testSimulatedHeldDownArrowRepeatsFromDoneTaskIntoCodeBlock() throws {
+        let holdRepeatCount = 6
+        let app = launchDemo(extraArguments: [
+            "--ui-testing-keyboard-navigation",
+            "--ui-testing-keyboard-hold-repeat=\(holdRepeatCount)",
+            "--ui-testing-keyboard-hold-initial-delay=0.05",
+            "--ui-testing-keyboard-hold-interval=0.12"
+        ])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(waitForEditorValue(containing: "Done task", in: editor, timeout: 3))
+        let initialCharacterCount = try readCharacterCount(from: characterCountElement(in: app))
+
+        focusDoneTaskButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Focused Done task", in: app))
+        let focusedSelection = try waitForEditorSelection(
+            reason: "setSelectionRequest",
+            in: app,
+            timeout: 2,
+            matching: { $0.location > 0 && $0.length == 0 }
+        )
+
+        holdDownArrowButton(in: app).tap()
+        XCTAssertTrue(
+            waitForEditorValue(containing: "```swift", in: editor, timeout: 4),
+            "Held Down arrow should activate the folded code block edit state. Value: \(editorValue(editor)); debug: \(editorDebug(in: app)); keyboard: \(keyboardDebug(in: app))"
+        )
+
+        let keyboardDebug = try waitForKeyboardDebug(
+            in: app,
+            timeout: 4,
+            matching: { raw in
+                raw.contains("source=holdComplete")
+                    && raw.contains("key=down")
+                    && raw.contains("applied=true")
+                    && raw.contains("repeatCount=\(holdRepeatCount)")
+            }
+        )
+
+        let afterHoldSelection = try parseSelection(from: keyboardDebug)
+        XCTAssertTrue(
+            selectionIsInsideSwiftCodeBlock(afterHoldSelection, editor: editor),
+            "Held Down arrow should leave the caret inside the opened code block. Keyboard debug: \(keyboardDebug); editor debug: \(editorDebug(in: app)); value: \(editorValue(editor))"
+        )
+        XCTAssertGreaterThan(
+            afterHoldSelection.location,
+            focusedSelection.location,
+            "Held Down arrow should move the caret forward. Keyboard debug: \(keyboardDebug); editor debug: \(editorDebug(in: app))"
+        )
+        XCTAssertEqual(afterHoldSelection.length, 0, "Held Down arrow should leave an insertion point")
+        XCTAssertTrue(
+            editorDebug(in: app).contains("firstResponder=true"),
+            "Held Down arrow should keep the editor focused. Keyboard debug: \(keyboardDebug); editor debug: \(editorDebug(in: app))"
+        )
+        XCTAssertEqual(
+            try readCharacterCount(from: characterCountElement(in: app)),
+            initialCharacterCount,
+            "Held Down arrow simulation should not mutate the document"
+        )
+    }
+
+    func testSimulatedHeldUpArrowFromDefaultDocumentBottomMovesPastBlockquote() throws {
+        let holdRepeatCount = 24
+        let app = launchDemo(extraArguments: [
+            "--ui-testing-keyboard-navigation",
+            "--ui-testing-keyboard-hold-repeat=\(holdRepeatCount)",
+            "--ui-testing-keyboard-hold-initial-delay=0.05",
+            "--ui-testing-keyboard-hold-interval=0.08"
+        ])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(waitForEditorValue(containing: "template processor", in: editor, timeout: 3))
+        let initialCharacterCount = try readCharacterCount(from: characterCountElement(in: app))
+
+        focusImageButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Focused Image", in: app))
+        let focusedSelection = try waitForEditorSelection(
+            reason: "setSelectionRequest",
+            in: app,
+            timeout: 2,
+            matching: { $0.location > 0 && $0.length == 0 }
+        )
+
+        holdUpArrowButton(in: app).tap()
+        let keyboardDebug = try waitForKeyboardDebug(
+            in: app,
+            timeout: 30,
+            matching: { raw in
+                raw.contains("source=holdComplete")
+                    && raw.contains("key=up")
+                    && raw.contains("applied=true")
+                    && raw.contains("repeatCount=\(holdRepeatCount)")
+            }
+        )
+        let afterHoldSelection = try parseSelection(from: keyboardDebug)
+        let value = editorValue(editor) as NSString
+        let blockquoteRange = value.range(of: "Blockquote sample")
+        XCTAssertNotEqual(blockquoteRange.location, NSNotFound, "Default document should still expose Blockquote sample. Value: \(value)")
+        XCTAssertLessThan(
+            afterHoldSelection.location,
+            blockquoteRange.location,
+            "Held Up from the bottom should continue past Blockquote instead of bouncing back into lower source blocks. Keyboard debug: \(keyboardDebug); editor debug: \(editorDebug(in: app)); value: \(value)"
+        )
+        XCTAssertLessThan(
+            afterHoldSelection.location,
+            focusedSelection.location,
+            "Held Up should move the caret backward from the bottom. Keyboard debug: \(keyboardDebug)"
+        )
+        XCTAssertFalse(
+            selectionIsInsideSwiftCodeBlock(afterHoldSelection, editor: editor),
+            "Held Up should not bounce back into the code block after reaching Blockquote. Keyboard debug: \(keyboardDebug); value: \(value)"
+        )
+        XCTAssertEqual(
+            try readCharacterCount(from: characterCountElement(in: app)),
+            initialCharacterCount,
+            "Held Up arrow simulation should not mutate the document"
+        )
+    }
+
+    func testKeyboardFrameShiftKeepsRenderedElementBoxesSyncedWithEditorViewport() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-keyboard-viewport"])
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(waitForEditorValue(containing: "template processor", in: editor, timeout: 3))
+
+        let initialBoxes = try waitForRenderBoxes(in: app, timeout: 3) { boxes in
+            boxes.contains { $0.kind == "codeBlock" }
+                && boxes.contains { $0.kind == "table" }
+                && boxes.contains { $0.kind == "image" }
+                && boxes.contains { $0.kind == "horizontalRule" }
+                && boxes.contains { $0.kind == "blockQuote" }
+        }
+        let initialByKind = boxesByKind(initialBoxes)
+        XCTAssertNotNil(initialByKind["table"], "Default document should expose a table render box")
+        XCTAssertNotNil(initialByKind["image"], "Default document should expose an image render box")
+        let beforeByKind = initialByKind
+        let imageBefore = try XCTUnwrap(beforeByKind["image"])
+        let tableBefore = try XCTUnwrap(beforeByKind["table"])
+        let codeBefore = try XCTUnwrap(beforeByKind["codeBlock"])
+
+        focusImageButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Focused Image", in: app))
+        simulateKeyboardButton(in: app).tap()
+        XCTAssertTrue(waitForStatus("Keyboard Frame Simulated", in: app))
+        let afterKeyboardBoxes = try waitForRenderBoxes(in: app, timeout: 4) { boxes in
+            let byKind = self.boxesByKind(boxes)
+            guard let tableAfter = byKind["table"],
+                  let imageAfter = byKind["image"],
+                  let codeAfter = byKind["codeBlock"] else {
+                return false
+            }
+            return imageBefore.rect.minY - imageAfter.rect.minY > 12
+                && tableBefore.rect.minY - tableAfter.rect.minY > 12
+                && codeBefore.rect.minY - codeAfter.rect.minY > 12
+        }
+        let afterByKind = boxesByKind(afterKeyboardBoxes)
+        let imageAfter = try XCTUnwrap(afterByKind["image"])
+        let tableAfter = try XCTUnwrap(afterByKind["table"])
+        let codeAfter = try XCTUnwrap(afterByKind["codeBlock"])
+
+        let imageDelta = imageBefore.rect.minY - imageAfter.rect.minY
+        XCTAssertGreaterThan(imageDelta, 12, "Image render box should move upward after keyboard-triggered viewport shift")
+        XCTAssertGreaterThan(tableBefore.rect.minY - tableAfter.rect.minY, 12, "Table render box should move with the same viewport shift as text")
+        XCTAssertGreaterThan(codeBefore.rect.minY - codeAfter.rect.minY, 12, "Code block render box should move with the same viewport shift as text")
+
+        for kind in ["blockQuote", "horizontalRule", "codeBlock", "table", "image"] {
+            XCTAssertNotNil(afterByKind[kind], "Missing \(kind) render box after keyboard viewport shift")
+        }
+        XCTAssertLessThan(imageAfter.rect.minY, editor.frame.height, "Image render box should remain in editor coordinates after keyboard shift")
+        XCTAssertLessThan(tableAfter.rect.minY, editor.frame.height, "Table render box should remain in editor coordinates after keyboard shift")
     }
 
     func testHeading1EditStateLifecycle() throws { try runEditStateLifecycle("heading1") }
@@ -405,6 +753,46 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         return app.buttons["Input Probe"]
     }
 
+    private func focusDoneTaskButton(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.buttons["markdown-action-focus-done-task"]
+        if identifierMatch.exists {
+            return identifierMatch
+        }
+        return app.buttons["Focus Done"]
+    }
+
+    private func holdDownArrowButton(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.buttons["markdown-action-hold-down"]
+        if identifierMatch.exists {
+            return identifierMatch
+        }
+        return app.buttons["Hold Down"]
+    }
+
+    private func holdUpArrowButton(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.buttons["markdown-action-hold-up"]
+        if identifierMatch.exists {
+            return identifierMatch
+        }
+        return app.buttons["Hold Up"]
+    }
+
+    private func focusImageButton(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.buttons["markdown-action-focus-image"]
+        if identifierMatch.exists {
+            return identifierMatch
+        }
+        return app.buttons["Focus Image"]
+    }
+
+    private func simulateKeyboardButton(in app: XCUIApplication) -> XCUIElement {
+        let identifierMatch = app.buttons["markdown-action-simulate-keyboard"]
+        if identifierMatch.exists {
+            return identifierMatch
+        }
+        return app.buttons["Show Keyboard"]
+    }
+
     private func characterCountElement(in app: XCUIApplication) -> XCUIElement {
         let identifierMatch = app.descendants(matching: .any)["markdown-demo-character-count"]
         if identifierMatch.waitForExistence(timeout: 1) {
@@ -460,6 +848,12 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         return element.label.isEmpty ? (element.value as? String ?? "") : element.label
     }
 
+    private func keyboardDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-keyboard-debug"]
+        guard element.waitForExistence(timeout: 1) else { return "Keyboard debug label missing" }
+        return element.label.isEmpty ? (element.value as? String ?? "") : element.label
+    }
+
     private func renderBoxesDebug(in app: XCUIApplication) -> String {
         let element = app.descendants(matching: .any)["markdown-demo-render-box-debug"]
         guard element.waitForExistence(timeout: 1) else { return "Render box debug label missing" }
@@ -489,16 +883,100 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
     }
 
     private func parseSelectionLocation(from debug: String) throws -> Int {
+        try parseSelection(from: debug).location
+    }
+
+    private func waitForEditorSelection(
+        reason expectedReason: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        matching predicate: (EditorSelectionDebug) -> Bool
+    ) throws -> EditorSelectionDebug {
+        let element = app.descendants(matching: .any)["markdown-demo-editor-debug"]
+        XCTAssertTrue(element.waitForExistence(timeout: 2), "Editor debug label is missing")
+
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+            if raw.contains("reason=\(expectedReason)") {
+                let selection = try parseSelection(from: raw)
+                if predicate(selection) {
+                    return selection
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+        XCTFail("Editor debug did not reach reason=\(expectedReason) with the expected selection. Last value: \(raw)")
+        return try parseSelection(from: raw)
+    }
+
+    private func waitForKeyboardDebug(
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        matching predicate: (String) -> Bool
+    ) throws -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-keyboard-debug"]
+        XCTAssertTrue(element.waitForExistence(timeout: 2), "Keyboard debug label is missing")
+
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+            if predicate(raw) {
+                return raw
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
+        XCTFail("Keyboard debug did not reach the expected state. Last value: \(raw); editor debug: \(editorDebug(in: app))")
+        return raw
+    }
+
+    private func parseSelection(from debug: String) throws -> EditorSelectionDebug {
         guard let selectionPart = debug.components(separatedBy: "selection=").dropFirst().first else {
             XCTFail("Could not parse selection from '\(debug)'")
+            return EditorSelectionDebug(debug: debug, location: 0, length: 0)
+        }
+        let selectionToken = selectionPart.split(separator: " ").first.map(String.init) ?? ""
+        let pieces = selectionToken.split(separator: ",").map(String.init)
+        guard pieces.count == 2,
+              let location = Int(pieces[0]),
+              let length = Int(pieces[1]) else {
+            XCTFail("Could not parse selection from '\(debug)'")
+            return EditorSelectionDebug(debug: debug, location: 0, length: 0)
+        }
+        return EditorSelectionDebug(debug: debug, location: location, length: length)
+    }
+
+    private func parseDebugInt(_ key: String, from debug: String) throws -> Int {
+        guard let rawValue = debug.components(separatedBy: "\(key)=").dropFirst().first?
+            .split(separator: " ")
+            .first,
+              let value = Int(rawValue) else {
+            XCTFail("Could not parse \(key) from '\(debug)'")
             return 0
         }
-        let locationToken = selectionPart.split(separator: ",").first.map(String.init) ?? ""
-        guard let location = Int(locationToken) else {
-            XCTFail("Could not parse selection location from '\(debug)'")
-            return 0
-        }
-        return location
+        return value
+    }
+
+    private func currentEditorSelection(in app: XCUIApplication) -> EditorSelectionDebug? {
+        try? parseSelection(from: editorDebug(in: app))
+    }
+
+    private func selectionIsInsideSwiftCodeBlock(_ selection: EditorSelectionDebug, editor: XCUIElement) -> Bool {
+        let value = editorValue(editor) as NSString
+        let openingFence = value.range(of: "```swift")
+        guard openingFence.location != NSNotFound else { return false }
+        let closingSearchRange = NSRange(
+            location: NSMaxRange(openingFence),
+            length: max(0, value.length - NSMaxRange(openingFence))
+        )
+        let closingFence = value.range(of: "```", options: [], range: closingSearchRange)
+        guard closingFence.location != NSNotFound else { return false }
+        return selection.location > openingFence.location
+            && selection.location < NSMaxRange(closingFence)
     }
 
     private func waitForEditorValue(containing expected: String, in editor: XCUIElement, timeout: TimeInterval) -> Bool {
@@ -788,6 +1266,36 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
             ?? boxes.first(where: { $0.kind == editCase.debugKind })
     }
 
+    private func waitForRenderBoxes(
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        matching predicate: ([RenderElementBox]) -> Bool
+    ) throws -> [RenderElementBox] {
+        let element = app.descendants(matching: .any)["markdown-demo-render-box-debug"]
+        XCTAssertTrue(element.waitForExistence(timeout: 2), "Render box debug label is missing")
+
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+            if predicate(boxes) {
+                return boxes
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        let raw = renderBoxesDebug(in: app)
+        XCTFail("Render boxes did not reach expected state. Last value: \(raw)")
+        return parseRenderBoxes(from: raw)
+    }
+
+    private func boxesByKind(_ boxes: [RenderElementBox]) -> [String: RenderElementBox] {
+        var result: [String: RenderElementBox] = [:]
+        for box in boxes {
+            result[box.kind] = box
+        }
+        return result
+    }
+
     private func parseRenderBoxes(from rawValue: String) -> [RenderElementBox] {
         rawValue
             .split(separator: "\n")
@@ -877,22 +1385,34 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         in app: XCUIApplication,
         timeout: TimeInterval
     ) throws -> Double {
+        let raw = try waitForCaretReveal(reason: expectedReason, in: app, timeout: timeout)
+        if let delta = caretCenteringDelta(from: raw) {
+            return delta
+        }
+        XCTFail("Caret centering debug did not include a delta. Last value: \(raw)")
+        return .infinity
+    }
+
+    private func waitForCaretReveal(
+        reason expectedReason: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) throws -> String {
         let element = app.descendants(matching: .any)["markdown-demo-caret-centering-debug"]
         XCTAssertTrue(element.waitForExistence(timeout: 2), "Caret centering debug label is missing")
 
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
-            if raw.contains("reason=\(expectedReason)"),
-               let delta = caretCenteringDelta(from: raw) {
-                return delta
+            if raw.contains("reason=\(expectedReason)") {
+                return raw
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
 
         let raw = element.label.isEmpty ? (element.value as? String ?? "") : element.label
         XCTFail("Caret centering debug did not reach reason=\(expectedReason). Last value: \(raw)")
-        return .infinity
+        return raw
     }
 
     private func caretCenteringDelta(from rawValue: String) -> Double? {
@@ -961,6 +1481,12 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         XCTAssertGreaterThan(nonBlankPixels, 50, "Screenshot for \(context) appears blank", file: file, line: line)
         XCTAssertGreaterThan(colorBuckets.count, 4, "Screenshot for \(context) has too little visual variation", file: file, line: line)
     }
+}
+
+private struct EditorSelectionDebug {
+    let debug: String
+    let location: Int
+    let length: Int
 }
 
 private struct DemoFeature {

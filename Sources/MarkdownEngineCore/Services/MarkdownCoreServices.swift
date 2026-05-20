@@ -58,3 +58,36 @@ public struct NoOpSyntaxHighlightingService: SyntaxHighlightingService {
     public init() {}
     public func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] { [] }
 }
+
+// MARK: - Completion
+
+public struct MarkdownCompletionContext: Sendable, Equatable {
+    public let text: String
+    public let selectedRange: NSRange
+    public let partialWordRange: NSRange
+    public let partialWord: String
+
+    public init(
+        text: String,
+        selectedRange: NSRange,
+        partialWordRange: NSRange,
+        partialWord: String
+    ) {
+        self.text = text
+        self.selectedRange = selectedRange
+        self.partialWordRange = partialWordRange
+        self.partialWord = partialWord
+    }
+}
+
+/// Platform-neutral completion provider. AppKit can feed this into native
+/// `NSTextView` completion; UIKit embedders can use it to drive a custom
+/// candidate surface.
+public protocol MarkdownCompletionProvider: Sendable {
+    func completions(for context: MarkdownCompletionContext) -> [String]
+}
+
+public struct NoOpMarkdownCompletionProvider: MarkdownCompletionProvider {
+    public init() {}
+    public func completions(for context: MarkdownCompletionContext) -> [String] { [] }
+}

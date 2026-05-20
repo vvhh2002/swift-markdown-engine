@@ -344,18 +344,25 @@ public enum MarkdownStyleApplierUIKit {
 
         switch role {
         case .body:
-            style.minimumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
-            style.maximumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+            let lineHeight = configuration.core.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
         case .heading(let level):
             let headingFont = font(for: .heading(level: level), baseFont: baseFont, codeFont: codeFont, configuration: configuration)
-            let headingLineHeight = ceil(headingFont.lineHeight) + 1
+            let headingLineHeight = configuration.core.paragraph.resolvedLineHeight(
+                baseLineHeight: ceil(headingFont.lineHeight),
+                extraSpacing: 1
+            )
             style.minimumLineHeight = headingLineHeight
             style.maximumLineHeight = headingLineHeight
             style.paragraphSpacingBefore = headingFont.pointSize * configuration.core.headings.topSpacingEm(for: level)
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
         case .codeBlock:
-            let lineHeight = ceil(codeFont.lineHeight)
+            let lineHeight = configuration.core.paragraph.resolvedLineHeight(
+                baseLineHeight: ceil(codeFont.lineHeight),
+                extraSpacing: 0
+            )
             style.lineBreakMode = .byCharWrapping
             style.paragraphSpacingBefore = configuration.core.codeBlock.paragraphSpacing
             style.paragraphSpacing = configuration.core.codeBlock.paragraphSpacing
@@ -366,15 +373,23 @@ public enum MarkdownStyleApplierUIKit {
             style.maximumLineHeight = lineHeight
         case .blockQuote(let level):
             let indent = CGFloat(max(level, 1)) * configuration.core.blockQuote.indentPerLevel
-            style.minimumLineHeight = baseLineHeight + configuration.core.blockQuote.extraLineHeight
-            style.maximumLineHeight = baseLineHeight + configuration.core.blockQuote.extraLineHeight
+            let lineHeight = configuration.core.paragraph.resolvedLineHeight(
+                baseLineHeight: baseLineHeight,
+                extraSpacing: configuration.core.blockQuote.extraLineHeight
+            )
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
             style.headIndent = indent
             style.firstLineHeadIndent = indent
             style.tailIndent = -indent
         case .list(let indentLevel, _):
-            style.minimumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
-            style.maximumLineHeight = baseLineHeight + configuration.core.lists.extraLineHeight
+            let lineHeight = configuration.core.paragraph.resolvedLineHeight(
+                baseLineHeight: baseLineHeight,
+                extraSpacing: configuration.core.lists.extraLineHeight
+            )
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
             let targetFirstLineIndent = CGFloat(indentLevel) * configuration.core.lists.indentPerLevel
             let visibleWYSIWYGIndentWidth = configuration.core.editingMode == .wysiwyg
@@ -400,8 +415,9 @@ public enum MarkdownStyleApplierUIKit {
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         let baseLineHeight = ceil(baseFont.lineHeight)
-        style.minimumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
-        style.maximumLineHeight = baseLineHeight + configuration.core.paragraph.lineHeightExtraSpacing
+        let lineHeight = configuration.core.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
         style.paragraphSpacingBefore = ceil(baseLineHeight * 0.35)
         style.paragraphSpacing = ceil(baseLineHeight * configuration.core.paragraph.spacingFactor)
         return style
@@ -414,7 +430,7 @@ public enum MarkdownStyleApplierUIKit {
         columns: [MarkdownTableColumn] = []
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        let lineHeight = ceil(baseFont.lineHeight) + configuration.core.paragraph.lineHeightExtraSpacing
+        let lineHeight = configuration.core.paragraph.resolvedLineHeight(baseLineHeight: ceil(baseFont.lineHeight))
         let tabInterval = max(128, ceil(baseFont.pointSize * 10))
         style.minimumLineHeight = lineHeight + 4
         style.maximumLineHeight = lineHeight + 4

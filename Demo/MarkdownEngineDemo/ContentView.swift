@@ -7,6 +7,7 @@
 
 import SwiftUI
 import MarkdownEngine
+import MarkdownEngineCodeBlocks
 
 struct ContentView: View {
     @State private var text: String = DemoMarkdownFixture.startupDocument(for: ProcessInfo.processInfo.arguments)
@@ -25,6 +26,17 @@ struct ContentView: View {
         ProcessInfo.processInfo.arguments.contains("--ui-testing-empty-line-input")
             || ProcessInfo.processInfo.arguments.contains("--ui-testing-empty-line-between-elements-input")
     }
+    private var isSelectAllDeleteUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-select-all-delete")
+    }
+    private var isDefaultElementEndClickUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-default-element-end-click")
+    }
+    private var defaultElementEndClickCaseIdentifier: String? {
+        ProcessInfo.processInfo.arguments
+            .first { $0.hasPrefix("--ui-testing-default-element-end-click-case=") }?
+            .replacingOccurrences(of: "--ui-testing-default-element-end-click-case=", with: "")
+    }
     private var editStateLifecycleCaseIdentifier: String? {
         ProcessInfo.processInfo.arguments
             .first { $0.hasPrefix("--ui-testing-edit-state-case=") }?
@@ -37,7 +49,10 @@ struct ContentView: View {
             .replacingOccurrences(of: "--ui-testing-delete-previous-case=", with: "")
     }
     private var isEditStateLifecycleUITest: Bool {
-        editStateLifecycleCaseIdentifier != nil || isEmptyLineInputUITest
+        editStateLifecycleCaseIdentifier != nil
+            || isEmptyLineInputUITest
+            || isSelectAllDeleteUITest
+            || isDefaultElementEndClickUITest
     }
     private var isDeletePreviousElementUITest: Bool {
         deletePreviousElementCaseIdentifier != nil
@@ -101,6 +116,14 @@ struct ContentView: View {
             let length = notification.userInfo?["selectionLength"] as? Int ?? -1
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
             editStateLifecycleDebug = "Edit lifecycle: selection completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateRevealRangeDidComplete)) { notification in
+            guard isDefaultElementEndClickUITest else { return }
+            let applied = notification.userInfo?["applied"] as? Bool ?? false
+            let location = notification.userInfo?["rangeLocation"] as? Int ?? -1
+            let length = notification.userInfo?["rangeLength"] as? Int ?? -1
+            let textLength = notification.userInfo?["textLength"] as? Int ?? -1
+            editStateLifecycleDebug = "Edit lifecycle: reveal completed applied=\(applied) range=\(location),\(length) length=\(textLength)"
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateMarkedTextDidComplete)) { notification in
             guard isEditStateLifecycleUITest else { return }
@@ -192,11 +215,11 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if isDeletePreviousElementUITest {
                             deletePreviousTargetSelectionButton
+                        } else if isDefaultElementEndClickUITest {
+                            defaultElementEndClickClearStateButton
+                            defaultElementEndClickRevealButton
+                            defaultElementEndClickActivateButton
                         } else {
-                            lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
-                            lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
-                            lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
-                            lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
                             if isEmptyLineInputUITest {
                                 emptyLineTargetSelectionButton
                             } else {
@@ -231,6 +254,26 @@ struct ContentView: View {
                             .accessibilityValue(emptyLineStorageDebugText)
                             .accessibilityIdentifier("markdown-demo-empty-line-debug")
                     }
+
+                    if isSelectAllDeleteUITest {
+                        Text(selectAllDeleteStorageDebugText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(selectAllDeleteStorageDebugText)
+                            .accessibilityValue(selectAllDeleteStorageDebugText)
+                            .accessibilityIdentifier("markdown-demo-select-all-delete-debug")
+                    }
+
+                    if isDefaultElementEndClickUITest {
+                        Text(defaultElementEndClickStorageDebugText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(defaultElementEndClickStorageDebugText)
+                            .accessibilityValue(defaultElementEndClickStorageDebugText)
+                            .accessibilityIdentifier("markdown-demo-default-element-end-click-debug")
+                    }
                 }
 
                 ForEach(DemoMarkdownTag.allCases) { tag in
@@ -263,18 +306,6 @@ struct ContentView: View {
     private func append(_ tag: DemoMarkdownTag) {
         text += "\n\n\(tag.markdown)"
         status = "Inserted \(tag.title)"
-    }
-
-    private func lifecycleButton(title: String, identifier: String, text: String) -> some View {
-        Button(title) {
-            editStateLifecycleDebug = "Edit lifecycle: requested \(title) text=\(text)"
-            NotificationCenter.default.post(
-                name: DemoMarkdownFixture.editStateInsertTextRequest,
-                object: nil,
-                userInfo: ["text": text]
-            )
-        }
-        .accessibilityIdentifier(identifier)
     }
 
     private var blockquoteEndSelectionButton: some View {
@@ -330,6 +361,27 @@ struct ContentView: View {
             requestDeletePreviousTargetSelection()
         }
         .accessibilityIdentifier("markdown-action-delete-previous-select-target")
+    }
+
+    private var defaultElementEndClickRevealButton: some View {
+        Button("Reveal End Target") {
+            requestDefaultElementEndClickReveal()
+        }
+        .accessibilityIdentifier("markdown-action-default-element-end-click-reveal-target")
+    }
+
+    private var defaultElementEndClickActivateButton: some View {
+        Button("Activate End Target") {
+            requestDefaultElementEndClickActiveSelection()
+        }
+        .accessibilityIdentifier("markdown-action-default-element-end-click-activate-target")
+    }
+
+    private var defaultElementEndClickClearStateButton: some View {
+        Button("Clear End State") {
+            requestDefaultElementEndClickClearState()
+        }
+        .accessibilityIdentifier("markdown-action-default-element-end-click-clear-state")
     }
 
     private func requestBlockquoteEndSelection() {
@@ -421,6 +473,73 @@ struct ContentView: View {
         )
     }
 
+    private func requestDefaultElementEndClickReveal() {
+        let identifier = defaultElementEndClickCaseIdentifier ?? "heading1"
+        guard let source = DemoMarkdownFixture.defaultElementEndClickSource(for: identifier) else {
+            editStateLifecycleDebug = "Edit lifecycle: default end target unavailable"
+            return
+        }
+        let nsText = text as NSString
+        let range = nsText.range(of: source)
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: default end target missing"
+            return
+        }
+        editStateLifecycleDebug = "Edit lifecycle: requested Default End Reveal range=\(range.location),\(range.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateRevealRangeRequest,
+            object: nil,
+            userInfo: [
+                "range": range,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestDefaultElementEndClickActiveSelection() {
+        let identifier = defaultElementEndClickCaseIdentifier ?? "heading1"
+        guard let source = DemoMarkdownFixture.defaultElementEndClickSource(for: identifier) else {
+            editStateLifecycleDebug = "Edit lifecycle: default active target unavailable"
+            return
+        }
+        let nsText = text as NSString
+        let range = nsText.range(of: source)
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: default active target missing"
+            return
+        }
+        let targetOffset = min(max(1, range.length / 2), max(0, range.length - 1))
+        let target = NSRange(location: range.location + targetOffset, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Default End Active selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestDefaultElementEndClickClearState() {
+        let nsText = text as NSString
+        let range = nsText.range(of: "A native macOS")
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: default clear target missing"
+            return
+        }
+        let target = NSRange(location: range.location, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Default End Clear selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
     private var characterCountText: String {
         "Characters: \((text as NSString).length)"
     }
@@ -431,6 +550,14 @@ struct ContentView: View {
 
     private var emptyLineStorageDebugText: String {
         "Empty line input: text=\(escapedDebugText(text))"
+    }
+
+    private var selectAllDeleteStorageDebugText: String {
+        "Select all delete: text=\(escapedDebugText(text))"
+    }
+
+    private var defaultElementEndClickStorageDebugText: String {
+        "Default element end click: text=\(escapedDebugText(text))"
     }
 
     private func escapedDebugText(_ value: String) -> String {
@@ -609,11 +736,14 @@ private enum DemoMarkdownFixture {
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
         configuration.services.images = URLLoadingEmbeddedImageProvider()
+        configuration.services.syntaxHighlighter = HighlighterSwiftBridge(mode: .asynchronous)
         configuration.services.bus = MarkdownEditorBus(
             insertTextRequest: editStateInsertTextRequest,
             insertTextDidComplete: editStateInsertTextDidComplete,
             setSelectionRequest: editStateSetSelectionRequest,
             setSelectionDidComplete: editStateSetSelectionDidComplete,
+            revealRangeRequest: editStateRevealRangeRequest,
+            revealRangeDidComplete: editStateRevealRangeDidComplete,
             simulateMarkedTextRequest: editStateMarkedTextRequest,
             simulateMarkedTextDidComplete: editStateMarkedTextDidComplete,
             renderedElementBoxesDidChange: renderedElementBoxesDidChange
@@ -624,6 +754,8 @@ private enum DemoMarkdownFixture {
     static let editStateInsertTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateInsertTextDidComplete")
     static let editStateSetSelectionRequest = Notification.Name("MarkdownEngineDemoEditStateSetSelection")
     static let editStateSetSelectionDidComplete = Notification.Name("MarkdownEngineDemoEditStateSetSelectionDidComplete")
+    static let editStateRevealRangeRequest = Notification.Name("MarkdownEngineDemoEditStateRevealRange")
+    static let editStateRevealRangeDidComplete = Notification.Name("MarkdownEngineDemoEditStateRevealRangeDidComplete")
     static let editStateMarkedTextRequest = Notification.Name("MarkdownEngineDemoEditStateMarkedText")
     static let editStateMarkedTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateMarkedTextDidComplete")
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")
@@ -631,6 +763,7 @@ private enum DemoMarkdownFixture {
     static let deletePreviousAfterLine = "After delete previous"
     static let emptyLineInputBeforeLine = "Before empty line input"
     static let emptyLineInputAfterLine = "After empty line input"
+    static let defaultElementEndClickMarker = "DEFAULTENDCLICK"
 
     static func startupDocument(for arguments: [String]) -> String {
         if let fixture = uiTestingFixture(for: arguments) {
@@ -657,6 +790,8 @@ private enum DemoMarkdownFixture {
     [[Wiki sample|demo-wiki]]
 
     Inline `code` sample
+
+    `Standalone code`
 
     ## Blocks
 
@@ -787,6 +922,62 @@ private enum DemoMarkdownFixture {
             ```mermaid
             graph TD
               A[Lifecycle] --> B[Mermaid]
+            ```
+            """
+        default:
+            return nil
+        }
+    }
+
+    static func defaultElementEndClickSource(for identifier: String) -> String? {
+        switch identifier {
+        case "heading1":
+            return "# MarkdownEngine"
+        case "heading2":
+            return "## Inline Styles"
+        case "bold":
+            return "**Bold sample**"
+        case "italic":
+            return "*Italic sample*"
+        case "strikethrough":
+            return "~~Strikethrough sample~~"
+        case "link":
+            return "[Link sample](https://example.com)"
+        case "wikiLink":
+            return "[[Wiki sample|demo-wiki]]"
+        case "inlineCode":
+            return "`Standalone code`"
+        case "blockquote":
+            return "> Blockquote sample"
+        case "unorderedList":
+            return "  - Nested unordered item"
+        case "orderedList":
+            return "1. Ordered continuation"
+        case "taskList":
+            return "- [ ] Open task"
+        case "horizontalRule":
+            return "---"
+        case "codeBlock":
+            return """
+            ```swift
+            let sample = "code block"
+            print(sample)
+            ```
+            """
+        case "table":
+            return """
+            | Option | Description |
+            | ------ | ----------- |
+            | data | path to data files |
+            | engine | template processor |
+            """
+        case "image":
+            return "![Image sample](https://octodex.github.com/images/minion.png \"Image sample\")"
+        case "mermaid":
+            return """
+            ```mermaid
+            graph TD
+              A[Demo] --> B[Rendered placeholder]
             ```
             """
         default:

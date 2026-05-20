@@ -16,7 +16,8 @@ extension NativeTextViewCoordinator {
         checksShouldChange: Bool = true,
         actionName: String? = nil
     ) -> Bool {
-        let length = (textView.string as NSString).length
+        let storageText = styleSourceText(for: textView.string)
+        let length = (storageText as NSString).length
         guard edit.range.location >= 0,
               edit.range.length >= 0,
               NSMaxRange(edit.range) <= length else {
@@ -26,27 +27,30 @@ extension NativeTextViewCoordinator {
         isProgrammaticEdit = true
         defer { isProgrammaticEdit = false }
 
-        if checksShouldChange,
-           !textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) {
-            return true
+        if checksShouldChange {
+            let displayRange = displayState?.displayRange(forStorageRange: edit.range) ?? edit.range
+            let replacementDisplay = MarkdownDisplayService.makeDisplayState(
+                from: edit.replacement,
+                mode: configuration.editingMode
+            ).display
+            if !textView.shouldChangeText(in: displayRange, replacementString: replacementDisplay) {
+                return true
+            }
         }
 
-        textView.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
-        textView.didChangeText()
-
-        let nextLength = (textView.string as NSString).length
-        let selectionLocation = min(max(0, edit.selectedRange.location), nextLength)
-        let selectionLength = min(
-            max(0, edit.selectedRange.length),
-            max(0, nextLength - selectionLocation)
+        let result = dispatchEditorTextEdit(
+            edit,
+            source: .programmatic,
+            storageText: storageText,
+            displayState: displayState,
+            displaySelection: textView.selectedRange()
         )
-        textView.setSelectedRange(NSRange(location: selectionLocation, length: selectionLength))
+        applyEditorSessionResult(result, to: textView, reason: "sourceTextEdit")
 
         if let actionName {
             textView.undoManager?.setActionName(actionName)
         }
         (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "sourceTextEdit")
-        DispatchQueue.main.async { self.text = textView.string }
         return true
     }
 

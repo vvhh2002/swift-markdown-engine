@@ -1,5 +1,6 @@
 import Foundation
 import MarkdownEngine
+import MarkdownEngineCodeBlocks
 import SwiftUI
 import UIKit
 
@@ -11,6 +12,7 @@ struct ContentView: View {
     @State private var status = "Ready"
     @State private var caretCenteringDebug = "Caret reveal: pending"
     @State private var editorDebug = "Editor debug: pending"
+    @State private var keyboardDebug = "Keyboard debug: pending"
     @State private var imageURLDebug = "Image URL: none"
     @State private var editStateLifecycleDebug = "Edit lifecycle: pending"
     @State private var renderedElementBoxesDebug = "Render boxes: pending"
@@ -22,10 +24,25 @@ struct ContentView: View {
     private var isCaretCenteringUITest: Bool {
         ProcessInfo.processInfo.arguments.contains("--ui-testing-caret-centering")
     }
+    private var isKeyboardNavigationUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-keyboard-navigation")
+    }
+    private var isKeyboardViewportUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ui-testing-keyboard-viewport")
+    }
     private var editStateLifecycleCaseIdentifier: String? {
         ProcessInfo.processInfo.arguments
             .first { $0.hasPrefix("--ui-testing-edit-state-case=") }?
             .replacingOccurrences(of: "--ui-testing-edit-state-case=", with: "")
+    }
+    private var keyboardHoldRepeatCount: Int {
+        intLaunchArgument(named: "--ui-testing-keyboard-hold-repeat", defaultValue: 8)
+    }
+    private var keyboardHoldInitialDelay: TimeInterval {
+        timeIntervalLaunchArgument(named: "--ui-testing-keyboard-hold-initial-delay", defaultValue: 0.01)
+    }
+    private var keyboardHoldInterval: TimeInterval {
+        timeIntervalLaunchArgument(named: "--ui-testing-keyboard-hold-interval", defaultValue: 0.01)
     }
     private var isEditStateLifecycleUITest: Bool {
         editStateLifecycleCaseIdentifier != nil
@@ -93,9 +110,42 @@ struct ContentView: View {
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
             let isFirstResponder = notification.userInfo?["isFirstResponder"] as? Bool ?? false
             let containsFence = notification.userInfo?["containsFence"] as? Bool ?? false
-            let value = "Editor debug: reason=\(reason) selection=\(location),\(length) length=\(textLength) firstResponder=\(isFirstResponder) containsFence=\(containsFence)"
+            let textKit2 = notification.userInfo?["textLayoutManagerAvailable"] as? Bool ?? false
+            let layoutBridge = notification.userInfo?["layoutBridge"] as? String ?? "unknown"
+            let bridgeDocumentLength = notification.userInfo?["layoutBridgeDocumentLength"] as? Int ?? -1
+            let bridgeVisibleRange = notification.userInfo?["layoutBridgeVisibleRangeAvailable"] as? Bool ?? false
+            let bridgeContentRect = notification.userInfo?["layoutBridgeContentRectAvailable"] as? Bool ?? false
+            let bridgeHitTest = notification.userInfo?["layoutBridgeHitTestAvailable"] as? Bool ?? false
+            let bridgeLineFragments = notification.userInfo?["layoutBridgeLineFragmentCount"] as? Int ?? -1
+            let value = "Editor debug: reason=\(reason) selection=\(location),\(length) length=\(textLength) firstResponder=\(isFirstResponder) containsFence=\(containsFence) textKit2=\(textKit2) bridge=\(layoutBridge) bridgeDoc=\(bridgeDocumentLength) bridgeVisible=\(bridgeVisibleRange) bridgeContentRect=\(bridgeContentRect) bridgeHitTest=\(bridgeHitTest) bridgeLines=\(bridgeLineFragments)"
             DispatchQueue.main.async {
                 editorDebug = value
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineKeyboardDebug"))) { notification in
+            guard isKeyboardNavigationUITest else { return }
+            let source = notification.userInfo?["source"] as? String ?? "unknown"
+            let key = notification.userInfo?["key"] as? String ?? "unknown"
+            let handled = notification.userInfo?["handled"] as? Bool ?? false
+            let repeatCount = notification.userInfo?["repeatCount"] as? Int ?? 0
+            let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
+            let length = notification.userInfo?["selectionLength"] as? Int ?? -1
+            let isFirstResponder = notification.userInfo?["isFirstResponder"] as? Bool ?? false
+            let value = "Keyboard debug: source=\(source) key=\(key) handled=\(handled) repeatCount=\(repeatCount) selection=\(location),\(length) firstResponder=\(isFirstResponder)"
+            DispatchQueue.main.async {
+                keyboardDebug = value
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.simulateVerticalArrowHoldDidComplete)) { notification in
+            guard isKeyboardNavigationUITest else { return }
+            let applied = notification.userInfo?["applied"] as? Bool ?? false
+            let key = notification.userInfo?["key"] as? String ?? "unknown"
+            let repeatCount = notification.userInfo?["repeatCount"] as? Int ?? 0
+            let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
+            let length = notification.userInfo?["selectionLength"] as? Int ?? -1
+            let value = "Keyboard debug: source=holdComplete key=\(key) applied=\(applied) repeatCount=\(repeatCount) selection=\(location),\(length)"
+            DispatchQueue.main.async {
+                keyboardDebug = value
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateInsertTextDidComplete)) { notification in
@@ -110,7 +160,7 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.renderedElementBoxesDidChange)) { notification in
-            guard isEditStateLifecycleUITest else { return }
+            guard isEditStateLifecycleUITest || isKeyboardViewportUITest else { return }
             let reason = notification.userInfo?["reason"] as? String ?? "unknown"
             let count = notification.userInfo?["count"] as? Int ?? 0
             let boxes = notification.userInfo?["boxes"] as? String ?? ""
@@ -141,6 +191,46 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("markdown-action-input-probe")
+            }
+
+            if isKeyboardNavigationUITest {
+                Button("Focus Done") {
+                    focusDoneTaskEnd()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-focus-done-task")
+
+                Button("Focus Image") {
+                    focusDefaultImageEnd()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-focus-image")
+
+                Button("Hold Up") {
+                    simulateUpArrowHold()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-hold-up")
+
+                Button("Hold Down") {
+                    simulateDownArrowHold()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-hold-down")
+            }
+
+            if isKeyboardViewportUITest {
+                Button("Focus Image") {
+                    focusDefaultImageEnd()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-focus-image")
+
+                Button("Show Keyboard") {
+                    simulateKeyboardFrameChange()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("markdown-action-simulate-keyboard")
             }
 
             Button("Reset") {
@@ -201,7 +291,18 @@ struct ContentView: View {
                     .accessibilityIdentifier("markdown-demo-editor-debug")
             }
 
-            if isEditStateLifecycleUITest {
+            if isKeyboardNavigationUITest {
+                Text(keyboardDebug)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel(keyboardDebug)
+                    .accessibilityValue(keyboardDebug)
+                    .accessibilityIdentifier("markdown-demo-keyboard-debug")
+            }
+
+            if isEditStateLifecycleUITest || isKeyboardViewportUITest {
                 Text(editStateLifecycleDebug)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -220,11 +321,13 @@ struct ContentView: View {
                     .accessibilityValue(renderedElementBoxesDebug)
                     .accessibilityIdentifier("markdown-demo-render-box-debug")
 
-                HStack(spacing: 8) {
-                    lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
-                    lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
-                    lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
-                    lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                if isEditStateLifecycleUITest {
+                    HStack(spacing: 8) {
+                        lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
+                        lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
+                        lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
+                        lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                    }
                 }
             }
         }
@@ -333,6 +436,110 @@ struct ContentView: View {
 
     private func appendInputProbe() {
         appendDocument("\n\(DemoMarkdownFixture.inputProbeMarker)", status: "Inserted Input Probe")
+    }
+
+    private func focusDoneTaskEnd() {
+        let nsText = text as NSString
+        let doneRange = nsText.range(of: "Done task")
+        guard doneRange.location != NSNotFound else {
+            status = "Done task missing"
+            return
+        }
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.setSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": NSRange(location: NSMaxRange(doneRange), length: 0),
+                "coordinateSpace": "storage"
+            ]
+        )
+        status = "Focused Done task"
+    }
+
+    private func simulateDownArrowHold() {
+        simulateArrowHold(key: "down", statusText: "Held Down arrow")
+    }
+
+    private func simulateUpArrowHold() {
+        simulateArrowHold(key: "up", statusText: "Held Up arrow")
+    }
+
+    private func simulateArrowHold(key: String, statusText: String) {
+        keyboardDebug = "Keyboard debug: source=holdRequested key=\(key) applied=false repeatCount=0 selection=-1,0"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.simulateVerticalArrowHoldRequest,
+            object: nil,
+            userInfo: [
+                "key": key,
+                "repeatCount": keyboardHoldRepeatCount,
+                "initialDelay": keyboardHoldInitialDelay,
+                "interval": keyboardHoldInterval
+            ]
+        )
+        status = statusText
+    }
+
+    private func focusDefaultImageEnd() {
+        let nsText = text as NSString
+        let imageRange = nsText.range(of: "![Image sample]")
+        guard imageRange.location != NSNotFound else {
+            status = "Image not found"
+            return
+        }
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.setSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": NSRange(location: NSMaxRange(imageRange), length: 0),
+                "coordinateSpace": "storage"
+            ]
+        )
+        status = "Focused Image"
+    }
+
+    private func simulateKeyboardFrameChange() {
+        let screenBounds = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?
+            .screen
+            .bounds ?? UIScreen.main.bounds
+        let keyboardTop = screenBounds.height * 0.25
+        let keyboardFrame = CGRect(
+            x: 0,
+            y: keyboardTop,
+            width: screenBounds.width,
+            height: screenBounds.height - keyboardTop
+        )
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.simulateKeyboardAvoidanceRequest,
+            object: nil,
+            userInfo: [
+                "bottomInset": keyboardFrame.height
+            ]
+        )
+        status = "Keyboard Frame Simulated"
+    }
+
+    private func intLaunchArgument(named name: String, defaultValue: Int) -> Int {
+        let prefix = "\(name)="
+        guard let value = ProcessInfo.processInfo.arguments
+            .first(where: { $0.hasPrefix(prefix) })?
+            .replacingOccurrences(of: prefix, with: ""),
+              let parsed = Int(value) else {
+            return defaultValue
+        }
+        return parsed
+    }
+
+    private func timeIntervalLaunchArgument(named name: String, defaultValue: TimeInterval) -> TimeInterval {
+        let prefix = "\(name)="
+        guard let value = ProcessInfo.processInfo.arguments
+            .first(where: { $0.hasPrefix(prefix) })?
+            .replacingOccurrences(of: prefix, with: ""),
+              let parsed = Double(value) else {
+            return defaultValue
+        }
+        return parsed
     }
 
     private func setDocument(_ newText: String, status newStatus: String) {
@@ -501,15 +708,35 @@ private enum DemoMarkdownFixture {
         configuration.core.textInsets = TextInsets(horizontal: 20, vertical: 18)
         configuration.services.wikiLinks = DemoWikiLinkResolver()
         configuration.services.images = imageProvider
+        configuration.services.syntaxHighlighter = UIKitHighlighterSwiftBridge(mode: .asynchronous)
         configuration.services.bus = MarkdownEditorBus(
             insertTextRequest: editStateInsertTextRequest,
             insertTextDidComplete: editStateInsertTextDidComplete,
-            renderedElementBoxesDidChange: renderedElementBoxesDidChange
+            setSelectionRequest: setSelectionRequest,
+            setSelectionDidComplete: setSelectionDidComplete,
+            simulateVerticalArrowHoldRequest: simulateVerticalArrowHoldRequest,
+            simulateVerticalArrowHoldDidComplete: simulateVerticalArrowHoldDidComplete,
+            simulateKeyboardAvoidanceRequest: simulateKeyboardAvoidanceRequest,
+            renderedElementBoxesDidChange: shouldPublishRenderedElementBoxesDebug
+                ? renderedElementBoxesDidChange
+                : nil
         )
         return configuration
     }()
+
+    static var shouldPublishRenderedElementBoxesDebug: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("--ui-testing-keyboard-viewport")
+            || arguments.contains { $0.hasPrefix("--ui-testing-edit-state-case=") }
+    }
+
     static let editStateInsertTextRequest = Notification.Name("MarkdownEngineDemoIOSEditStateInsertText")
     static let editStateInsertTextDidComplete = Notification.Name("MarkdownEngineDemoIOSEditStateInsertTextDidComplete")
+    static let setSelectionRequest = Notification.Name("MarkdownEngineDemoIOSSetSelection")
+    static let setSelectionDidComplete = Notification.Name("MarkdownEngineDemoIOSSetSelectionDidComplete")
+    static let simulateVerticalArrowHoldRequest = Notification.Name("MarkdownEngineDemoIOSSimulateVerticalArrowHold")
+    static let simulateVerticalArrowHoldDidComplete = Notification.Name("MarkdownEngineDemoIOSSimulateVerticalArrowHoldDidComplete")
+    static let simulateKeyboardAvoidanceRequest = Notification.Name("MarkdownEngineDemoIOSSimulateKeyboardAvoidance")
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoIOSRenderedElementBoxesDidChange")
 
     static let initialDocument = """

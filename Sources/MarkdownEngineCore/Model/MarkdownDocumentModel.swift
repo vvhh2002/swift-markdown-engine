@@ -7,6 +7,18 @@
 
 import Foundation
 
+public struct MarkdownDocumentNodeID: Sendable, Hashable, Equatable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String {
+        rawValue
+    }
+}
+
 public struct MarkdownBlockID: Sendable, Hashable, Equatable {
     public let location: Int
     public let length: Int
@@ -93,6 +105,7 @@ public struct RenderedBlockRuntime: Sendable, Equatable {
 
 public struct InlineNode: Sendable, Equatable {
     public let id: MarkdownMarkupNodeID
+    public let stableID: MarkdownDocumentNodeID
     public let kind: InlineKind
     public let range: NSRange
     public let sourceRange: MarkdownSourceRange
@@ -102,6 +115,7 @@ public struct InlineNode: Sendable, Equatable {
 
     public init(
         id: MarkdownMarkupNodeID,
+        stableID: MarkdownDocumentNodeID? = nil,
         kind: InlineKind,
         range: NSRange,
         sourceRange: MarkdownSourceRange,
@@ -110,6 +124,7 @@ public struct InlineNode: Sendable, Equatable {
         children: [InlineNode] = []
     ) {
         self.id = id
+        self.stableID = stableID ?? MarkdownDocumentNodeID("inline:\(id.location):\(id.length)")
         self.kind = kind
         self.range = range
         self.sourceRange = sourceRange
@@ -139,6 +154,7 @@ public struct InlineTree: Sendable, Equatable {
 
 public struct BlockNode: Sendable, Equatable {
     public let id: MarkdownBlockID
+    public let stableID: MarkdownDocumentNodeID
     public let kind: BlockKind
     public let range: NSRange
     public let sourceRange: MarkdownSourceRange
@@ -150,6 +166,7 @@ public struct BlockNode: Sendable, Equatable {
 
     public init(
         id: MarkdownBlockID,
+        stableID: MarkdownDocumentNodeID? = nil,
         kind: BlockKind,
         range: NSRange,
         sourceRange: MarkdownSourceRange,
@@ -160,6 +177,7 @@ public struct BlockNode: Sendable, Equatable {
         children: [BlockNode] = []
     ) {
         self.id = id
+        self.stableID = stableID ?? MarkdownDocumentNodeID("block:\(id.location):\(id.length)")
         self.kind = kind
         self.range = range
         self.sourceRange = sourceRange
@@ -183,6 +201,7 @@ public struct BlockNode: Sendable, Equatable {
 public struct SourceMapping: Sendable, Equatable {
     public struct Entry: Sendable, Equatable {
         public let blockID: MarkdownBlockID
+        public let stableID: MarkdownDocumentNodeID
         public let kind: BlockKind
         public let sourceRange: MarkdownSourceRange
         public let contentRange: NSRange?
@@ -190,12 +209,14 @@ public struct SourceMapping: Sendable, Equatable {
 
         public init(
             blockID: MarkdownBlockID,
+            stableID: MarkdownDocumentNodeID? = nil,
             kind: BlockKind,
             sourceRange: MarkdownSourceRange,
             contentRange: NSRange? = nil,
             markerRanges: [NSRange] = []
         ) {
             self.blockID = blockID
+            self.stableID = stableID ?? MarkdownDocumentNodeID("block:\(blockID.location):\(blockID.length)")
             self.kind = kind
             self.sourceRange = sourceRange
             self.contentRange = contentRange
@@ -235,6 +256,28 @@ public struct SourceMapping: Sendable, Equatable {
     }
 }
 
+public struct MarkdownDocumentIdentityIndex: Sendable, Equatable {
+    public let blocksByStableID: [MarkdownDocumentNodeID: BlockNode]
+    public let inlinesByStableID: [MarkdownDocumentNodeID: InlineNode]
+    public let blockStableIDsByRangeID: [MarkdownBlockID: MarkdownDocumentNodeID]
+
+    public init(model: MarkdownDocumentModel) {
+        let blocks = model.flattenedBlocks
+        let inlineNodes = blocks.flatMap { $0.inlineTree.flattened() }
+        self.blocksByStableID = Dictionary(uniqueKeysWithValues: blocks.map { ($0.stableID, $0) })
+        self.inlinesByStableID = Dictionary(uniqueKeysWithValues: inlineNodes.map { ($0.stableID, $0) })
+        self.blockStableIDsByRangeID = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0.stableID) })
+    }
+
+    public func block(for stableID: MarkdownDocumentNodeID) -> BlockNode? {
+        blocksByStableID[stableID]
+    }
+
+    public func inline(for stableID: MarkdownDocumentNodeID) -> InlineNode? {
+        inlinesByStableID[stableID]
+    }
+}
+
 public struct MarkdownDocumentModel: Sendable, Equatable {
     public let source: String
     public let root: BlockNode
@@ -261,8 +304,24 @@ public struct MarkdownDocumentModel: Sendable, Equatable {
         root.descendants(includingSelf: true)
     }
 
+    public var flattenedInlineNodes: [InlineNode] {
+        flattenedBlocks.flatMap { $0.inlineTree.flattened() }
+    }
+
+    public var identityIndex: MarkdownDocumentIdentityIndex {
+        MarkdownDocumentIdentityIndex(model: self)
+    }
+
     public func block(for id: MarkdownBlockID) -> BlockNode? {
         flattenedBlocks.first { $0.id == id }
+    }
+
+    public func block(forStableID stableID: MarkdownDocumentNodeID) -> BlockNode? {
+        identityIndex.block(for: stableID)
+    }
+
+    public func inline(forStableID stableID: MarkdownDocumentNodeID) -> InlineNode? {
+        identityIndex.inline(for: stableID)
     }
 
     public func block(containingStorageLocation location: Int) -> BlockNode? {
@@ -295,7 +354,7 @@ public struct MarkdownDocumentModel: Sendable, Equatable {
         failedBlockIDs: Set<MarkdownBlockID> = []
     ) -> MarkdownDocumentModel {
         let sourceMap = MarkdownSourceMap(text: source)
-        let builder = MarkdownDocumentModelBuilder(
+        var builder = MarkdownDocumentModelBuilder(
             source: source,
             markupRoot: markup,
             expandedBlockIDs: expandedBlockIDs,
@@ -314,6 +373,7 @@ public struct MarkdownDocumentModel: Sendable, Equatable {
             sourceMapping: SourceMapping(entries: root.descendants(includingSelf: true).map {
                 SourceMapping.Entry(
                     blockID: $0.id,
+                    stableID: $0.stableID,
                     kind: $0.kind,
                     sourceRange: $0.sourceRange,
                     contentRange: $0.contentRange,
@@ -329,20 +389,34 @@ private struct MarkdownDocumentModelBuilder {
     let markupRoot: MarkdownMarkupNode
     let expandedBlockIDs: Set<MarkdownBlockID>
     let failedBlockIDs: Set<MarkdownBlockID>
+    var blockIdentityCounts: [String: Int] = [:]
+    var inlineIdentityCounts: [String: Int] = [:]
 
-    func blockNode(from node: MarkdownMarkupNode) -> BlockNode? {
+    mutating func blockNode(from node: MarkdownMarkupNode) -> BlockNode? {
         guard let kind = blockKind(for: node) else { return nil }
         let id = MarkdownBlockID(node.range)
-        let blockChildren = node.children.compactMap(blockNode)
-        let inlineTree = InlineTree(nodes: node.children.compactMap(inlineNode))
+        let stableID = nextStableID(prefix: "block", kindKey: String(describing: kind), node: node)
+        var blockChildren: [BlockNode] = []
+        for child in node.children {
+            if let childBlock = blockNode(from: child) {
+                blockChildren.append(childBlock)
+            }
+        }
+        var inlineNodes: [InlineNode] = []
+        for child in node.children {
+            if let childInline = inlineNode(from: child) {
+                inlineNodes.append(childInline)
+            }
+        }
         return BlockNode(
             id: id,
+            stableID: stableID,
             kind: kind,
             range: node.range,
             sourceRange: node.sourceRange,
             contentRange: node.contentRange,
             markerRanges: node.markerRanges,
-            inlineTree: inlineTree,
+            inlineTree: InlineTree(nodes: inlineNodes),
             renderedRuntime: renderedRuntime(for: node, blockID: id),
             children: blockChildren
         )
@@ -355,17 +429,54 @@ private struct MarkdownDocumentModelBuilder {
         return BlockKind(markupKind: node.kind)
     }
 
-    private func inlineNode(from node: MarkdownMarkupNode) -> InlineNode? {
+    private mutating func inlineNode(from node: MarkdownMarkupNode) -> InlineNode? {
         guard let kind = InlineKind(markupKind: node.kind) else { return nil }
+        let stableID = nextStableID(prefix: "inline", kindKey: String(describing: kind), node: node)
+        var children: [InlineNode] = []
+        for child in node.children {
+            if let childInline = inlineNode(from: child) {
+                children.append(childInline)
+            }
+        }
         return InlineNode(
             id: node.markupID,
+            stableID: stableID,
             kind: kind,
             range: node.range,
             sourceRange: node.sourceRange,
             contentRange: node.contentRange,
             markerRanges: node.markerRanges,
-            children: node.children.compactMap(inlineNode)
+            children: children
         )
+    }
+
+    private mutating func nextStableID(
+        prefix: String,
+        kindKey: String,
+        node: MarkdownMarkupNode
+    ) -> MarkdownDocumentNodeID {
+        let sourceFragment = sourceFragment(for: node.range)
+        let base = "\(prefix):\(stableHash(kindKey)):\(stableHash(sourceFragment))"
+        let occurrence: Int
+        if prefix == "block" {
+            occurrence = blockIdentityCounts[base, default: 0]
+            blockIdentityCounts[base] = occurrence + 1
+        } else {
+            occurrence = inlineIdentityCounts[base, default: 0]
+            inlineIdentityCounts[base] = occurrence + 1
+        }
+        return MarkdownDocumentNodeID("\(base):\(occurrence)")
+    }
+
+    private func sourceFragment(for range: NSRange) -> String {
+        let nsText = source as NSString
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
+              NSMaxRange(range) <= nsText.length else {
+            return ""
+        }
+        return nsText.substring(with: range)
     }
 
     private func renderedRuntime(
@@ -457,6 +568,15 @@ private struct MarkdownDocumentModelBuilder {
             options: .regularExpression
         ) != nil
     }
+}
+
+private func stableHash(_ text: String) -> String {
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in text.utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 1_099_511_628_211
+    }
+    return String(hash, radix: 16)
 }
 
 private extension BlockKind {

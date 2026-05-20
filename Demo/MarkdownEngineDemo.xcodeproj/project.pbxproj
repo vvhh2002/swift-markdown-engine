@@ -10,6 +10,7 @@
 		1A2B3C0000000000000004BB /* MarkdownEngineDemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000004AA /* MarkdownEngineDemoApp.swift */; };
 		1A2B3C0000000000000005BB /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000005AA /* ContentView.swift */; };
 		1A2B3C0000000000000007CC /* MarkdownEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C0000000000000007BB /* MarkdownEngine */; };
+		1A2B3C0000000000000007EE /* MarkdownEngineCodeBlocks in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C0000000000000007DD /* MarkdownEngineCodeBlocks */; };
 		1A2B3C0000000000000008BB /* MarkdownEngineDemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000008AA /* MarkdownEngineDemoUITests.swift */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +38,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1A2B3C0000000000000007CC /* MarkdownEngine in Frameworks */,
+				1A2B3C0000000000000007EE /* MarkdownEngineCodeBlocks in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -103,6 +105,7 @@
 			name = MarkdownEngineDemo;
 			packageProductDependencies = (
 				1A2B3C0000000000000007BB /* MarkdownEngine */,
+				1A2B3C0000000000000007DD /* MarkdownEngineCodeBlocks */,
 			);
 			productName = MarkdownEngineDemo;
 			productReference = 1A2B3C0000000000000003DD /* MarkdownEngineDemo.app */;
@@ -473,7 +476,13 @@
 /* Begin XCSwiftPackageProductDependency section */
 		1A2B3C0000000000000007BB /* MarkdownEngine */ = {
 			isa = XCSwiftPackageProductDependency;
+			package = 1A2B3C0000000000000007AA /* XCLocalSwiftPackageReference ".." */;
 			productName = MarkdownEngine;
+		};
+		1A2B3C0000000000000007DD /* MarkdownEngineCodeBlocks */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1A2B3C0000000000000007AA /* XCLocalSwiftPackageReference ".." */;
+			productName = MarkdownEngineCodeBlocks;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

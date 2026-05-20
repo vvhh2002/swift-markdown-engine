@@ -197,13 +197,15 @@ extension NativeTextViewWrapper.Coordinator {
         let nsText = tv.string as NSString
         let content = nsText.substring(with: token.contentRange)
         let newText = leftReplacement + content + rightReplacement
-        if tv.shouldChangeText(in: token.range, replacementString: newText) {
-            tv.replaceCharacters(in: token.range, with: newText)
-            tv.didChangeText()
-            let newSelectionLocation = token.range.location + leftReplacement.count
-            tv.setSelectedRange(NSRange(location: newSelectionLocation, length: content.count))
-            DispatchQueue.main.async { self.text = tv.string }
-        }
+        let newSelectionLocation = token.range.location + (leftReplacement as NSString).length
+        applySourceTextEdit(
+            MarkdownTextEdit(
+                range: token.range,
+                replacement: newText,
+                selectedRange: NSRange(location: newSelectionLocation, length: (content as NSString).length)
+            ),
+            to: tv
+        )
     }
 
     func isSelectionHeading(level: Int, in nsText: NSString, range: NSRange) -> Bool {
@@ -444,28 +446,24 @@ extension NativeTextViewWrapper.Coordinator {
             return
         }
 
-        guard let edit = makeEdit(tv.string, tv.selectedRange()),
-              tv.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+        guard let edit = makeEdit(tv.string, tv.selectedRange()) else {
             return
         }
-
-        tv.replaceCharacters(in: edit.range, with: edit.replacement)
-        tv.didChangeText()
-        tv.setSelectedRange(edit.selectedRange)
-        tv.undoManager?.setActionName(actionName)
-        DispatchQueue.main.async { self.text = tv.string }
+        applySourceTextEdit(edit, to: tv, actionName: actionName)
     }
 
     private func insertEmptyMarkers(_ marker: String) {
         guard let tv = textView else { return }
         let range = tv.selectedRange()
         let insertion = marker + marker
-        if tv.shouldChangeText(in: range, replacementString: insertion) {
-            tv.replaceCharacters(in: range, with: insertion)
-            tv.didChangeText()
-            tv.setSelectedRange(NSRange(location: range.location + marker.count, length: 0))
-            DispatchQueue.main.async { self.text = tv.string }
-        }
+        applySourceTextEdit(
+            MarkdownTextEdit(
+                range: range,
+                replacement: insertion,
+                selectedRange: NSRange(location: range.location + (marker as NSString).length, length: 0)
+            ),
+            to: tv
+        )
     }
 
     private func wrapSelection(with marker: String) {
@@ -481,13 +479,14 @@ extension NativeTextViewWrapper.Coordinator {
         let leading = String(original[..<coreStart])
         let trailing = String(original[coreEnd...])
         let newText = leading + marker + core + marker + trailing
-        if tv.shouldChangeText(in: range, replacementString: newText) {
-            tv.replaceCharacters(in: range, with: newText)
-            tv.didChangeText()
-            let newRange = NSRange(location: range.location + leadingWS + marker.count, length: core.count)
-            tv.setSelectedRange(newRange)
-            DispatchQueue.main.async { self.text = tv.string }
-        }
+        let newRange = NSRange(
+            location: range.location + (leading as NSString).length + (marker as NSString).length,
+            length: (core as NSString).length
+        )
+        applySourceTextEdit(
+            MarkdownTextEdit(range: range, replacement: newText, selectedRange: newRange),
+            to: tv
+        )
     }
 
     private func formattingSourceAndSelection(

@@ -157,11 +157,11 @@ import MarkdownEngineCodeBlocks
 var configuration = MarkdownEditorConfiguration.default
 #if os(macOS)
 configuration.services = MarkdownEditorServices(
-    syntaxHighlighter: HighlighterSwiftBridge()
+    syntaxHighlighter: HighlighterSwiftBridge(mode: .asynchronous)
 )
 #else
 configuration.services = MarkdownEditorServices(
-    syntaxHighlighter: UIKitHighlighterSwiftBridge()
+    syntaxHighlighter: UIKitHighlighterSwiftBridge(mode: .asynchronous)
 )
 #endif
 ```
@@ -170,8 +170,11 @@ The AppKit bridge auto-switches between `atom-one-light` and
 `atom-one-dark` with system appearance. The UIKit bridge accepts the
 same light/dark theme names and is updated from the host `UITextView`
 trait collection so iPadOS color-appearance changes restyle code blocks.
-Different theme names or a pinned single theme are configurable via init
-params — see DocC.
+Both bridges support synchronous highlighting or asynchronous cache-fill
+highlighting. In async mode the first styling pass returns plain code-block
+text, HighlighterSwift fills the bridge cache outside that pass, and the
+editor restyles after the cache is populated. Different theme names or a
+pinned single theme are configurable via init params — see DocC.
 
 Need a different highlighter library entirely? Implement
 `SyntaxHighlighter` (AppKit) or `SyntaxHighlightingService` (UIKit)

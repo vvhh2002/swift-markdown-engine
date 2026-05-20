@@ -305,16 +305,215 @@ struct MarkdownEngineAppKitTests {
         #expect(abs(tabStops[1].location - (900 - 18)) < 0.5)
     }
 
+    @MainActor
+    @Test func appKitLayoutBridgeUsesTextKit2ViewportForVisibleRange() throws {
+        let lines = (0..<80).map { "Line \($0)" }.joined(separator: "\n")
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 320, height: 1_800)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.size = NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
+        textView.textStorage?.setAttributedString(NSAttributedString(
+            string: lines,
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        ))
+
+        let layoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(layoutManager)
+        bridge.ensureLayout(for: NSRange(location: 0, length: (lines as NSString).length))
+
+        let topRange = try #require(bridge.visibleCharacterRange(in: CGRect(x: 0, y: 0, width: 320, height: 40)))
+        let lowerRange = try #require(bridge.visibleCharacterRange(in: CGRect(x: 0, y: 500, width: 320, height: 40)))
+
+        #expect(topRange.length < (lines as NSString).length)
+        #expect(lowerRange.length < (lines as NSString).length)
+        #expect(lowerRange.location > topRange.location)
+    }
+
+    @MainActor
+    @Test func appKitLayoutBridgeUsesTextKit2LineFragmentOriginsForWrappedParagraph() throws {
+        let text = "This paragraph is intentionally long enough to wrap across several TextKit 2 line fragments in a narrow container."
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 120, height: 400)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.size = NSSize(width: 120, height: CGFloat.greatestFiniteMagnitude)
+        textView.textStorage?.setAttributedString(NSAttributedString(
+            string: text,
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        ))
+
+        let layoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(layoutManager)
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        bridge.ensureLayout(for: fullRange)
+
+        var expectedRects: [CGRect] = []
+        layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.location,
+            options: []
+        ) { fragment in
+            let rects = fragment.textLineFragments
+                .map { $0.typographicBounds.offsetBy(
+                    dx: fragment.layoutFragmentFrame.origin.x,
+                    dy: fragment.layoutFragmentFrame.origin.y
+                ) }
+                .filter { $0.width > 0 && $0.height > 0 }
+            if rects.count > 1 {
+                expectedRects = rects
+                return false
+            }
+            return true
+        }
+
+        let actualRects = bridge.lineFragments(for: fullRange).map(\.usedRect)
+        #expect(expectedRects.count > 1)
+        #expect(actualRects.count >= expectedRects.count)
+
+        for index in expectedRects.indices {
+            let expected = expectedRects[index]
+            let actual = actualRects[index]
+            #expect(abs(actual.minX - expected.minX) < 0.5)
+            #expect(abs(actual.minY - expected.minY) < 0.5)
+            #expect(abs(actual.height - expected.height) < 0.5)
+        }
+    }
+
+    @MainActor
+    @Test func appKitLayoutBridgeMapsExtraLineFragmentToDocumentEnd() throws {
+        let text = "alpha\n"
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 200, height: 160)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.size = NSSize(width: 200, height: CGFloat.greatestFiniteMagnitude)
+        textView.textStorage?.setAttributedString(NSAttributedString(
+            string: text,
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        ))
+
+        let layoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(layoutManager)
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        bridge.ensureLayout(for: fullRange)
+
+        var extraLinePoint: CGPoint?
+        layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.location,
+            options: []
+        ) { fragment in
+            guard let extraLine = fragment.textLineFragments.first(where: { $0.characterRange.length == 0 }) else {
+                return true
+            }
+            let rect = extraLine.typographicBounds.offsetBy(
+                dx: fragment.layoutFragmentFrame.origin.x,
+                dy: fragment.layoutFragmentFrame.origin.y
+            )
+            extraLinePoint = CGPoint(
+                x: fragment.layoutFragmentFrame.minX + 1,
+                y: rect.midY
+            )
+            return false
+        }
+
+        let point = try #require(extraLinePoint)
+        #expect(bridge.characterIndex(at: point) == (text as NSString).length)
+    }
+
     @Test func appKitConfigurationExposesCoreConfiguration() {
         var config = MarkdownEditorConfiguration.default
         config.headings = HeadingStyle(fontMultipliers: [3, 2, 1.5, 1, 0.9, 0.8])
         config.textInsets = TextInsets(horizontal: 12, vertical: 8)
         config.blockQuote = BlockQuoteStyle(indentPerLevel: 24, extraLineHeight: 3)
+        config.textLayout = TextLayoutPolicy(lineWrapping: .noWrap, showsLineNumbers: true, lineNumberGutterWidth: 56)
 
         #expect(config.coreConfiguration.headings.fontMultiplier(for: 1) == 3)
         #expect(config.coreConfiguration.textInsets.horizontal == 12)
         #expect(config.coreConfiguration.textInsets.vertical == 8)
         #expect(config.coreConfiguration.blockQuote.indentPerLevel == 24)
+        #expect(config.coreConfiguration.textLayout.lineWrapping == .noWrap)
+        #expect(config.coreConfiguration.textLayout.showsLineNumbers)
+        #expect(config.coreConfiguration.textLayout.lineNumberGutterWidth == 56)
+    }
+
+    @Test func appKitStyleApplierUsesLineHeightMultiplierAcrossParagraphRoles() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let configuration = MarkdownEditorConfiguration(
+            paragraph: ParagraphStyle(lineHeightExtraSpacing: 2, lineHeightMultiplier: 1.5)
+        )
+        let bodyAttrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 5), styles: [.paragraph(.body)])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: .red,
+            configuration: configuration
+        )
+        let codeAttrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 5), styles: [.paragraph(.codeBlock)])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: .red,
+            configuration: configuration
+        )
+
+        let bodyParagraph = try #require(bodyAttrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+        let codeParagraph = try #require(codeAttrs.first?.attributes[.paragraphStyle] as? NSParagraphStyle)
+
+        #expect(bodyParagraph.minimumLineHeight > ceil(baseFont.ascender - baseFont.descender + baseFont.leading) + 2)
+        #expect(codeParagraph.minimumLineHeight > ceil(codeFont.ascender - codeFont.descender + codeFont.leading))
+    }
+
+    @MainActor
+    @Test func appKitLineNumberRulerUsesConfiguredGutterWidth() {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.configuration = MarkdownEditorConfiguration(
+            textLayout: TextLayoutPolicy(showsLineNumbers: true, lineNumberGutterWidth: 64)
+        )
+        scrollView.documentView = textView
+
+        let ruler = MarkdownLineNumberRulerView(scrollView: scrollView, textView: textView)
+        ruler.apply(configuration: textView.configuration)
+
+        #expect(ruler.ruleThickness == 64)
+    }
+
+    @MainActor
+    @Test func appKitNoWrapPolicyPreservesWideManagedWidth() {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 20_000, height: 40))
+        textView.configuration = MarkdownEditorConfiguration(textLayout: .noWrap)
+        scrollView.documentView = textView
+        textView.setFrameSize(NSSize(width: 20_000, height: 40))
+
+        textView.syncManagedWidth(to: scrollView)
+
+        #expect(textView.frame.width > scrollView.contentView.bounds.width * 10)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewUsesCompletionProvider() throws {
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.string = "alp"
+        textView.configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(completions: FixedCompletionProvider(values: ["alpha", "alpine"]))
+        )
+
+        var selectedIndex = -1
+        let completions = try #require(textView.completions(
+            forPartialWordRange: NSRange(location: 0, length: 3),
+            indexOfSelectedItem: &selectedIndex
+        ))
+
+        #expect(completions == ["alpha", "alpine"])
+        #expect(selectedIndex == 0)
     }
 
     @MainActor
@@ -2220,6 +2419,14 @@ private final class TrackingTextView: NSTextView {
 
     override func scrollRangeToVisible(_ range: NSRange) {
         scrolledRange = range
+    }
+}
+
+private struct FixedCompletionProvider: MarkdownCompletionProvider {
+    let values: [String]
+
+    func completions(for context: MarkdownCompletionContext) -> [String] {
+        values.filter { $0.hasPrefix(context.partialWord) }
     }
 }
 

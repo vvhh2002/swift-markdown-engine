@@ -9,6 +9,7 @@
 
 import AppKit
 import MarkdownEngineCore
+import MarkdownEngineTextKit2Support
 
 /// Line height from the bridge, or a font-metric fallback when no bridge is available.
 func layoutBridgeDefaultLineHeight(for font: NSFont, using bridge: LayoutBridge? = nil) -> CGFloat {
@@ -27,11 +28,15 @@ final class LayoutBridge {
         textLayoutManager.textContentManager as? NSTextContentStorage
     }
 
+    private var geometry: MarkdownTextKit2Geometry {
+        MarkdownTextKit2Geometry(textLayoutManager: textLayoutManager) { [weak self] in
+            self?.documentLength ?? 0
+        }
+    }
+
     private func textRange(for range: NSRange) -> NSTextRange? {
-        guard let tcs = textContentStorage,
-              let start = tcs.location(tcs.documentRange.location, offsetBy: range.location),
-              let end = tcs.location(start, offsetBy: range.length) else { return nil }
-        return NSTextRange(location: start, end: end)
+        guard let tcs = textContentStorage else { return nil }
+        return geometry.textRange(for: range, in: tcs)
     }
 
     func defaultLineHeight(for font: NSFont) -> CGFloat {
@@ -39,15 +44,7 @@ final class LayoutBridge {
     }
 
     func boundingRect(forCharacterRange range: NSRange, in textContainer: NSTextContainer) -> CGRect {
-        guard let textRange = textRange(for: range) else { return .zero }
-        var result = CGRect.null
-        textLayoutManager.enumerateTextSegments(
-            in: textRange, type: .standard, options: []
-        ) { _, rect, _, _ in
-            result = result.isNull ? rect : result.union(rect)
-            return true
-        }
-        return result.isNull ? .zero : result
+        geometry.contentRect(for: range) ?? .zero
     }
 
     func characterIndex(
@@ -55,37 +52,10 @@ final class LayoutBridge {
         in textContainer: NSTextContainer,
         fractionOfDistanceBetweenInsertionPoints fraction: inout CGFloat
     ) -> Int {
-        guard let tcs = textContentStorage else {
-            fraction = 0
-            return NSNotFound
-        }
-        guard let fragment = textLayoutManager.textLayoutFragment(for: point) else {
-            fraction = 0
-            return NSNotFound
-        }
-        let fragFrame = fragment.layoutFragmentFrame
-        let localPoint = CGPoint(
-            x: point.x - fragFrame.origin.x,
-            y: point.y - fragFrame.origin.y
-        )
-        var lineY: CGFloat = 0
-        for lineFragment in fragment.textLineFragments {
-            let lineBounds = lineFragment.typographicBounds
-            if localPoint.y < lineY + lineBounds.height || lineFragment === fragment.textLineFragments.last {
-                let lineLocalPoint = CGPoint(x: localPoint.x - lineFragment.glyphOrigin.x,
-                                             y: localPoint.y - lineY)
-                let charIndex = lineFragment.characterIndex(for: lineLocalPoint)
-                let fragmentStart = tcs.offset(
-                    from: tcs.documentRange.location,
-                    to: fragment.rangeInElement.location
-                )
-                fraction = lineFragment.fractionOfDistanceThroughGlyph(for: lineLocalPoint)
-                return fragmentStart + lineFragment.characterRange.location + charIndex
-            }
-            lineY += lineBounds.height
-        }
-        fraction = 0
-        return NSNotFound
+        geometry.characterIndex(
+            at: point,
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        ) ?? NSNotFound
     }
 
     func invalidateDisplay(forCharacterRange range: NSRange) {
@@ -110,5 +80,61 @@ final class LayoutBridge {
             return nil
         }
         return width
+    }
+}
+
+extension LayoutBridge: MarkdownTextLayoutBridge {
+    var documentLength: Int {
+        textContentStorage?.textStorage?.length ?? 0
+    }
+
+    var viewportBounds: CGRect {
+        textLayoutManager.textContainer?.textView?.visibleRect ?? .zero
+    }
+
+    func ensureLayout(for characterRange: NSRange) {
+        geometry.ensureLayout(for: characterRange)
+    }
+
+    func visibleCharacterRange(in viewport: CGRect) -> NSRange? {
+        guard documentLength > 0 else { return nil }
+        return geometry.visibleCharacterRange(in: contentViewport(from: viewport))
+    }
+
+    func caretRect(for characterRange: NSRange) -> CGRect? {
+        contentRect(for: characterRange)
+    }
+
+    func contentRect(for characterRange: NSRange) -> CGRect? {
+        let rect = geometry.contentRect(for: characterRange) ?? .zero
+        return rect == .zero ? nil : rect
+    }
+
+    func lineFragments(for characterRange: NSRange) -> [MarkdownLineFragment] {
+        let fragments = geometry.lineFragments(for: characterRange)
+        if !fragments.isEmpty {
+            return fragments
+        }
+        guard let rect = contentRect(for: characterRange) else { return [] }
+        return [MarkdownLineFragment(characterRange: characterRange, usedRect: rect, typographicBounds: rect)]
+    }
+
+    func characterIndex(at contentPoint: CGPoint) -> Int? {
+        var fraction: CGFloat = 0
+        let index = geometry.characterIndex(
+            at: contentPoint,
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        ) ?? NSNotFound
+        return index == NSNotFound ? nil : index
+    }
+
+    private func contentViewport(from viewport: CGRect) -> CGRect {
+        guard let textView = textLayoutManager.textContainer?.textView else {
+            return viewport
+        }
+        return viewport.offsetBy(
+            dx: -textView.textContainerOrigin.x,
+            dy: -textView.textContainerOrigin.y
+        )
     }
 }

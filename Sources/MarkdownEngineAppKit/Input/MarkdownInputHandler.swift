@@ -19,14 +19,15 @@ enum MarkdownInputHandler {
     // MARK: - Block LaTeX Auto-Wrap
 
     private static func insertTextProgrammatically(_ textView: NSTextView, text: String, at range: NSRange, cursorAfter: Int) {
-        if let coord = textView.delegate as? NativeTextViewWrapper.Coordinator {
-            coord.isProgrammaticEdit = true
-        }
-        textView.insertText(text, replacementRange: range)
-        if let coord = textView.delegate as? NativeTextViewWrapper.Coordinator {
-            coord.isProgrammaticEdit = false
-        }
-        textView.setSelectedRange(NSRange(location: cursorAfter, length: 0))
+        guard let coord = textView.delegate as? NativeTextViewWrapper.Coordinator else { return }
+        coord.applySourceTextEdit(
+            MarkdownTextEdit(
+                range: range,
+                replacement: text,
+                selectedRange: NSRange(location: cursorAfter, length: 0)
+            ),
+            to: textView
+        )
     }
 
     /// Ensures block LaTeX ($$...$$) stays on its own line by automatically inserting newlines

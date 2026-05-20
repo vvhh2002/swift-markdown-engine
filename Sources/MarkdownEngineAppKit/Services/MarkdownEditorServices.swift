@@ -172,6 +172,7 @@ public struct MarkdownEditorServices: Sendable {
     public var latex: any LatexRenderer
     public var bus: MarkdownEditorBus
     public var diagrams: any MermaidDiagramRenderer
+    public var completions: any MarkdownCompletionProvider
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
@@ -179,7 +180,8 @@ public struct MarkdownEditorServices: Sendable {
         syntaxHighlighter: any SyntaxHighlighter = PlainTextSyntaxHighlighter(),
         latex: any LatexRenderer = NoOpLatexRenderer(),
         bus: MarkdownEditorBus = .default,
-        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer()
+        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer(),
+        completions: any MarkdownCompletionProvider = NoOpMarkdownCompletionProvider()
     ) {
         self.wikiLinks = wikiLinks
         self.images = images
@@ -187,6 +189,7 @@ public struct MarkdownEditorServices: Sendable {
         self.latex = latex
         self.bus = bus
         self.diagrams = diagrams
+        self.completions = completions
     }
 
     public static let `default` = MarkdownEditorServices()

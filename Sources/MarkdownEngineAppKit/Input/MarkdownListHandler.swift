@@ -17,15 +17,12 @@ struct MarkdownLists {
         let maxLen = ns.length - loc
         let len = min(range.length, max(0, maxLen))
         let safeRange = NSRange(location: loc, length: len)
-
-        if let coord = textView.delegate as? NativeTextViewWrapper.Coordinator { coord.isProgrammaticEdit = true }
-        defer {
-            if let coord = textView.delegate as? NativeTextViewWrapper.Coordinator { coord.isProgrammaticEdit = false }
-        }
-
-        guard textView.shouldChangeText(in: safeRange, replacementString: string) else { return }
-        textView.textStorage?.replaceCharacters(in: safeRange, with: string)
-        textView.didChangeText()
+        let selectedRange = NSRange(location: safeRange.location + (string as NSString).length, length: 0)
+        guard let coord = textView.delegate as? NativeTextViewWrapper.Coordinator else { return }
+        coord.applySourceTextEdit(
+            MarkdownTextEdit(range: safeRange, replacement: string, selectedRange: selectedRange),
+            to: textView
+        )
     }
 
     static let listRegex = try! NSRegularExpression(

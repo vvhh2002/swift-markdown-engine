@@ -130,12 +130,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             fatalError("NSTextView did not create a TextKit 2 stack on this OS version")
         }
         textContainer.lineFragmentPadding = 0
-        textContainer.widthTracksTextView = true
         textView.textContainerInset = NSSize(
             width: configuration.textInsets.horizontal,
             height: configuration.textInsets.vertical
         )
         textContainer.heightTracksTextView = false
+        configureTextLayout(textView, in: scrollView, configuration: configuration)
 
         let layoutDelegate = MarkdownLayoutManagerDelegate()
         context.coordinator.layoutDelegate = layoutDelegate
@@ -153,7 +153,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             from: text,
             mode: configuration.editingMode
         )
-        textView.string = initialState.display
+        AppKitRenderAdapter.applyDisplayText(initialState.display, to: textView)
         textView.delegate = context.coordinator
         textView.isVerticallyResizable = true
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -171,6 +171,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isAutomaticDataDetectionEnabled = true
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.onPasteImage = onPasteImage
+        textView.performCoreUndo = { [weak coordinator = context.coordinator, weak textView] in
+            guard let coordinator, let textView else { return false }
+            return coordinator.performCoreUndo(in: textView)
+        }
+        textView.performCoreRedo = { [weak coordinator = context.coordinator, weak textView] in
+            guard let coordinator, let textView else { return false }
+            return coordinator.performCoreRedo(in: textView)
+        }
         if #available(macOS 15.1, *) {
             textView.writingToolsBehavior = .complete
         }
@@ -180,7 +188,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.layoutBridge = bridge
 
         scrollView.documentView = textView
-        textView.syncManagedWidth(to: scrollView)
+        configureTextLayout(textView, in: scrollView, configuration: configuration)
         // Force full-document layout at init so paragraph heights are known
         // upfront; otherwise TextKit 2 viewport layout causes scroll drift.
         textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
@@ -204,7 +212,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             let newWidth = scrollView.contentView.bounds.width
             if abs(newWidth - lastObservedViewportWidth) > 0.5 {
                 lastObservedViewportWidth = newWidth
-                textView.syncManagedWidth(to: scrollView)
+                configureTextLayout(textView, in: scrollView, configuration: textView.configuration)
                 context.coordinator.didEnsureLayoutForCurrentDocument = false
                 context.coordinator.updateCodeBlockSelection(textView: textView)
             }
@@ -268,7 +276,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             textView.textContainerInset = desiredTextInset
         }
         if let nativeTextView = nsView.documentView as? NativeTextView {
-            nativeTextView.syncManagedWidth(to: nsView)
+            configureTextLayout(nativeTextView, in: nsView, configuration: configuration)
         }
         // Refresh services/theme when the embedder hands us a new configuration
         // (e.g. when the available wiki-link targets change). Cheap pointer-/
@@ -315,6 +323,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             && (text as NSString).length > (previousSyncedText as NSString).length
         if isNodeSwitch {
             context.coordinator.documentId = documentId
+            context.coordinator.editorSession = EditorSession(
+                documentId: documentId,
+                text: text,
+                configuration: configuration.coreConfiguration
+            )
             textView.undoManager?.removeAllActions()
             context.coordinator.didInitialFormatting = false
             context.coordinator.didEnsureLayoutForCurrentDocument = false
@@ -383,4 +396,51 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         return coordinator
     }
+}
+
+private func configureTextLayout(
+    _ textView: NativeTextView,
+    in scrollView: NSScrollView,
+    configuration: MarkdownEditorConfiguration
+) {
+    let wraps = configuration.textLayout.lineWrapping == .wrap
+    textView.textContainer?.widthTracksTextView = wraps
+    textView.textContainer?.heightTracksTextView = false
+    textView.isHorizontallyResizable = !wraps
+    textView.autoresizingMask = wraps ? [.width] : []
+    if wraps {
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.syncManagedWidth(to: scrollView)
+    } else {
+        let width = max(scrollView.contentView.bounds.width, 20_000)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        textView.recalcOverscroll(for: scrollView, targetWidth: width, debugTag: "noWrap")
+    }
+
+    configureLineNumberRuler(textView, in: scrollView, configuration: configuration)
+}
+
+private func configureLineNumberRuler(
+    _ textView: NativeTextView,
+    in scrollView: NSScrollView,
+    configuration: MarkdownEditorConfiguration
+) {
+    guard configuration.textLayout.showsLineNumbers else {
+        scrollView.hasVerticalRuler = false
+        scrollView.rulersVisible = false
+        scrollView.verticalRulerView = nil
+        return
+    }
+
+    let ruler: MarkdownLineNumberRulerView
+    if let existing = scrollView.verticalRulerView as? MarkdownLineNumberRulerView {
+        ruler = existing
+    } else {
+        ruler = MarkdownLineNumberRulerView(scrollView: scrollView, textView: textView)
+        scrollView.verticalRulerView = ruler
+    }
+    ruler.apply(configuration: configuration)
+    scrollView.hasVerticalRuler = true
+    scrollView.rulersVisible = true
 }

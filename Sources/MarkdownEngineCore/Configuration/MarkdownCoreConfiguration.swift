@@ -32,6 +32,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var safeAreaInsets: SafeAreaInsets
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
+    public var textLayout: TextLayoutPolicy
 
     public init(
         editingMode: MarkdownEditingMode = .source,
@@ -53,7 +54,8 @@ public struct MarkdownCoreConfiguration: Sendable {
         caretReveal: CaretRevealConfiguration = .default,
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
-        textInsets: TextInsets = .default
+        textInsets: TextInsets = .default,
+        textLayout: TextLayoutPolicy = .default
     ) {
         self.editingMode = editingMode
         self.markers = markers
@@ -75,9 +77,37 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.safeAreaInsets = safeAreaInsets
         self.scrollers = scrollers
         self.textInsets = textInsets
+        self.textLayout = textLayout
     }
 
     public static let `default` = MarkdownCoreConfiguration()
+}
+
+// MARK: - Text layout
+
+public enum MarkdownLineWrappingMode: Sendable, Equatable {
+    case wrap
+    case noWrap
+}
+
+public struct TextLayoutPolicy: Sendable, Equatable {
+    public var lineWrapping: MarkdownLineWrappingMode
+    public var showsLineNumbers: Bool
+    public var lineNumberGutterWidth: CGFloat
+
+    public init(
+        lineWrapping: MarkdownLineWrappingMode = .wrap,
+        showsLineNumbers: Bool = false,
+        lineNumberGutterWidth: CGFloat = 44
+    ) {
+        self.lineWrapping = lineWrapping
+        self.showsLineNumbers = showsLineNumbers
+        self.lineNumberGutterWidth = lineNumberGutterWidth
+    }
+
+    public static let `default` = TextLayoutPolicy()
+    public static let lineNumbers = TextLayoutPolicy(showsLineNumbers: true)
+    public static let noWrap = TextLayoutPolicy(lineWrapping: .noWrap)
 }
 
 // MARK: - Scroll bars
@@ -182,6 +212,142 @@ public struct CaretRevealConfiguration: Sendable, Equatable {
 
     public var centerIfFarAwayPolicy: MarkdownCaretRevealPolicy {
         .centerIfFarAway(edgePaddingLines: edgePaddingLines)
+    }
+}
+
+public enum CaretRevealPlanner {
+    public static func clampedRange(_ range: NSRange, documentLength: Int) -> NSRange {
+        guard range.location != NSNotFound else {
+            return NSRange(location: 0, length: 0)
+        }
+        let location = min(max(range.location, 0), documentLength)
+        let length = min(max(range.length, 0), max(0, documentLength - location))
+        return NSRange(location: location, length: length)
+    }
+
+    public static func queryRange(for range: NSRange, documentLength: Int) -> NSRange {
+        guard documentLength > 0 else {
+            return NSRange(location: 0, length: 0)
+        }
+        if range.length > 0 {
+            return range
+        }
+        let caretLocation = min(max(range.location, 0), documentLength)
+        let queryLocation = caretLocation < documentLength ? caretLocation : max(0, documentLength - 1)
+        return NSRange(location: queryLocation, length: 1)
+    }
+
+    public static func targetY(
+        for policy: MarkdownCaretRevealPolicy,
+        caretRect: CGRect,
+        currentY: CGFloat,
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat,
+        configuration: CaretRevealConfiguration
+    ) -> CGFloat? {
+        switch policy {
+        case .none:
+            return nil
+        case .center:
+            return centeredRevealTargetY(
+                caretRect: caretRect,
+                visibleHeight: visibleHeight,
+                configuration: configuration
+            )
+        case .minimal(let edgePaddingLines):
+            return minimalRevealTargetY(
+                caretRect: caretRect,
+                currentY: currentY,
+                visibleHeight: visibleHeight,
+                lineHeight: lineHeight,
+                edgePaddingLines: edgePaddingLines,
+                configuration: configuration
+            )
+        case .centerIfFarAway(let edgePaddingLines):
+            let visibleTop = currentY
+            let visibleBottom = currentY + visibleHeight
+            let visibleMidY = currentY + (visibleHeight / 2)
+            let farAway = caretRect.maxY < visibleTop
+                || caretRect.minY > visibleBottom
+                || abs(caretRect.midY - visibleMidY) > visibleHeight * configuration.centerIfFarAwayViewportFraction
+            if farAway {
+                return centeredRevealTargetY(
+                    caretRect: caretRect,
+                    visibleHeight: visibleHeight,
+                    configuration: configuration
+                )
+            }
+            return minimalRevealTargetY(
+                caretRect: caretRect,
+                currentY: currentY,
+                visibleHeight: visibleHeight,
+                lineHeight: lineHeight,
+                edgePaddingLines: edgePaddingLines,
+                configuration: configuration
+            )
+        }
+    }
+
+    public static func edgePadding(
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat,
+        edgePaddingLines: Int,
+        configuration: CaretRevealConfiguration
+    ) -> CGFloat {
+        let linePadding = max(0, lineHeight * CGFloat(max(edgePaddingLines, 0)))
+        let minimumFraction = min(max(configuration.minimumEdgePaddingFraction, 0), 0.9)
+        let maximumFraction = min(max(configuration.maximumEdgePaddingFraction, minimumFraction), 0.9)
+        let minimumPadding = visibleHeight * minimumFraction
+        let maximumPadding = visibleHeight * maximumFraction
+        let halfViewportLimit = max(0, (visibleHeight / 2) - 1)
+        return min(max(linePadding, minimumPadding), maximumPadding, halfViewportLimit)
+    }
+
+    public static func debugName(for policy: MarkdownCaretRevealPolicy) -> String {
+        switch policy {
+        case .none:
+            return "none"
+        case .minimal:
+            return "minimal"
+        case .center:
+            return "center"
+        case .centerIfFarAway:
+            return "centerIfFarAway"
+        }
+    }
+
+    private static func centeredRevealTargetY(
+        caretRect: CGRect,
+        visibleHeight: CGFloat,
+        configuration: CaretRevealConfiguration
+    ) -> CGFloat {
+        let anchor = min(max(configuration.jumpAnchorFraction, 0.05), 0.95)
+        return caretRect.midY - (visibleHeight * anchor)
+    }
+
+    private static func minimalRevealTargetY(
+        caretRect: CGRect,
+        currentY: CGFloat,
+        visibleHeight: CGFloat,
+        lineHeight: CGFloat,
+        edgePaddingLines: Int,
+        configuration: CaretRevealConfiguration
+    ) -> CGFloat? {
+        let padding = edgePadding(
+            visibleHeight: visibleHeight,
+            lineHeight: lineHeight,
+            edgePaddingLines: edgePaddingLines,
+            configuration: configuration
+        )
+        let safeTop = currentY + padding
+        let safeBottom = currentY + visibleHeight - padding
+        if caretRect.minY < safeTop {
+            return caretRect.minY - padding
+        }
+        if caretRect.maxY > safeBottom {
+            return caretRect.maxY + padding - visibleHeight
+        }
+        return nil
     }
 }
 
@@ -403,13 +569,27 @@ public struct LinkStyle: Sendable {
 public struct ParagraphStyle: Sendable {
     public var spacingFactor: CGFloat
     public var lineHeightExtraSpacing: CGFloat
+    public var lineHeightMultiplier: CGFloat
 
-    public init(spacingFactor: CGFloat = 0.3, lineHeightExtraSpacing: CGFloat = 2) {
+    public init(
+        spacingFactor: CGFloat = 0.3,
+        lineHeightExtraSpacing: CGFloat = 2,
+        lineHeightMultiplier: CGFloat = 1
+    ) {
         self.spacingFactor = spacingFactor
         self.lineHeightExtraSpacing = lineHeightExtraSpacing
+        self.lineHeightMultiplier = lineHeightMultiplier
     }
 
     public static let `default` = ParagraphStyle()
+
+    public func resolvedLineHeight(
+        baseLineHeight: CGFloat,
+        extraSpacing: CGFloat? = nil
+    ) -> CGFloat {
+        let multiplier = max(lineHeightMultiplier, 0.1)
+        return ceil(baseLineHeight * multiplier) + (extraSpacing ?? lineHeightExtraSpacing)
+    }
 }
 
 // MARK: - Styling performance

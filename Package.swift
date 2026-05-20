@@ -35,12 +35,16 @@ let package = Package(
     targets: [
         .target(name: "MarkdownEngineCore"),
         .target(
-            name: "MarkdownEngineAppKit",
+            name: "MarkdownEngineTextKit2Support",
             dependencies: ["MarkdownEngineCore"]
         ),
         .target(
+            name: "MarkdownEngineAppKit",
+            dependencies: ["MarkdownEngineCore", "MarkdownEngineTextKit2Support"]
+        ),
+        .target(
             name: "MarkdownEngineUIKit",
-            dependencies: ["MarkdownEngineCore"]
+            dependencies: ["MarkdownEngineCore", "MarkdownEngineTextKit2Support"]
         ),
         .target(
             name: "MarkdownEngine",

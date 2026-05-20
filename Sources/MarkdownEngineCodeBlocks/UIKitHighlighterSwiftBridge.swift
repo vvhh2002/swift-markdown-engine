@@ -12,81 +12,170 @@ import MarkdownEngineCore
 import MarkdownEngineUIKit
 import UIKit
 
+extension Notification.Name {
+    public static let markdownEngineUIKitHighlighterDidUpdate =
+        Notification.Name("MarkdownEngineUIKitHighlighterDidUpdate")
+}
+
 /// A UIKit/iPadOS ``SyntaxHighlightingService`` backed by HighlighterSwift.
 ///
 /// Core syntax spans carry token kinds rather than platform colors. This bridge
 /// encodes HighlighterSwift foreground colors into deterministic token-kind
 /// strings; ``MarkdownStyleApplierUIKit`` decodes those strings back into
 /// `UIColor` while preserving the platform-neutral Core protocol.
-public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService, UIKitUserInterfaceStyleAwareSyntaxHighlighter, @unchecked Sendable {
+public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
+    UIKitUserInterfaceStyleAwareSyntaxHighlighter,
+    SyntaxHighlightingAppearanceObservable,
+    @unchecked Sendable {
     private let highlighter: Highlighter?
     private let lightTheme: String
     private let darkTheme: String
     private let autoSwitchAppearance: Bool
-    private let cacheLock = NSLock()
+    private let mode: HighlighterSwiftHighlightingMode
+    private let highlightQueue = DispatchQueue(label: "MarkdownEngine.UIKitHighlighterSwiftBridge")
+    private let stateLock = NSRecursiveLock()
     private var currentTheme: String = ""
     private var currentUserInterfaceStyle: UIUserInterfaceStyle
     private var highlightCache: [String: [SyntaxHighlightSpan]] = [:]
     private var unsupportedLanguages: Set<String> = []
+    private var inFlightKeys: Set<String> = []
+    private var cacheGeneration = 0
 
     public init(
         lightTheme: String = "atom-one-light",
         darkTheme: String = "atom-one-dark",
-        autoSwitchAppearance: Bool = true
+        autoSwitchAppearance: Bool = true,
+        mode: HighlighterSwiftHighlightingMode = .synchronous
     ) {
         self.highlighter = Highlighter()
         self.lightTheme = lightTheme
         self.darkTheme = darkTheme
         self.autoSwitchAppearance = autoSwitchAppearance
+        self.mode = mode
         self.currentUserInterfaceStyle = UITraitCollection.current.userInterfaceStyle
         applyAppearanceTheme()
     }
 
-    public convenience init(theme: String) {
-        self.init(lightTheme: theme, darkTheme: theme, autoSwitchAppearance: false)
+    public convenience init(
+        theme: String,
+        mode: HighlighterSwiftHighlightingMode = .synchronous
+    ) {
+        self.init(lightTheme: theme, darkTheme: theme, autoSwitchAppearance: false, mode: mode)
     }
 
     public func clearCache() {
-        cacheLock.lock()
+        stateLock.lock()
+        cacheGeneration += 1
         highlightCache.removeAll()
         unsupportedLanguages.removeAll()
-        cacheLock.unlock()
+        inFlightKeys.removeAll()
+        stateLock.unlock()
     }
 
     public func updateUserInterfaceStyle(_ style: UIUserInterfaceStyle) {
+        stateLock.lock()
         currentUserInterfaceStyle = style
-        applyAppearanceTheme()
+        stateLock.unlock()
+        applyAppearanceTheme(invalidatesCache: true)
+    }
+
+    public var appearanceDidChangeNotification: Notification.Name? {
+        mode == .asynchronous ? .markdownEngineUIKitHighlighterDidUpdate : nil
     }
 
     public func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
-        applyAppearanceTheme()
-        guard let highlighter else { return [] }
+        switch mode {
+        case .synchronous:
+            return highlightSynchronously(code: code, language: language)
+        case .asynchronous:
+            return highlightAsynchronously(code: code, language: language)
+        }
+    }
+
+    private func highlightSynchronously(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        let theme = resolvedTheme()
         let normalizedLanguage = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let languageKey = normalizedLanguage?.isEmpty == false ? normalizedLanguage! : "auto"
-        let theme = currentTheme
         let cacheKey = "\(theme)|\(languageKey)|\(code)"
 
-        cacheLock.lock()
+        stateLock.lock()
         if let cached = highlightCache[cacheKey] {
-            cacheLock.unlock()
+            stateLock.unlock()
             return cached
         }
-        cacheLock.unlock()
+        stateLock.unlock()
 
         let explicitLanguage = normalizedLanguage.flatMap { $0.isEmpty ? nil : $0 }
-        cacheLock.lock()
-        let skipExplicit = explicitLanguage.map { unsupportedLanguages.contains($0) } ?? false
-        cacheLock.unlock()
+        let spans = computeHighlight(code: code, explicitLanguage: explicitLanguage, theme: theme)
 
+        stateLock.lock()
+        highlightCache[cacheKey] = spans
+        stateLock.unlock()
+        return spans
+    }
+
+    private func highlightAsynchronously(code: String, language: String?) -> [SyntaxHighlightSpan] {
+        let theme = resolvedTheme()
+        let normalizedLanguage = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let languageKey = normalizedLanguage?.isEmpty == false ? normalizedLanguage! : "auto"
+        let cacheKey = "\(theme)|\(languageKey)|\(code)"
+
+        stateLock.lock()
+        if let cached = highlightCache[cacheKey] {
+            stateLock.unlock()
+            return cached
+        }
+        if inFlightKeys.contains(cacheKey) {
+            stateLock.unlock()
+            return []
+        }
+        inFlightKeys.insert(cacheKey)
+        let generation = cacheGeneration
+        stateLock.unlock()
+
+        let explicitLanguage = normalizedLanguage.flatMap { $0.isEmpty ? nil : $0 }
+        highlightQueue.async { [weak self] in
+            guard let self else { return }
+            let spans = self.computeHighlight(code: code, explicitLanguage: explicitLanguage, theme: theme)
+
+            var shouldNotify = false
+            self.stateLock.lock()
+            self.inFlightKeys.remove(cacheKey)
+            if self.cacheGeneration == generation {
+                self.highlightCache[cacheKey] = spans
+                shouldNotify = true
+            }
+            self.stateLock.unlock()
+
+            if shouldNotify {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: .markdownEngineUIKitHighlighterDidUpdate,
+                        object: nil
+                    )
+                }
+            }
+        }
+
+        return []
+    }
+
+    private func computeHighlight(
+        code: String,
+        explicitLanguage: String?,
+        theme: String
+    ) -> [SyntaxHighlightSpan] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard let highlighter else { return [] }
+        applyThemeIfNeeded(theme, invalidatesCache: false)
+
+        let skipExplicit = explicitLanguage.map { unsupportedLanguages.contains($0) } ?? false
         var highlighted: NSAttributedString?
         if let explicitLanguage, !skipExplicit {
+            highlighted = highlighter.highlight(code, as: explicitLanguage)
             if highlighted == nil {
-                highlighted = highlighter.highlight(code, as: explicitLanguage)
-            }
-            if highlighted == nil {
-                cacheLock.lock()
                 unsupportedLanguages.insert(explicitLanguage)
-                cacheLock.unlock()
                 highlighted = highlighter.highlight(code)
             }
         } else {
@@ -100,28 +189,35 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService, UIKit
             guard range.length > 0, let color = value as? UIColor else { return }
             spans.append(SyntaxHighlightSpan(range: range, tokenKind: Self.tokenKind(for: color)))
         }
-
-        cacheLock.lock()
-        highlightCache[cacheKey] = spans
-        cacheLock.unlock()
         return spans
     }
 
-    private func applyAppearanceTheme() {
-        guard let highlighter else { return }
+    private func applyAppearanceTheme(invalidatesCache: Bool = true) {
         let theme = resolvedTheme()
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        applyThemeIfNeeded(theme, invalidatesCache: invalidatesCache)
+    }
+
+    private func applyThemeIfNeeded(_ theme: String, invalidatesCache: Bool) {
+        guard let highlighter else { return }
         guard currentTheme != theme else { return }
         currentTheme = theme
         highlighter.setTheme(theme)
-        highlightCache.removeAll()
-        unsupportedLanguages.removeAll()
+        if invalidatesCache {
+            cacheGeneration += 1
+            highlightCache.removeAll()
+            unsupportedLanguages.removeAll()
+            inFlightKeys.removeAll()
+        }
     }
 
     private func resolvedTheme() -> String {
         guard autoSwitchAppearance else { return lightTheme }
-        return currentUserInterfaceStyle == .dark ? darkTheme : lightTheme
+        stateLock.lock()
+        let style = currentUserInterfaceStyle
+        stateLock.unlock()
+        return style == .dark ? darkTheme : lightTheme
     }
 
     public static func tokenKind(for color: UIColor) -> String {

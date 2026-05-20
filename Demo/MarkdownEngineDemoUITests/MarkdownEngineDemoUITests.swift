@@ -52,6 +52,154 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         EditStateCase(identifier: "horizontalRule", title: "Horizontal Rule", renderedProbe: "Before edit lifecycle", sourceProbe: "---", hiddenSourceProbe: "---", activationOffsets: [CGVector(dx: 0.45, dy: 0.16), CGVector(dx: 0.25, dy: 0.18)], keyboardMoveKey: XCUIKeyboardKey.rightArrow),
         EditStateCase(identifier: "mermaid", title: "Mermaid", renderedProbe: "Lifecycle", sourceProbe: "```mermaid", hiddenSourceProbe: "```mermaid", activationOffsets: [CGVector(dx: 0.30, dy: 0.18), CGVector(dx: 0.48, dy: 0.23)])
     ]
+    private let defaultElementEndClickCases: [DefaultElementEndClickCase] = [
+        DefaultElementEndClickCase(
+            identifier: "heading1",
+            title: "Heading 1",
+            kind: "heading1",
+            source: "# MarkdownEngine",
+            displayProbe: "MarkdownEngine"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "heading2",
+            title: "Heading 2",
+            kind: "heading2",
+            source: "## Inline Styles",
+            displayProbe: "Inline Styles"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "bold",
+            title: "Bold",
+            kind: "bold",
+            source: "**Bold sample**",
+            inactiveExpectedTextAfterMarker: "**Bold sample\(DefaultElementEndClickCase.marker)**",
+            displayProbe: "Bold sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "italic",
+            title: "Italic",
+            kind: "italic",
+            source: "*Italic sample*",
+            inactiveExpectedTextAfterMarker: "*Italic sample\(DefaultElementEndClickCase.marker)*",
+            displayProbe: "Italic sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "strikethrough",
+            title: "Strikethrough",
+            kind: "strikethrough",
+            source: "~~Strikethrough sample~~",
+            inactiveExpectedTextAfterMarker: "~~Strikethrough sample\(DefaultElementEndClickCase.marker)~~",
+            displayProbe: "Strikethrough sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "link",
+            title: "Link",
+            kind: "link",
+            source: "[Link sample](https://example.com)",
+            inactiveExpectedTextAfterMarker: "[Link sample\(DefaultElementEndClickCase.marker)](https://example.com)",
+            displayProbe: "Link sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "wikiLink",
+            title: "Wiki Link",
+            kind: "wikiLink",
+            source: "[[Wiki sample|demo-wiki]]",
+            inactiveExpectedTextAfterMarker: "[[Wiki sample\(DefaultElementEndClickCase.marker)|demo-wiki]]",
+            inactiveExpectedVisibleTextAfterMarker: "[[Wiki sample\(DefaultElementEndClickCase.marker)]]",
+            activeExpectedVisibleTextAfterMarker: "[[Wiki sample\(DefaultElementEndClickCase.marker)]]",
+            displayProbe: "Wiki sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "inlineCode",
+            title: "Inline Code",
+            kind: "inlineCode",
+            source: "`Standalone code`",
+            inactiveExpectedTextAfterMarker: "`Standalone code\(DefaultElementEndClickCase.marker)`",
+            displayProbe: "Standalone code"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "blockquote",
+            title: "Blockquote",
+            kind: "blockQuote",
+            source: "> Blockquote sample",
+            displayProbe: "Blockquote sample"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "unorderedList",
+            title: "Unordered List",
+            kind: "unorderedListItem",
+            source: "  - Nested unordered item",
+            sourceProbe: "Nested unordered item",
+            displayProbe: "Nested unordered item"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "orderedList",
+            title: "Ordered List",
+            kind: "orderedListItem",
+            source: "1. Ordered continuation",
+            displayProbe: "Ordered continuation"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "taskList",
+            title: "Task List",
+            kind: "taskListItem",
+            source: "- [ ] Open task",
+            displayProbe: "Open task"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "horizontalRule",
+            title: "Horizontal Rule",
+            kind: "horizontalRule",
+            source: "---",
+            displayProbe: nil
+        ),
+        DefaultElementEndClickCase(
+            identifier: "codeBlock",
+            title: "Code Block",
+            kind: "codeBlock",
+            source: """
+            ```swift
+            let sample = "code block"
+            print(sample)
+            ```
+            """,
+            sourceProbe: "```swift",
+            displayProbe: "print(sample)"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "table",
+            title: "Table",
+            kind: "table",
+            source: """
+            | Option | Description |
+            | ------ | ----------- |
+            | data | path to data files |
+            | engine | template processor |
+            """,
+            sourceProbe: "| Option | Description |",
+            displayProbe: "template processor"
+        ),
+        DefaultElementEndClickCase(
+            identifier: "image",
+            title: "Image",
+            kind: "image",
+            source: "![Image sample](https://octodex.github.com/images/minion.png \"Image sample\")",
+            displayProbe: nil
+        ),
+        DefaultElementEndClickCase(
+            identifier: "mermaid",
+            title: "Mermaid",
+            kind: "mermaid",
+            source: """
+            ```mermaid
+            graph TD
+              A[Demo] --> B[Rendered placeholder]
+            ```
+            """,
+            sourceProbe: "```mermaid",
+            displayProbe: nil
+        )
+    ]
     private let emptyLineBetweenElementCombinations: [EmptyLineBetweenElementCombination] = [
         EmptyLineBetweenElementCombination(beforeIdentifier: "heading1", afterIdentifier: "heading2"),
         EmptyLineBetweenElementCombination(beforeIdentifier: "heading2", afterIdentifier: "bold"),
@@ -173,6 +321,159 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         resetButton(in: app).click()
         XCTAssertTrue(waitForStatus("Ready", in: app))
         XCTAssertEqual(try readCharacterCount(from: characterCount), initialCount)
+    }
+
+    func testSelectAllThenDeleteClearsDefaultDocument() throws {
+        let app = launchDemo(extraArguments: ["--ui-testing-select-all-delete"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForEditorValue(containing: "MarkdownEngine", in: editor, timeout: 3),
+            "Default document did not load before select-all delete. Value: \(editorValue(editor))"
+        )
+
+        let characterCount = characterCountElement(in: app)
+        XCTAssertGreaterThan(
+            try readCharacterCount(from: characterCount),
+            0,
+            "Default document should contain text before select-all delete"
+        )
+
+        clearSystemWarningIfPresent()
+        app.activate()
+        // In WYSIWYG mode the first Command-A may select the active element; the second expands to the document.
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(.delete, modifierFlags: [])
+
+        XCTAssertTrue(
+            waitForCharacterCount(0, in: characterCount, timeout: 3),
+            "Select-all delete did not clear the storage text. Count label: \(characterCount.label) Value: \(editorValue(editor))"
+        )
+        XCTAssertEqual(
+            selectAllDeleteDebug(in: app),
+            "Select all delete: text=",
+            "Select-all delete did not clear the backing storage text"
+        )
+        XCTAssertTrue(
+            waitForEditorValue(notContaining: "MarkdownEngine", in: editor, timeout: 3),
+            "Select-all delete left default document text visible. Value: \(editorValue(editor))"
+        )
+    }
+
+    func testClickingInactiveDefaultDocumentElementEndsPlacesCaretAtEditModeEnd() throws {
+        for elementCase in defaultElementEndClickCasesToRun {
+            try runDefaultDocumentElementEndClick(elementCase, initiallyActive: false)
+        }
+    }
+
+    func testClickingActiveDefaultDocumentElementEndsPlacesCaretAtEditModeEnd() throws {
+        for elementCase in defaultElementEndClickCasesToRun {
+            try runDefaultDocumentElementEndClick(elementCase, initiallyActive: true)
+        }
+    }
+
+    private var defaultElementEndClickCasesToRun: [DefaultElementEndClickCase] {
+        guard let rawFilter = ProcessInfo.processInfo.environment["DEFAULT_ELEMENT_END_CLICK_CASES"],
+              !rawFilter.isEmpty else {
+            return defaultElementEndClickCases
+        }
+        let identifiers = Set(rawFilter.split(separator: ",").map(String.init))
+        return defaultElementEndClickCases.filter { identifiers.contains($0.identifier) }
+    }
+
+    private func runDefaultDocumentElementEndClick(
+        _ elementCase: DefaultElementEndClickCase,
+        initiallyActive: Bool
+    ) throws {
+        let app = launchDemo(extraArguments: [
+            "--ui-testing-default-element-end-click",
+            "--ui-testing-default-element-end-click-case=\(elementCase.identifier)"
+        ])
+        defer { app.terminate() }
+
+        let window = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        let viewport = editorViewport(in: app, editor: editor)
+        let context = "\(initiallyActive ? "active" : "inactive") \(elementCase.title)"
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(context)")
+        XCTAssertTrue(viewport.waitForExistence(timeout: 2), "Editor scroll view is missing for \(context)")
+        XCTAssertTrue(
+            waitForDefaultElementEndClickDebug(containing: escapedDebugText(elementCase.sourceProbe), in: app, timeout: 3) != nil,
+            "Default document did not load \(elementCase.title). Debug: \(defaultElementEndClickDebug(in: app)) Value: \(editorValue(editor))"
+        )
+
+        lifecycleActionButton("markdown-action-default-element-end-click-clear-state", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 2),
+            "\(context) source state clear did not complete. Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        lifecycleActionButton("markdown-action-default-element-end-click-reveal-target", in: app).click()
+        XCTAssertTrue(
+            waitForEditStateDebug(containing: "reveal completed", in: app, timeout: 2),
+            "\(context) target reveal did not complete. Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        var targetBox = try XCTUnwrap(
+            waitForDefaultDocumentRenderBox(for: elementCase, in: app, timeout: 3),
+            "\(context) render box was not published after reveal. Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        if initiallyActive {
+            lifecycleActionButton("markdown-action-default-element-end-click-activate-target", in: app).click()
+            XCTAssertTrue(
+                waitForEditStateDebug(containing: "selection completed applied=true", in: app, timeout: 2),
+                "\(context) active source selection was not applied. Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+            )
+            targetBox = try XCTUnwrap(
+                waitForDefaultDocumentRenderBox(for: elementCase, in: app, timeout: 3, activeOnly: true),
+                "\(context) did not enter edit mode before the end-click check. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+            )
+            lifecycleActionButton("markdown-action-default-element-end-click-reveal-target", in: app).click()
+            XCTAssertTrue(
+                waitForEditStateDebug(containing: "reveal completed", in: app, timeout: 2),
+                "\(context) active target reveal did not complete. Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+            )
+            targetBox = try XCTUnwrap(
+                waitForDefaultDocumentRenderBox(for: elementCase, in: app, timeout: 3, activeOnly: true),
+                "\(context) active render box was not published after reveal. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+            )
+        } else {
+            XCTAssertFalse(
+                targetBox.active,
+                "\(context) started with an already active source box. Render boxes: \(renderBoxesDebug(in: app))"
+            )
+        }
+
+        clickEnd(targetBox, in: editor, viewport: viewport, window: window)
+        let activeBox = try XCTUnwrap(
+            waitForDefaultDocumentRenderBox(for: elementCase, in: app, timeout: 3, activeOnly: true),
+            "\(context) end click did not leave the element in edit mode. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertEqual(
+            NSMaxRange(activeBox.storageRange),
+            NSMaxRange(targetBox.storageRange),
+            "\(context) active source range changed before marker insertion. Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        pasteText(DefaultElementEndClickCase.marker, in: app, focusedElement: editor)
+        XCTAssertTrue(
+            waitForEditorValue(containing: DefaultElementEndClickCase.marker, in: editor, timeout: 3),
+            "\(context) marker text was not entered into the editor. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        let expected = elementCase.expectedVisibleTextAfterMarker(initiallyActive: initiallyActive)
+        XCTAssertTrue(
+            waitForEditorValue(containing: expected, in: editor, timeout: 3),
+            "\(context) marker did not land at the edit-mode source end. Expected \(expected). Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        XCTAssertFalse(
+            editorValue(editor).contains("\(DefaultElementEndClickCase.marker)\(elementCase.sourceProbe)"),
+            "\(context) marker landed before the element source instead of after it. Value: \(editorValue(editor))"
+        )
     }
 
     func testClickingInactiveCodeBlockOpensSourceEditingAtClickedBlock() throws {
@@ -329,8 +630,8 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         )
         editor.typeKey(.return, modifierFlags: [])
         let marker = "LIFECYCLEMOVE"
-        requestLifecycleInsertion(
-            "markdown-action-lifecycle-insert-move",
+        pasteLifecycleText(
+            marker,
             marker: marker,
             editCase: editCase,
             in: app,
@@ -466,11 +767,7 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         )
 
         let marker = " LIFECYCLETEXT "
-        lifecycleActionButton("markdown-action-lifecycle-insert-text", in: app).click()
-        XCTAssertTrue(
-            waitForEditStateDebug(containing: "completed applied=true", in: app, timeout: 2),
-            "\(context) plain insert did not complete. Debug: \(editStateDebug(in: app))"
-        )
+        pasteText(marker, in: app, focusedElement: editor)
         XCTAssertTrue(
             waitForEditorValue(containing: marker, in: editor, timeout: 3),
             "\(context) plain input did not land in the editor between elements. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))"
@@ -572,8 +869,8 @@ final class MarkdownEngineDemoUITests: XCTestCase {
 
         XCTAssertTrue(resetEditStateFixture(for: editCase, in: app, editor: editor), "\(editCase.title) fixture did not reset before text input")
         XCTAssertTrue(exposeSource(for: editCase, in: app, editor: editor), "\(editCase.title) did not re-enter source edit state before text input")
-        requestLifecycleInsertion(
-            "markdown-action-lifecycle-insert-text",
+        pasteLifecycleText(
+            " LIFECYCLETEXT ",
             marker: "LIFECYCLETEXT",
             editCase: editCase,
             in: app,
@@ -583,8 +880,8 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
             "\(editCase.title) source edit state collapsed after text insertion. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app)) Render boxes: \(renderBoxesDebug(in: app))"
         )
-        requestLifecycleInsertion(
-            "markdown-action-lifecycle-insert-element",
+        pasteLifecycleText(
+            " **LIFECYCLEELEMENT** ",
             marker: "LIFECYCLEELEMENT",
             editCase: editCase,
             in: app,
@@ -603,8 +900,8 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
             "\(editCase.title) source edit state collapsed after keyboard movement. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))"
         )
-        requestLifecycleInsertion(
-            "markdown-action-lifecycle-insert-move",
+        pasteLifecycleText(
+            "LIFECYCLEMOVE",
             marker: "LIFECYCLEMOVE",
             editCase: editCase,
             in: app,
@@ -619,8 +916,8 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             waitForSourceVisible(for: editCase, in: app, editor: editor, timeout: 1),
             "\(editCase.title) source edit state collapsed after mouse cursor movement. Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))"
         )
-        requestLifecycleInsertion(
-            "markdown-action-lifecycle-insert-click",
+        pasteLifecycleText(
+            "LIFECYCLECLICK",
             marker: "LIFECYCLECLICK",
             editCase: editCase,
             in: app,
@@ -807,6 +1104,24 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return element.label
     }
 
+    private func selectAllDeleteDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-select-all-delete-debug"]
+        guard element.exists else { return "<missing>" }
+        if let value = element.value as? String, !value.isEmpty {
+            return value
+        }
+        return element.label
+    }
+
+    private func defaultElementEndClickDebug(in app: XCUIApplication) -> String {
+        let element = app.descendants(matching: .any)["markdown-demo-default-element-end-click-debug"]
+        guard element.exists else { return "<missing>" }
+        if let value = element.value as? String, !value.isEmpty {
+            return value
+        }
+        return element.label
+    }
+
     private func clearSystemWarningIfPresent() {
         let notificationCenter = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
         let warning = notificationCenter.dialogs["警告"].firstMatch
@@ -839,6 +1154,22 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return app.textViews.firstMatch
     }
 
+    private func editorViewport(in app: XCUIApplication, editor: XCUIElement) -> XCUIElement {
+        let scrollViews = app.scrollViews.allElementsBoundByIndex
+        if let match = scrollViews.first(where: { scrollView in
+            let frame = scrollView.frame
+            return frame.width > 0
+                && frame.height > 0
+                && frame.maxX > editor.frame.minX
+                && frame.minX < editor.frame.maxX
+                && frame.maxY > editor.frame.minY
+                && frame.minY < editor.frame.maxY
+        }) {
+            return match
+        }
+        return app.scrollViews.firstMatch
+    }
+
     private func waitForStatus(_ expected: String, in app: XCUIApplication) -> Bool {
         if app.staticTexts[expected].waitForExistence(timeout: 2) {
             return true
@@ -866,6 +1197,17 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return !editorValue(editor).contains(unexpected)
+    }
+
+    private func waitForCharacterCount(_ expected: Int, in element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if (try? readCharacterCount(from: element)) == expected {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return (try? readCharacterCount(from: element)) == expected
     }
 
     private func waitForEmptyLineFixtureLoaded(in editor: XCUIElement, timeout: TimeInterval) -> Bool {
@@ -1168,6 +1510,35 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             .click()
     }
 
+    private func clickEnd(_ box: RenderElementBox, in editor: XCUIElement, viewport: XCUIElement, window: XCUIElement) {
+        let visualRect = box.textRect.isUsable ? box.textRect : box.rect
+        clickEditorPoint(
+            CGPoint(x: box.rect.maxX + 20, y: visualRect.midY),
+            in: editor,
+            viewport: viewport,
+            window: window
+        )
+    }
+
+    private func clickEditorPoint(_ point: CGPoint, in editor: XCUIElement, viewport: XCUIElement, window: XCUIElement) {
+        guard point.x.isFinite,
+              point.y.isFinite,
+              point.x >= 0,
+              point.y >= 0 else {
+            XCTFail(
+                "Editor click point is invalid. point=\(point) editorFrame=\(editor.frame) viewportFrame=\(viewport.frame) windowFrame=\(window.frame)"
+            )
+            return
+        }
+        let clampedPoint = CGPoint(
+            x: min(max(point.x, 4), max(4, min(editor.frame.width - 4, viewport.frame.width - 24))),
+            y: max(point.y, 4)
+        )
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: clampedPoint.x, dy: clampedPoint.y))
+            .click()
+    }
+
     private func waitForRenderBox(
         for editCase: EditStateCase,
         in app: XCUIApplication,
@@ -1207,6 +1578,27 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             ?? boxes.first(where: { $0.kind == editCase.debugKind })
     }
 
+    private func waitForDefaultDocumentRenderBox(
+        for elementCase: DefaultElementEndClickCase,
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        activeOnly: Bool = false
+    ) -> RenderElementBox? {
+        let element = app.descendants(matching: .any)["markdown-demo-render-box-debug"]
+        guard element.waitForExistence(timeout: min(2, max(0.05, timeout))) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+            if let match = boxes.first(where: { $0.matches(elementCase) && (!activeOnly || $0.active) }) {
+                return match
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        let boxes = parseRenderBoxes(from: renderBoxesDebug(in: app))
+        return boxes.first(where: { $0.matches(elementCase) && (!activeOnly || $0.active) })
+    }
+
     private func parseRenderBoxes(from rawValue: String) -> [RenderElementBox] {
         rawValue
             .split(separator: "\n")
@@ -1232,6 +1624,9 @@ final class MarkdownEngineDemoUITests: XCTestCase {
                     active: fields["active"] == "1",
                     source: fields["source"] ?? "",
                     display: fields["display"] ?? "",
+                    displayRange: parseRange(fields["displayRange"]),
+                    storageRange: parseRange(fields["storageRange"]),
+                    textRect: parseRect(fields["textBox"]),
                     rect: CGRect(
                         x: CGFloat(values[0]),
                         y: CGFloat(values[1]),
@@ -1242,42 +1637,29 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             }
     }
 
+    private func parseRange(_ rawValue: String?) -> NSRange {
+        guard let rawValue else { return NSRange(location: 0, length: 0) }
+        let parts = rawValue.split(separator: ",").compactMap { Int($0) }
+        guard parts.count == 2 else { return NSRange(location: 0, length: 0) }
+        return NSRange(location: parts[0], length: parts[1])
+    }
+
+    private func parseRect(_ rawValue: String?) -> CGRect {
+        guard let rawValue else { return .zero }
+        let values = rawValue.split(separator: ",").compactMap { Double($0) }
+        guard values.count == 4 else { return .zero }
+        return CGRect(
+            x: CGFloat(values[0]),
+            y: CGFloat(values[1]),
+            width: CGFloat(values[2]),
+            height: CGFloat(values[3])
+        )
+    }
+
     private func lifecycleActionButton(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         let button = app.buttons[identifier]
         XCTAssertTrue(button.waitForExistence(timeout: 2), "Missing lifecycle action button \(identifier)")
         return button
-    }
-
-    private func requestLifecycleInsertion(
-        _ identifier: String,
-        marker: String,
-        editCase: EditStateCase,
-        in app: XCUIApplication,
-        editor: XCUIElement,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let button = lifecycleActionButton(identifier, in: app)
-        button.click()
-        let completed = waitForLifecycleCompletion(in: app, timeout: 1)
-        XCTAssertTrue(
-            waitForEditorValue(containing: marker, in: editor, timeout: 3),
-            "\(editCase.title) did not accept \(marker) while in edit state. Completion observed: \(completed). Value: \(editorValue(editor)) Debug: \(editStateDebug(in: app))",
-            file: file,
-            line: line
-        )
-    }
-
-    private func waitForLifecycleCompletion(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let debug = editStateDebug(in: app)
-            if debug.contains("completed applied=true") {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        } while Date() < deadline
-        return editStateDebug(in: app).contains("completed applied=true")
     }
 
     private func waitForEditStateDebug(containing marker: String, in app: XCUIApplication, timeout: TimeInterval) -> Bool {
@@ -1342,6 +1724,30 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return nil
     }
 
+    private func waitForDefaultElementEndClickDebug(
+        containing expected: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval
+    ) -> String? {
+        let element = app.descendants(matching: .any)["markdown-demo-default-element-end-click-debug"]
+        guard element.waitForExistence(timeout: min(2, max(0.05, timeout))) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastValue = defaultElementEndClickDebug(in: app)
+        repeat {
+            lastValue = defaultElementEndClickDebug(in: app)
+            if lastValue.contains(expected) {
+                return lastValue
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+
+        lastValue = defaultElementEndClickDebug(in: app)
+        if lastValue.contains(expected) {
+            return lastValue
+        }
+        return nil
+    }
+
     private func waitForMarkedTextCompletion(in app: XCUIApplication, timeout: TimeInterval) throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var lastValue = editStateDebug(in: app)
@@ -1364,10 +1770,14 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         return (parts[0], parts[1])
     }
 
-    private func escapedDeletePreviousDebug(_ value: String) -> String {
+    private func escapedDebugText(_ value: String) -> String {
         value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private func escapedDeletePreviousDebug(_ value: String) -> String {
+        escapedDebugText(value)
     }
 
     private func editorValue(_ editor: XCUIElement) -> String {
@@ -1503,6 +1913,53 @@ private struct EmptyLineBetweenElementCombination {
     let afterIdentifier: String
 }
 
+private struct DefaultElementEndClickCase {
+    static let marker = "default end click"
+
+    let identifier: String
+    let title: String
+    let kind: String
+    let source: String
+    let sourceProbe: String
+    let inactiveExpectedTextAfterMarker: String
+    let activeExpectedTextAfterMarker: String
+    let inactiveExpectedVisibleTextAfterMarker: String
+    let activeExpectedVisibleTextAfterMarker: String
+    let displayProbe: String?
+
+    init(
+        identifier: String,
+        title: String,
+        kind: String,
+        source: String,
+        sourceProbe: String? = nil,
+        inactiveExpectedTextAfterMarker: String? = nil,
+        activeExpectedTextAfterMarker: String? = nil,
+        inactiveExpectedVisibleTextAfterMarker: String? = nil,
+        activeExpectedVisibleTextAfterMarker: String? = nil,
+        displayProbe: String?
+    ) {
+        self.identifier = identifier
+        self.title = title
+        self.kind = kind
+        self.source = source
+        self.sourceProbe = sourceProbe ?? source
+        self.inactiveExpectedTextAfterMarker = inactiveExpectedTextAfterMarker ?? source + Self.marker
+        self.activeExpectedTextAfterMarker = activeExpectedTextAfterMarker ?? source + Self.marker
+        self.inactiveExpectedVisibleTextAfterMarker = inactiveExpectedVisibleTextAfterMarker ?? self.inactiveExpectedTextAfterMarker
+        self.activeExpectedVisibleTextAfterMarker = activeExpectedVisibleTextAfterMarker ?? self.activeExpectedTextAfterMarker
+        self.displayProbe = displayProbe
+    }
+
+    func expectedTextAfterMarker(initiallyActive: Bool) -> String {
+        initiallyActive ? activeExpectedTextAfterMarker : inactiveExpectedTextAfterMarker
+    }
+
+    func expectedVisibleTextAfterMarker(initiallyActive: Bool) -> String {
+        initiallyActive ? activeExpectedVisibleTextAfterMarker : inactiveExpectedVisibleTextAfterMarker
+    }
+}
+
 private struct EditStateCase {
     static let defaultActivationOffsets = [
         CGVector(dx: 0.06, dy: 0.14),
@@ -1574,6 +2031,9 @@ private struct RenderElementBox {
     let active: Bool
     let source: String
     let display: String
+    let displayRange: NSRange
+    let storageRange: NSRange
+    let textRect: CGRect
     let rect: CGRect
 
     func matches(_ editCase: EditStateCase) -> Bool {
@@ -1583,6 +2043,12 @@ private struct RenderElementBox {
                     || display.contains(editCase.renderedProbe)
                     || source.contains(editCase.renderedProbe)
             )
+    }
+
+    func matches(_ elementCase: DefaultElementEndClickCase) -> Bool {
+        kind == elementCase.kind
+            && source.contains(elementCase.sourceProbe)
+            && (elementCase.displayProbe.map { display.contains($0) || source.contains($0) } ?? true)
     }
 
     var isBlockElement: Bool {
@@ -1600,6 +2066,19 @@ private struct RenderElementBox {
 private extension CGVector {
     func coordinate(in element: XCUIElement) -> XCUICoordinate {
         element.coordinate(withNormalizedOffset: self)
+    }
+}
+
+private extension CGRect {
+    var isUsable: Bool {
+        isNull == false
+            && isInfinite == false
+            && origin.x.isFinite
+            && origin.y.isFinite
+            && width.isFinite
+            && height.isFinite
+            && width > 0
+            && height > 0
     }
 }
 

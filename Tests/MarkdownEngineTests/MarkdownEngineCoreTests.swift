@@ -32,6 +32,333 @@ struct MarkdownEngineCoreTests {
         #expect(offendingFiles.isEmpty)
     }
 
+    @Test func platformEditorSurfacesDoNotMutateDocumentTextDirectly() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let platformRoots = [
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineAppKit"),
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
+        ]
+        let allowedFiles: Set<String> = [
+            "AppKitRenderAdapter.swift",
+            "UIKitRenderAdapter.swift"
+        ]
+        let forbiddenPatterns = [
+            "textStorage?.replaceCharacters",
+            "textStorage.replaceCharacters",
+            "textStorage?.setAttributedString",
+            "textStorage.setAttributedString",
+            "textStorage?.setAttributes",
+            "textStorage.setAttributes",
+            "textStorage?.addAttribute",
+            "textStorage.addAttribute",
+            "textStorage?.removeAttribute",
+            "textStorage.removeAttribute",
+            "tv.replaceCharacters",
+            "textView.string = ",
+            "tv.string = ",
+            "textView.text = ",
+            "uiView.text = "
+        ]
+
+        var offendingFiles: [String] = []
+        for root in platformRoots {
+            let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: nil
+            )
+            while let fileURL = enumerator?.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift",
+                      !allowedFiles.contains(fileURL.lastPathComponent) else { continue }
+                let contents = try String(contentsOf: fileURL, encoding: .utf8)
+                let matches = forbiddenPatterns.filter { contents.contains($0) }
+                if !matches.isEmpty {
+                    offendingFiles.append("\(fileURL.lastPathComponent): \(matches.joined(separator: ", "))")
+                }
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func viewportCoordinatorAccountsForManagedInsets() {
+        let viewport = MarkdownViewportLayoutCoordinator.caretVisibleViewport(
+            from: MarkdownViewportLayoutSnapshot(
+                bounds: CGRect(x: 0, y: 0, width: 320, height: 500),
+                contentSize: CGSize(width: 320, height: 1200),
+                contentOffset: CGPoint(x: 0, y: 120),
+                adjustedContentInset: MarkdownViewportInsets(top: 10, left: 0, bottom: 260, right: 0),
+                managedCaretBottomInset: 200,
+                managedKeyboardBottomInset: 60,
+                lineHeight: 20
+            )
+        )
+
+        #expect(viewport.visibleTopY == 130)
+        #expect(viewport.visibleHeight == 430)
+        #expect(viewport.minContentOffsetY == -10)
+        #expect(viewport.maxContentOffsetY == 960)
+    }
+
+    @Test func stylingPerformanceRulesSwitchToWindowedWorkForLongDocuments() {
+        let longText = (0..<6_100).map { "Line \($0)" }.joined(separator: "\n")
+        let decision = MarkdownStylingPerformanceRules.decision(
+            for: longText,
+            tokens: [],
+            policy: StylingPerformancePolicy(
+                simplifiedStylingLineThreshold: 2_000,
+                skipSyntaxHighlightingLineThreshold: 5_000,
+                skipSyntaxHighlightingCodeBlockCount: 20,
+                maxHighlightedCodeBlockLength: 3_000
+            )
+        )
+
+        #expect(decision.usesSimplifiedStyling)
+        #expect(decision.skipsSyntaxHighlighting)
+    }
+
+    @Test func textLayoutPolicyAndLineHeightMultiplierAreConfigurable() {
+        let textLayout = TextLayoutPolicy(
+            lineWrapping: .noWrap,
+            showsLineNumbers: true,
+            lineNumberGutterWidth: 52
+        )
+        let paragraph = ParagraphStyle(
+            spacingFactor: 0.25,
+            lineHeightExtraSpacing: 3,
+            lineHeightMultiplier: 1.4
+        )
+        let config = MarkdownCoreConfiguration(
+            paragraph: paragraph,
+            textLayout: textLayout
+        )
+
+        #expect(config.textLayout.lineWrapping == .noWrap)
+        #expect(config.textLayout.showsLineNumbers)
+        #expect(config.textLayout.lineNumberGutterWidth == 52)
+        #expect(config.paragraph.resolvedLineHeight(baseLineHeight: 10) == 17)
+    }
+
+    @Test func completionProviderDefaultsToNoSuggestions() {
+        let provider = NoOpMarkdownCompletionProvider()
+        let completions = provider.completions(for: MarkdownCompletionContext(
+            text: "alpha",
+            selectedRange: NSRange(location: 5, length: 0),
+            partialWordRange: NSRange(location: 0, length: 5),
+            partialWord: "alpha"
+        ))
+
+        #expect(completions.isEmpty)
+    }
+
+    @Test func rtlTextRoundtripsThroughDisplayMapping() throws {
+        let text = "English עברית عربي\n\n> اقتباس"
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let nsDisplay = state.display as NSString
+        let arabicRange = nsDisplay.range(of: "عربي")
+
+        #expect(arabicRange.location != NSNotFound)
+        let storageRange = state.storageRange(forDisplayRange: arabicRange)
+        #expect((state.storage as NSString).substring(with: storageRange) == "عربي")
+    }
+
+    @Test func selectionNavigatorUsesLayoutBridgeForVerticalMovement() throws {
+        let bridge = FixedLayoutBridge(
+            documentLength: 30,
+            caretRects: [5: CGRect(x: 40, y: 80, width: 2, height: 20)],
+            hitLocations: [(CGPoint(x: 41, y: 70), 2)]
+        )
+
+        let result = try #require(MarkdownTextSelectionNavigator.verticalMovement(
+            from: NSRange(location: 5, length: 0),
+            direction: .up,
+            lineAdvance: 20,
+            documentLength: 30,
+            layoutBridge: bridge
+        ))
+
+        #expect(result.selection == NSRange(location: 2, length: 0))
+        #expect(result.targetPoint == CGPoint(x: 41, y: 70))
+    }
+
+    @Test func compositionSessionClampsAndProjectsWysiwygRanges() {
+        let state = MarkdownDisplayService.makeDisplayState(from: "**bold**", mode: .wysiwyg)
+        let session = MarkdownInputCompositionSession(
+            displayLength: (state.display as NSString).length,
+            storageLength: (state.storage as NSString).length,
+            displayState: state
+        )
+        let composition = session.editorCompositionState(
+            markedText: "pin",
+            replacementDisplayRange: NSRange(location: 1, length: 999),
+            markedSelection: NSRange(location: 999, length: 0)
+        )
+
+        #expect(composition.markedSelection == NSRange(location: 3, length: 0))
+        #expect(composition.replacementSelection.storageRange.location >= 0)
+        #expect(NSMaxRange(composition.replacementSelection.storageRange) <= (state.storage as NSString).length)
+    }
+
+    @Test func elementOverlayCoordinatorProducesSourceRevealBoxes() throws {
+        let storage = "> Quote"
+        let state = MarkdownDisplayService.makeDisplayState(from: storage, mode: .wysiwyg)
+        let document = MarkdownParsedDocument.parse(storage)
+        let bridge = FixedLayoutBridge(
+            documentLength: (state.display as NSString).length,
+            contentRects: [NSRange(location: 0, length: (state.display as NSString).length): CGRect(x: 10, y: 20, width: 80, height: 24)]
+        )
+
+        let boxes = MarkdownElementOverlayCoordinator.renderedElementBoxes(
+            displayState: state,
+            document: document,
+            layoutBridge: bridge,
+            options: MarkdownElementOverlayOptions(
+                contentToViewOffset: CGPoint(x: 0, y: -10),
+                blockOriginX: 4,
+                blockWidth: 200,
+                lineHeight: 20,
+                includeTextRect: true
+            )
+        )
+
+        let blockquote = try #require(boxes.first { $0.kind == "blockQuote" })
+        #expect(blockquote.boxRect.origin.x == 2)
+        #expect(blockquote.boxRect.width >= 200)
+        #expect(blockquote.textRect != nil)
+    }
+
+    @Test func platformEditorSurfacesDoNotOwnParsedDocumentCaches() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let platformRoots = [
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineAppKit"),
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
+        ]
+        let forbiddenPatterns = [
+            "cachedParsedDocument",
+            "cachedParsedText"
+        ]
+
+        var offendingFiles: [String] = []
+        for root in platformRoots {
+            let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: nil
+            )
+            while let fileURL = enumerator?.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let contents = try String(contentsOf: fileURL, encoding: .utf8)
+                let matches = forbiddenPatterns.filter { contents.contains($0) }
+                if !matches.isEmpty {
+                    offendingFiles.append("\(fileURL.lastPathComponent): \(matches.joined(separator: ", "))")
+                }
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func platformEditorSurfacesDoNotParseMarkdownDocumentsDirectly() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let platformRoots = [
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineAppKit"),
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
+        ]
+
+        var offendingFiles: [String] = []
+        for root in platformRoots {
+            let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: nil
+            )
+            while let fileURL = enumerator?.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let contents = try String(contentsOf: fileURL, encoding: .utf8)
+                if contents.contains("MarkdownParsedDocument.parse") {
+                    offendingFiles.append(fileURL.lastPathComponent)
+                }
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func uiKitAdapterDoesNotUseTextKit1LayoutAPIs() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let uiKitRoot = packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
+        let forbiddenPatterns = [
+            ".layoutManager",
+            "NSLayoutManager",
+            "glyphRange",
+            "forGlyphRange",
+            "characterRange(forGlyphRange",
+            "enumerateLineFragments",
+            "TextKit1",
+            "retainTextKit1Stack",
+            "makeTextKit1Stack"
+        ]
+
+        var offendingFiles: [String] = []
+        let enumerator = FileManager.default.enumerator(
+            at: uiKitRoot,
+            includingPropertiesForKeys: nil
+        )
+        while let fileURL = enumerator?.nextObject() as? URL {
+            guard fileURL.pathExtension == "swift" else { continue }
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            let matches = forbiddenPatterns.filter { contents.contains($0) }
+            if !matches.isEmpty {
+                offendingFiles.append("\(fileURL.lastPathComponent): \(matches.joined(separator: ", "))")
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func caretRevealPlannerComputesPlatformNeutralRangesAndTargets() {
+        let configuration = CaretRevealConfiguration(
+            edgePaddingLines: 2,
+            minimumEdgePaddingFraction: 0.1,
+            maximumEdgePaddingFraction: 0.2,
+            centerIfFarAwayViewportFraction: 0.4,
+            jumpAnchorFraction: 0.5
+        )
+        let clamped = CaretRevealPlanner.clampedRange(
+            NSRange(location: 8, length: 10),
+            documentLength: 12
+        )
+        #expect(clamped == NSRange(location: 8, length: 4))
+        #expect(CaretRevealPlanner.queryRange(for: NSRange(location: 12, length: 0), documentLength: 12) == NSRange(location: 11, length: 1))
+
+        let caret = CGRect(x: 0, y: 20, width: 1, height: 10)
+        #expect(CaretRevealPlanner.targetY(
+            for: .minimal(edgePaddingLines: 2),
+            caretRect: caret,
+            currentY: 0,
+            visibleHeight: 100,
+            lineHeight: 10,
+            configuration: configuration
+        ) == nil)
+        #expect(CaretRevealPlanner.targetY(
+            for: .center,
+            caretRect: caret,
+            currentY: 0,
+            visibleHeight: 100,
+            lineHeight: 10,
+            configuration: configuration
+        ) == -25)
+    }
+
     @Test func tokenizerParsesSharedMarkdownTokens() {
         let tokens = MarkdownTokenizer.parseTokens(
             in: "# Heading\n\n**bold** *italic* [[Node]] `code`\n```swift\nlet x = 1\n```\n```mermaid\ngraph TD\n```"
@@ -414,6 +741,36 @@ struct MarkdownEngineCoreTests {
         let taskLocation = nsText.range(of: "[ ]").location
         #expect(model.block(containingStorageLocation: taskLocation)?.id == task.id)
         #expect(model.sourceMapping.sourceRange(for: table.id) == table.range)
+    }
+
+    @Test func markdownDocumentModelProvidesStableIdentityIndex() throws {
+        let text = """
+        # Title
+
+        Body with **strong** text.
+        """
+        let model = MarkdownDocumentModel.build(from: text)
+        let heading = try #require(model.flattenedBlocks.first { $0.kind == .heading(level: 1) })
+        let paragraph = try #require(model.flattenedBlocks.first { $0.kind == .paragraph })
+        let strong = try #require(model.flattenedInlineNodes.first { $0.kind == .strong })
+        let index = model.identityIndex
+
+        #expect(index.block(for: heading.stableID)?.id == heading.id)
+        #expect(index.inline(for: strong.stableID)?.id == strong.id)
+        #expect(index.blockStableIDsByRangeID[heading.id] == heading.stableID)
+        #expect(model.sourceMapping.entry(for: paragraph.id)?.stableID == paragraph.stableID)
+
+        let rebuilt = MarkdownDocumentModel.build(from: text)
+        #expect(rebuilt.block(forStableID: heading.stableID)?.kind == heading.kind)
+        #expect(rebuilt.inline(forStableID: strong.stableID)?.kind == strong.kind)
+
+        let shifted = MarkdownDocumentModel.build(from: "Intro\n\n" + text)
+        #expect(shifted.flattenedBlocks.contains {
+            $0.kind == heading.kind && $0.stableID == heading.stableID
+        })
+        #expect(shifted.flattenedInlineNodes.contains {
+            $0.kind == strong.kind && $0.stableID == strong.stableID
+        })
     }
 
     @Test func markdownDocumentModelUnifiesRenderedBlockRuntimeStates() throws {
@@ -2977,6 +3334,105 @@ struct MarkdownEngineCoreTests {
         #expect(decision.skipsSyntaxHighlighting)
     }
 
+    @Test func editorRenderPipelineMatchesSourceStylePlanner() {
+        let text = "# Title\n\n**bold** and [link](https://example.com)"
+        let document = MarkdownParsedDocument.parse(text)
+        let plan = EditorRenderPipeline.makePlan(text: text, document: document)
+        let expected = MarkdownStylePlanner.makePlan(document: document)
+
+        #expect(plan.sourceText == text)
+        #expect(plan.displayText == text)
+        #expect(!plan.usesProjectedDisplay)
+        #expect(plan.document == document)
+        #expect(plan.styledRanges == expected)
+    }
+
+    @Test func editorRenderPipelineProjectsWysiwygPlansIntoDisplayCoordinates() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "# Title\n\n**bold** and [site](https://example.com)",
+            mode: .wysiwyg
+        )
+        let plan = EditorRenderPipeline.makePlan(displayState: state)
+        let nsDisplay = state.display as NSString
+        let boldRange = nsDisplay.range(of: "bold")
+        let linkRange = nsDisplay.range(of: "site")
+
+        #expect(plan.sourceText == state.storage)
+        #expect(plan.displayText == state.display)
+        #expect(plan.usesProjectedDisplay)
+        #expect(boldRange.location != NSNotFound)
+        #expect(linkRange.location != NSNotFound)
+        #expect(plan.styledRanges.contains {
+            $0.range == boldRange && $0.styles.contains(.font(.bold))
+        })
+        #expect(plan.styledRanges.contains {
+            $0.range == linkRange && $0.styles.contains {
+                if case .link(let url) = $0 {
+                    return url?.absoluteString == "https://example.com"
+                }
+                return false
+            }
+        })
+    }
+
+    @Test func editorRenderPlanDerivesDisplayApplicationRanges() {
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: "# Title\n\n**bold**",
+            mode: .wysiwyg
+        )
+        let sourceRange = (state.storage as NSString).range(of: "bold")
+        let displayRange = (state.display as NSString).range(of: "bold")
+        let plan = EditorRenderPipeline.makePlan(
+            displayState: state,
+            scopedStorageRanges: [sourceRange]
+        )
+
+        #expect(sourceRange.location != NSNotFound)
+        #expect(displayRange.location != NSNotFound)
+        #expect(plan.displayApplicationRanges() == [displayRange])
+    }
+
+    @Test func editorRenderPipelineCollectsSemanticRenderExtensionLayers() throws {
+        let text = "# Title\n\nBody"
+        let sourceRange = (text as NSString).range(of: "Title")
+        let extensionLayer = TestRenderExtension(storageRange: sourceRange)
+        let plan = EditorRenderPipeline.makePlan(
+            text: text,
+            renderExtensions: [extensionLayer]
+        )
+        let layer = try #require(plan.renderLayers.first)
+
+        #expect(plan.renderLayers.count == 1)
+        #expect(layer.id == "test-layer")
+        #expect(layer.kind == .overlay)
+        #expect(layer.storageRange == sourceRange)
+        #expect(layer.displayRange == sourceRange)
+        #expect(layer.styles == [.font(.heading(level: 1))])
+        #expect(layer.metadata["sourceLength"] == "\((text as NSString).length)")
+    }
+
+    @Test func editorSessionBuildsRenderPlanFromCurrentState() {
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.editingMode = .wysiwyg
+        var session = EditorSession(
+            documentId: "note",
+            text: "# Title\n\nBody",
+            configuration: configuration,
+            selectedRange: NSRange(location: 2, length: 5)
+        )
+        let result = session.dispatch(.setSelection(
+            .display(NSRange(location: 0, length: 5), displayState: session.state.displayState),
+            source: .selection
+        ))
+        let plan = session.makeRenderPlan(invalidation: result.renderPatch.invalidation)
+
+        #expect(plan.sourceText == session.state.sourceText)
+        #expect(plan.displayText == session.state.displayState.display)
+        #expect(plan.displayState == session.state.displayState)
+        #expect(plan.document == session.state.parsedDocument)
+        #expect(plan.invalidation == result.renderPatch.invalidation)
+    }
+
     @Test func stylePlannerScopedRangesSkipUnrelatedTokensAndHighlighting() {
         let text = """
         # Near
@@ -3323,6 +3779,335 @@ struct MarkdownEngineCoreTests {
         #expect(activeTokenIndices.contains(jsCodeIndex))
     }
 
+    @Test func editorSessionAppliesTransactionsFromTextEdits() throws {
+        var session = EditorSession(
+            documentId: "note",
+            text: "# Title\n\nBody",
+            configuration: .default,
+            selectedRange: NSRange(location: 0, length: 0)
+        )
+
+        let result = session.dispatch(.applyTextEdit(
+            MarkdownTextEdit(
+                range: NSRange(location: 9, length: 4),
+                replacement: "Text",
+                selectedRange: NSRange(location: 13, length: 0)
+            ),
+            source: .typing
+        ))
+
+        #expect(result.didChangeDocument)
+        #expect(session.state.sourceText == "# Title\n\nText")
+        #expect(session.state.selection.storageRange == NSRange(location: 13, length: 0))
+        #expect(session.history.count == 1)
+        #expect(result.transaction?.inverseOperations.first?.replacement == "Body")
+        #expect(result.renderPatch.requiresTextReplacement)
+    }
+
+    @Test func editorSessionProjectsVirtualSelectionThroughDisplayState() {
+        var configuration = MarkdownCoreConfiguration.default
+        configuration.editingMode = .wysiwyg
+        let source = "# Title\n\nBody"
+        var session = EditorSession(
+            documentId: "note",
+            text: source,
+            configuration: configuration,
+            selectedRange: NSRange(location: 2, length: 5)
+        )
+
+        let displayRange = session.state.displayState.displayRange(forStorageRange: NSRange(location: 2, length: 5))
+        #expect(session.state.selection.displayRange == displayRange)
+
+        let displaySelection = EditorSelection.display(
+            NSRange(location: 0, length: 5),
+            displayState: session.state.displayState
+        )
+        let result = session.dispatch(.setSelection(displaySelection, source: .selection))
+
+        #expect(!result.didChangeDocument)
+        #expect(result.didChangeSelection)
+        #expect(session.state.selection.displayRange == NSRange(location: 0, length: 5))
+    }
+
+    @Test func editorSessionPublishesCoreOwnedViewSnapshot() {
+        var session = EditorSession(
+            documentId: "note",
+            text: "**hello**",
+            selectedRange: NSRange(location: 2, length: 5)
+        )
+        _ = session.dispatch(.toggleBold(source: .formatting))
+        let snapshot = session.viewSnapshot
+
+        #expect(snapshot.documentId == "note")
+        #expect(snapshot.sourceText == "hello")
+        #expect(snapshot.displayText == "hello")
+        #expect(snapshot.selection.storageRange == session.state.selection.storageRange)
+        #expect(snapshot.selectionContext.canUndo)
+        #expect(!snapshot.selectionContext.canRedo)
+        #expect(snapshot.documentModel.source == snapshot.sourceText)
+    }
+
+    @Test func editorSessionDispatchesTypedFormattingCommands() throws {
+        var session = EditorSession(text: "hello", selectedRange: NSRange(location: 0, length: 5))
+        let result = session.dispatch(.toggleBold(source: .formatting))
+        let transaction = try #require(result.transaction)
+
+        #expect(result.didChangeDocument)
+        #expect(session.state.sourceText == "**hello**")
+        #expect(transaction.operations.count == 2)
+        #expect(transaction.operations.map(\.replacement) == ["**", "**"])
+        #expect(session.history.count == 1)
+    }
+
+    @Test func editorSessionKeepsCompositionOutsideTransactionHistory() {
+        var session = EditorSession(text: "pin音")
+        let selection = EditorSelection.storage(
+            NSRange(location: 0, length: 3),
+            displayState: session.state.displayState
+        )
+        let composition = EditorCompositionState(
+            markedText: "pin",
+            replacementSelection: selection,
+            markedSelection: NSRange(location: 3, length: 0)
+        )
+
+        let update = session.dispatch(.updateComposition(composition))
+        #expect(update.didChangeComposition)
+        #expect(!update.didChangeDocument)
+        #expect(session.history.isEmpty)
+
+        let commit = session.dispatch(.applyTextEdit(
+            MarkdownTextEdit(
+                range: selection.storageRange,
+                replacement: "拼",
+                selectedRange: NSRange(location: 1, length: 0)
+            ),
+            source: .composition
+        ))
+        #expect(commit.didChangeDocument)
+        #expect(session.history.isEmpty)
+        #expect(session.state.composition == nil)
+    }
+
+    @Test func editorSessionModelsCompositionLifecycleCommands() {
+        var session = EditorSession(text: "pin音")
+        let selection = EditorSelection.storage(
+            NSRange(location: 0, length: 3),
+            displayState: session.state.displayState
+        )
+        let composition = EditorCompositionState(
+            markedText: "pin",
+            replacementSelection: selection,
+            markedSelection: NSRange(location: 3, length: 0)
+        )
+
+        let begin = session.dispatch(.beginComposition(composition))
+        #expect(begin.didChangeComposition)
+        #expect(!begin.didChangeDocument)
+        #expect(session.history.isEmpty)
+
+        let update = session.dispatch(.updateComposition(EditorCompositionState(
+            markedText: "pinyin",
+            replacementSelection: selection,
+            markedSelection: NSRange(location: 6, length: 0)
+        )))
+        #expect(update.didChangeComposition)
+        #expect(!update.didChangeDocument)
+        #expect(session.history.isEmpty)
+
+        let commit = session.dispatch(.commitComposition(
+            "拼",
+            replacementSelection: nil,
+            source: .typing
+        ))
+        #expect(commit.didChangeDocument)
+        #expect(commit.didChangeComposition)
+        #expect(session.state.sourceText == "拼音")
+        #expect(session.state.selection.storageRange == NSRange(location: 1, length: 0))
+        #expect(session.history.count == 1)
+        #expect(session.state.composition == nil)
+
+        _ = session.dispatch(.beginComposition(EditorCompositionState(
+            markedText: "x",
+            replacementSelection: EditorSelection.storage(
+                NSRange(location: 1, length: 0),
+                displayState: session.state.displayState
+            ),
+            markedSelection: NSRange(location: 1, length: 0)
+        )))
+        let cancel = session.dispatch(.cancelComposition)
+        #expect(cancel.didChangeComposition)
+        #expect(!cancel.didChangeDocument)
+        #expect(session.history.count == 1)
+        #expect(session.state.composition == nil)
+    }
+
+    @Test func editorSessionUndoRedoUsesCoreHistory() {
+        var session = EditorSession(text: "abc", selectedRange: NSRange(location: 3, length: 0))
+        let edit = MarkdownTextEdit(
+            range: NSRange(location: 3, length: 0),
+            replacement: "d",
+            selectedRange: NSRange(location: 4, length: 0)
+        )
+
+        _ = session.dispatch(.applyTextEdit(edit, source: .typing))
+        #expect(session.state.sourceText == "abcd")
+        #expect(session.canUndo)
+        #expect(!session.canRedo)
+
+        let undo = session.undo()
+        #expect(undo.didChangeDocument)
+        #expect(session.state.sourceText == "abc")
+        #expect(session.state.selection.storageRange == NSRange(location: 3, length: 0))
+        #expect(!session.canUndo)
+        #expect(session.canRedo)
+
+        let redo = session.redo()
+        #expect(redo.didChangeDocument)
+        #expect(session.state.sourceText == "abcd")
+        #expect(session.state.selection.storageRange == NSRange(location: 4, length: 0))
+        #expect(session.canUndo)
+        #expect(!session.canRedo)
+    }
+
+    @Test func editorSessionSplitsInsertionOnlyTextEditsIntoOperationBatches() throws {
+        var session = EditorSession(text: "hello", selectedRange: NSRange(location: 0, length: 5))
+        let edit = try #require(MarkdownFormattingRules.toggleBold(
+            text: "hello",
+            selectedRange: NSRange(location: 0, length: 5)
+        ))
+
+        let result = session.dispatch(.applyTextEdit(edit, source: .formatting))
+
+        #expect(session.state.sourceText == "**hello**")
+        let transaction = try #require(result.transaction)
+        #expect(transaction.operations.map(\.range) == [
+            NSRange(location: 0, length: 0),
+            NSRange(location: 7, length: 0)
+        ])
+        #expect(transaction.operations.map(\.replacement) == ["**", "**"])
+        #expect(transaction.inverseOperations.map(\.range) == [
+            NSRange(location: 7, length: 2),
+            NSRange(location: 0, length: 2)
+        ])
+
+        _ = session.undo()
+        #expect(session.state.sourceText == "hello")
+        _ = session.redo()
+        #expect(session.state.sourceText == "**hello**")
+    }
+
+    @Test func editorSessionAppliesBatchOperationsAsOneTransaction() throws {
+        var session = EditorSession(text: "abc", selectedRange: NSRange(location: 0, length: 0))
+        let result = session.dispatch(.applyOperations([
+            EditorOperation(
+                range: NSRange(location: 0, length: 0),
+                replacement: "[",
+                selectedRange: NSRange(location: 1, length: 0)
+            ),
+            EditorOperation(
+                range: NSRange(location: 4, length: 0),
+                replacement: "]",
+                selectedRange: NSRange(location: 5, length: 0)
+            )
+        ], source: .formatting))
+
+        #expect(result.didChangeDocument)
+        #expect(session.state.sourceText == "[abc]")
+        #expect(session.state.selection.storageRange == NSRange(location: 5, length: 0))
+        #expect(session.history.count == 1)
+        let transaction = try #require(result.transaction)
+        #expect(transaction.operations.count == 2)
+        #expect(transaction.inverseOperations.count == 2)
+        #expect(transaction.inverseOperations.map(\.range) == [
+            NSRange(location: 4, length: 1),
+            NSRange(location: 0, length: 1)
+        ])
+        #expect(result.renderPatch.invalidation == .storageRanges([
+            NSRange(location: 0, length: 1),
+            NSRange(location: 4, length: 1)
+        ]))
+    }
+
+    @Test func editorSessionUndoRedoRestoresBatchTransactions() {
+        var session = EditorSession(text: "abc", selectedRange: NSRange(location: 0, length: 0))
+        _ = session.dispatch(.applyOperations([
+            EditorOperation(
+                range: NSRange(location: 0, length: 0),
+                replacement: "[",
+                selectedRange: NSRange(location: 1, length: 0)
+            ),
+            EditorOperation(
+                range: NSRange(location: 4, length: 0),
+                replacement: "]",
+                selectedRange: NSRange(location: 5, length: 0)
+            )
+        ], source: .formatting))
+
+        let undo = session.undo()
+        #expect(undo.didChangeDocument)
+        #expect(session.state.sourceText == "abc")
+        #expect(session.state.selection.storageRange == NSRange(location: 0, length: 0))
+        #expect(!session.canUndo)
+        #expect(session.canRedo)
+
+        let redo = session.redo()
+        #expect(redo.didChangeDocument)
+        #expect(session.state.sourceText == "[abc]")
+        #expect(session.state.selection.storageRange == NSRange(location: 5, length: 0))
+        #expect(session.canUndo)
+        #expect(!session.canRedo)
+    }
+
+    @Test func editorSessionRejectsInvalidBatchWithoutPartialMutation() {
+        var session = EditorSession(text: "abc", selectedRange: NSRange(location: 0, length: 0))
+        let result = session.dispatch(.applyOperations([
+            EditorOperation(
+                range: NSRange(location: 0, length: 0),
+                replacement: "[",
+                selectedRange: NSRange(location: 1, length: 0)
+            ),
+            EditorOperation(
+                range: NSRange(location: 99, length: 0),
+                replacement: "]",
+                selectedRange: NSRange(location: 100, length: 0)
+            )
+        ], source: .formatting))
+
+        #expect(!result.didChangeDocument)
+        #expect(result.transaction == nil)
+        #expect(session.state.sourceText == "abc")
+        #expect(session.state.selection.storageRange == NSRange(location: 0, length: 0))
+        #expect(session.history.isEmpty)
+    }
+
+    @Test func editorSessionClearsRedoAfterNewTransaction() {
+        var session = EditorSession(text: "abc", selectedRange: NSRange(location: 3, length: 0))
+        _ = session.dispatch(.applyTextEdit(
+            MarkdownTextEdit(
+                range: NSRange(location: 3, length: 0),
+                replacement: "d",
+                selectedRange: NSRange(location: 4, length: 0)
+            ),
+            source: .typing
+        ))
+        _ = session.undo()
+        #expect(session.canRedo)
+
+        _ = session.dispatch(.applyTextEdit(
+            MarkdownTextEdit(
+                range: NSRange(location: 3, length: 0),
+                replacement: "x",
+                selectedRange: NSRange(location: 4, length: 0)
+            ),
+            source: .typing
+        ))
+
+        #expect(session.state.sourceText == "abcx")
+        #expect(session.canUndo)
+        #expect(!session.canRedo)
+    }
+
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {
         guard case .table(let columns) = kind else { return nil }
         return columns
@@ -3605,11 +4390,80 @@ private struct FixedSyntaxHighlighter: SyntaxHighlightingService {
     }
 }
 
+private struct TestRenderExtension: EditorRenderExtension {
+    let storageRange: NSRange
+
+    func renderLayers(for context: EditorRenderContext) -> [EditorRenderLayer] {
+        [
+            EditorRenderLayer(
+                id: "test-layer",
+                kind: .overlay,
+                storageRange: storageRange,
+                displayRange: context.displayState.displayRange(forStorageRange: storageRange),
+                styles: [.font(.heading(level: 1))],
+                metadata: ["sourceLength": "\((context.sourceText as NSString).length)"]
+            )
+        ]
+    }
+}
+
 private final class CountingSyntaxHighlighter: SyntaxHighlightingService, @unchecked Sendable {
     var callCount = 0
 
     func highlight(code: String, language: String?) -> [SyntaxHighlightSpan] {
         callCount += 1
         return [SyntaxHighlightSpan(range: NSRange(location: 0, length: min(3, (code as NSString).length)), tokenKind: "keyword")]
+    }
+}
+
+private final class FixedLayoutBridge: MarkdownTextLayoutBridge {
+    var documentLength: Int
+    var viewportBounds: CGRect
+    var caretRects: [Int: CGRect]
+    var contentRects: [NSRange: CGRect]
+    var hitLocations: [(CGPoint, Int)]
+
+    init(
+        documentLength: Int,
+        viewportBounds: CGRect = CGRect(x: 0, y: 0, width: 320, height: 480),
+        caretRects: [Int: CGRect] = [:],
+        contentRects: [NSRange: CGRect] = [:],
+        hitLocations: [(CGPoint, Int)] = []
+    ) {
+        self.documentLength = documentLength
+        self.viewportBounds = viewportBounds
+        self.caretRects = caretRects
+        self.contentRects = contentRects
+        self.hitLocations = hitLocations
+    }
+
+    func ensureLayout(for characterRange: NSRange) {}
+
+    func visibleCharacterRange(in viewport: CGRect) -> NSRange? {
+        NSRange(location: 0, length: documentLength)
+    }
+
+    func caretRect(for characterRange: NSRange) -> CGRect? {
+        caretRects[characterRange.location]
+    }
+
+    func contentRect(for characterRange: NSRange) -> CGRect? {
+        if let exact = contentRects[characterRange] {
+            return exact
+        }
+        return contentRects.first { key, _ in
+            NSIntersectionRange(key, characterRange).length > 0
+        }?.value
+    }
+
+    func lineFragments(for characterRange: NSRange) -> [MarkdownLineFragment] {
+        guard let rect = contentRect(for: characterRange) else { return [] }
+        return [MarkdownLineFragment(characterRange: characterRange, usedRect: rect, typographicBounds: rect)]
+    }
+
+    func characterIndex(at contentPoint: CGPoint) -> Int? {
+        hitLocations.first { point, _ in
+            point.x == contentPoint.x && point.y == contentPoint.y
+        }?.1
     }
 }

@@ -22,23 +22,20 @@ extension NativeTextViewCoordinator {
               let currentIndex = info["currentIndex"] as? Int,
               let allRanges = info["allRanges"] as? [NSRange] else { return }
 
-        let storage = tv.textStorage
         let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
-
-        // Clear previous highlights
-        storage?.removeAttribute(.backgroundColor, range: fullRange)
 
         // Highlight all matches; the focused match gets a stronger color.
         let theme = configuration.theme
         let matchAlpha = configuration.markers.findMatchHighlightAlpha
         let highlightColor = theme.findMatchHighlight.withAlphaComponent(matchAlpha)
         let currentHighlightColor = theme.findCurrentMatchHighlight
-
-        for (i, matchRange) in allRanges.enumerated() {
-            guard matchRange.location + matchRange.length <= fullRange.length else { continue }
-            let color = (i == currentIndex) ? currentHighlightColor : highlightColor
-            storage?.addAttribute(.backgroundColor, value: color, range: matchRange)
-        }
+        AppKitRenderAdapter.applyFindHighlights(
+            ranges: allRanges,
+            currentIndex: currentIndex,
+            matchColor: highlightColor,
+            currentColor: currentHighlightColor,
+            to: tv.textStorage
+        )
 
         if let tlm = tv.textLayoutManager {
             tlm.ensureLayout(for: tlm.documentRange)
@@ -77,7 +74,7 @@ extension NativeTextViewCoordinator {
         }
 
         let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
-        tv.textStorage?.removeAttribute(.backgroundColor, range: fullRange)
+        AppKitRenderAdapter.clearAttribute(.backgroundColor, from: tv.textStorage, in: [fullRange])
         if let tlm = tv.textLayoutManager {
             tlm.ensureLayout(for: tlm.documentRange)
         }
@@ -93,5 +90,27 @@ extension NativeTextViewCoordinator {
                 return false
             }
         }
+    }
+
+    @objc func handleHighlightRanges(_ notification: Notification) {
+        guard let tv = textView,
+              let ranges = notification.userInfo?["ranges"] as? [NSRange] else { return }
+        let currentIndex = notification.userInfo?["currentIndex"] as? Int
+        let theme = configuration.theme
+        AppKitRenderAdapter.applyFindHighlights(
+            ranges: ranges,
+            currentIndex: currentIndex,
+            matchColor: theme.findMatchHighlight.withAlphaComponent(configuration.markers.findMatchHighlightAlpha),
+            currentColor: theme.findCurrentMatchHighlight,
+            to: tv.textStorage
+        )
+        tv.setNeedsDisplay(tv.visibleRect)
+    }
+
+    @objc func handleClearRangeHighlights(_ notification: Notification) {
+        guard let tv = textView else { return }
+        let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
+        AppKitRenderAdapter.clearAttribute(.backgroundColor, from: tv.textStorage, in: [fullRange])
+        tv.setNeedsDisplay(tv.visibleRect)
     }
 }

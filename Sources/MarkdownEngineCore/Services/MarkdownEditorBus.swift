@@ -64,6 +64,17 @@ public struct MarkdownEditorBus: Sendable {
     /// `Bool`, `"selectionLocation" as Int`, `"selectionLength" as Int`, and
     /// `"textLength" as Int`.
     public var setSelectionDidComplete: Notification.Name?
+    /// Posted by the host UI to scroll a range into view without changing the
+    /// current editor selection. Expected `userInfo["range"] as? NSRange`.
+    /// Set `userInfo["coordinateSpace"]` to `"storage"` to map from Markdown
+    /// storage coordinates in WYSIWYG mode; otherwise the range is interpreted
+    /// in display coordinates.
+    public var revealRangeRequest: Notification.Name?
+    /// Posted by the engine after handling a reveal-range request. Intended
+    /// for host UI diagnostics and automation; user info includes `"applied"
+    /// as `Bool`, `"rangeLocation" as Int`, `"rangeLength" as Int`, and
+    /// `"textLength" as Int`.
+    public var revealRangeDidComplete: Notification.Name?
     /// Posted by the host UI to simulate an input-method marked text update in
     /// UI automation. Expected `userInfo["text"] as? String`; optional
     /// `userInfo["replacementRange"] as? NSRange` overrides the current editor
@@ -74,6 +85,19 @@ public struct MarkdownEditorBus: Sendable {
     /// Int`, `"selectionLocation" as Int`, `"markedLocation" as Int`,
     /// `"markedLength" as Int`, and `"hasMarkedText" as Bool`.
     public var simulateMarkedTextDidComplete: Notification.Name?
+    /// Posted by the host UI to simulate holding a vertical arrow key in UI
+    /// automation. Expected `userInfo["key"] as? String` with `"up"` or
+    /// `"down"`; optional `userInfo["repeatCount"] as? Int` controls the
+    /// number of movement ticks.
+    public var simulateVerticalArrowHoldRequest: Notification.Name?
+    /// Posted by the engine after handling a simulated vertical-arrow hold.
+    /// User info includes `"applied" as Bool`, `"key" as String`,
+    /// `"repeatCount" as Int`, `"selectionLocation" as Int`,
+    /// `"selectionLength" as Int`, and `"textLength" as Int`.
+    public var simulateVerticalArrowHoldDidComplete: Notification.Name?
+    /// Posted by the host UI to simulate keyboard avoidance in UI automation.
+    /// Expected `userInfo["bottomInset"] as? CGFloat`.
+    public var simulateKeyboardAvoidanceRequest: Notification.Name?
     /// Posted by the engine after layout/restyle cycles with rendered element
     /// geometry for UI automation. User info includes `"boxes" as String`,
     /// `"reason" as String`, and `"count" as Int`.
@@ -152,6 +176,13 @@ public struct MarkdownEditorBus: Sendable {
     public var findScrollToRange: Notification.Name?
     /// Posted by the host UI to clear all in-document find highlights.
     public var findClearHighlights: Notification.Name?
+    /// Posted by the host UI to apply generic range highlights. Expected
+    /// `userInfo["ranges"] as? [NSRange]`; optional
+    /// `userInfo["currentIndex"] as? Int` uses the current-match color for
+    /// that item. Ranges are display coordinates.
+    public var highlightRangesRequest: Notification.Name?
+    /// Posted by the host UI to clear generic range highlights.
+    public var clearRangeHighlightsRequest: Notification.Name?
 
     public init(
         applyBoldRequest: Notification.Name? = nil,
@@ -168,8 +199,13 @@ public struct MarkdownEditorBus: Sendable {
         insertTextDidComplete: Notification.Name? = nil,
         setSelectionRequest: Notification.Name? = nil,
         setSelectionDidComplete: Notification.Name? = nil,
+        revealRangeRequest: Notification.Name? = nil,
+        revealRangeDidComplete: Notification.Name? = nil,
         simulateMarkedTextRequest: Notification.Name? = nil,
         simulateMarkedTextDidComplete: Notification.Name? = nil,
+        simulateVerticalArrowHoldRequest: Notification.Name? = nil,
+        simulateVerticalArrowHoldDidComplete: Notification.Name? = nil,
+        simulateKeyboardAvoidanceRequest: Notification.Name? = nil,
         renderedElementBoxesDidChange: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
@@ -182,7 +218,9 @@ public struct MarkdownEditorBus: Sendable {
         selectionTaskCheckboxAvailabilityDidChange: Notification.Name? = nil,
         selectionTableEditAvailabilityDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
-        findClearHighlights: Notification.Name? = nil
+        findClearHighlights: Notification.Name? = nil,
+        highlightRangesRequest: Notification.Name? = nil,
+        clearRangeHighlightsRequest: Notification.Name? = nil
     ) {
         self.applyBoldRequest = applyBoldRequest
         self.applyItalicRequest = applyItalicRequest
@@ -198,8 +236,13 @@ public struct MarkdownEditorBus: Sendable {
         self.insertTextDidComplete = insertTextDidComplete
         self.setSelectionRequest = setSelectionRequest
         self.setSelectionDidComplete = setSelectionDidComplete
+        self.revealRangeRequest = revealRangeRequest
+        self.revealRangeDidComplete = revealRangeDidComplete
         self.simulateMarkedTextRequest = simulateMarkedTextRequest
         self.simulateMarkedTextDidComplete = simulateMarkedTextDidComplete
+        self.simulateVerticalArrowHoldRequest = simulateVerticalArrowHoldRequest
+        self.simulateVerticalArrowHoldDidComplete = simulateVerticalArrowHoldDidComplete
+        self.simulateKeyboardAvoidanceRequest = simulateKeyboardAvoidanceRequest
         self.renderedElementBoxesDidChange = renderedElementBoxesDidChange
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
@@ -213,6 +256,8 @@ public struct MarkdownEditorBus: Sendable {
         self.selectionTableEditAvailabilityDidChange = selectionTableEditAvailabilityDidChange
         self.findScrollToRange = findScrollToRange
         self.findClearHighlights = findClearHighlights
+        self.highlightRangesRequest = highlightRangesRequest
+        self.clearRangeHighlightsRequest = clearRangeHighlightsRequest
     }
 
     public static let `default` = MarkdownEditorBus()

@@ -48,6 +48,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public var safeAreaInsets: SafeAreaInsets
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
+    public var textLayout: TextLayoutPolicy
 
     public init(
         theme: MarkdownEditorTheme = .default,
@@ -70,7 +71,8 @@ public struct MarkdownEditorConfiguration: Sendable {
         caretReveal: CaretRevealConfiguration = .default,
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
-        textInsets: TextInsets = .default
+        textInsets: TextInsets = .default,
+        textLayout: TextLayoutPolicy = .default
     ) {
         self.theme = theme
         self.services = services
@@ -93,6 +95,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.safeAreaInsets = safeAreaInsets
         self.scrollers = scrollers
         self.textInsets = textInsets
+        self.textLayout = textLayout
     }
 
     public static let `default` = MarkdownEditorConfiguration()
@@ -117,7 +120,8 @@ public struct MarkdownEditorConfiguration: Sendable {
             caretReveal: caretReveal,
             safeAreaInsets: safeAreaInsets,
             scrollers: scrollers,
-            textInsets: textInsets
+            textInsets: textInsets,
+            textLayout: textLayout
         )
     }
 }

@@ -612,7 +612,8 @@ final class MarkdownLayoutManagerDelegate: NSObject, NSTextLayoutManagerDelegate
             let baseFont = textView.baseFont
             let para = NSMutableParagraphStyle()
             let lineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: textView.layoutBridge)
-            para.minimumLineHeight = ceil(lineHeight) + textView.configuration.paragraph.lineHeightExtraSpacing
+            para.minimumLineHeight = textView.configuration.paragraph.resolvedLineHeight(baseLineHeight: lineHeight)
+            para.maximumLineHeight = para.minimumLineHeight
             para.paragraphSpacing = ceil(lineHeight * textView.configuration.paragraph.spacingFactor)
             para.paragraphSpacingBefore = 0
             fragment.stExtraLineFragmentAttributes = NSDictionary(dictionary: [

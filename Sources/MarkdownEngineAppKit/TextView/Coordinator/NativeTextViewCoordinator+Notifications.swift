@@ -147,6 +147,46 @@ extension NativeTextViewCoordinator {
         postSetSelectionCompletion(applied: true, textView: tv)
     }
 
+    @objc func handleRevealRangeNotification(_ notification: Notification) {
+        guard let tv = textView,
+              let requestedRange = notification.userInfo?["range"] as? NSRange else {
+            return
+        }
+
+        let displayRange: NSRange
+        if notification.userInfo?["coordinateSpace"] as? String == "storage",
+           configuration.editingMode == .wysiwyg,
+           let currentState = displayState,
+           currentState.mode == .wysiwyg {
+            displayRange = currentState.displayRange(forStorageRange: requestedRange)
+        } else {
+            displayRange = requestedRange
+        }
+
+        let revealRange = safeRange(displayRange, inLength: (tv.string as NSString).length)
+        let applied: Bool
+        if let nativeTextView = tv as? NativeTextView {
+            applied = nativeTextView.revealCharacterRangeInVisibleRect(
+                revealRange,
+                policy: .center,
+                reason: "revealRangeRequest"
+            )
+        } else {
+            tv.scrollRangeToVisible(revealRange)
+            applied = true
+        }
+
+        if let textLayoutManager = tv.textLayoutManager {
+            textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        }
+
+        DispatchQueue.main.async { [weak self, weak tv] in
+            guard let self, let tv else { return }
+            self.publishRenderedElementBoxesDebug(from: tv, reason: "revealRange")
+            self.postRevealRangeCompletion(applied: applied, range: revealRange, textView: tv)
+        }
+    }
+
     @objc func handleSimulateMarkedTextNotification(_ notification: Notification) {
         guard let tv = textView else { return }
         let displayTextLength = (tv.string as NSString).length
@@ -181,6 +221,13 @@ extension NativeTextViewCoordinator {
             commitStorageRange = nil
         }
 
+        updateEditorComposition(
+            markedText: markedText,
+            replacementDisplayRange: replacementRange,
+            markedSelection: markedSelection,
+            textView: tv,
+            committing: shouldCommit
+        )
         tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)
         if shouldCommit {
             if let commitStorageRange {
@@ -208,6 +255,9 @@ extension NativeTextViewCoordinator {
             }
         } else {
             applied = true
+        }
+        if shouldCommit {
+            _ = editorSession.dispatch(.clearComposition)
         }
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
         postSimulateMarkedTextCompletion(applied: applied, committed: shouldCommit, beforeSelection: beforeSelection, textView: tv)
@@ -277,6 +327,20 @@ extension NativeTextViewCoordinator {
                 "applied": applied,
                 "selectionLocation": selection.location,
                 "selectionLength": selection.length,
+                "textLength": (textView.string as NSString).length
+            ]
+        )
+    }
+
+    private func postRevealRangeCompletion(applied: Bool, range: NSRange, textView: NSTextView) {
+        guard let name = configuration.services.bus.revealRangeDidComplete else { return }
+        NotificationCenter.default.post(
+            name: name,
+            object: textView,
+            userInfo: [
+                "applied": applied,
+                "rangeLocation": range.location,
+                "rangeLength": range.length,
                 "textLength": (textView.string as NSString).length
             ]
         )

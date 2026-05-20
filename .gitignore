@@ -12,6 +12,5 @@ DerivedData/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
 
-# Generated documentation
-/docs
+# Generated documentation archives
 *.doccarchive

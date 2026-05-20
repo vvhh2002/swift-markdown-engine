@@ -50,7 +50,19 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var didInitialFormatting: Bool = false
     /// One-shot guard so `updateCodeBlockSelection` only forces a full-document layout once per document.
     var didEnsureLayoutForCurrentDocument: Bool = false
-    var lastSyncedText: String
+    var lastSyncedText: String {
+        get { editorSession.viewSnapshot.sourceText }
+        set {
+            guard editorSession.state.sourceText != newValue else { return }
+            editorSession.replaceExternalState(
+                documentId: documentId ?? editorSession.state.documentId,
+                text: newValue,
+                configuration: configuration.coreConfiguration,
+                selectedStorageRange: editorSession.state.selection.storageRange,
+                composition: editorSession.state.composition
+            )
+        }
+    }
     var isProgrammaticEdit: Bool = false
     var isWritingToolsActive: Bool = false
     var wtStartDocumentId: String?
@@ -63,10 +75,23 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var wtUndoneDuringSession: Bool = false
     var wtPostUndoSnapshot: String?
     var lastAppliedInlineReplacementID: UUID?
-    var activeTokenIndices: Set<Int> = []
+    private var transientActiveTokenIndices: Set<Int> = []
+    var activeTokenIndices: Set<Int> {
+        get { transientActiveTokenIndices }
+        set { transientActiveTokenIndices = newValue }
+    }
     var previousActiveTokenIndices: Set<Int> = []
-    var displayState: MarkdownDisplayState?
-    var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
+    var displayState: MarkdownDisplayState? {
+        get { editorSession.viewSnapshot.displayState }
+        set {
+            guard let newValue else { return }
+            editorSession.replacePresentationState(displayState: newValue)
+        }
+    }
+    var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
+        get { editorSession.viewSnapshot.wikiLinkMetadata }
+        set { _ = newValue }
+    }
     var previousBacktickCount: Int = 0
 
     var pendingEditedRange: NSRange? = nil
@@ -74,23 +99,13 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var previousCaretLocation: Int? = nil
 
     var cachedCodeBlockTokens: [(index: Int, token: MarkdownToken)] = []
-    var cachedParsedText: String?
-    var cachedParsedDocument: ParsedDocument?
+    var editorSession = EditorSession(text: "")
     // Skip spellcheck property setters when the state wouldn't change.
     var cachedSpellingDisabled: Bool?
+    var selectionDerivedWorkGeneration = 0
+    var selectionDerivedWorkTask: Task<Void, Never>?
 
-    struct ParsedDocument {
-        let document: MarkdownParsedDocument
-        let tokens: [MarkdownToken]
-        let markup: MarkdownMarkupNode
-        let codeTokens: [MarkdownToken]
-        let latexTokens: [MarkdownToken]
-        let blockLatexTokens: [MarkdownToken]
-        let mermaidTokens: [MarkdownToken]
-        let wikiLinkTokens: [MarkdownToken]
-        let imageEmbedTokens: [MarkdownToken]
-        let markdownImageTokens: [MarkdownToken]
-    }
+    typealias ParsedDocument = MarkdownParsedDocumentSnapshot
 
     enum InlineTokenContext {
         case wikiLink(token: MarkdownToken)
@@ -131,7 +146,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = nil
         self.onInlineSelectionChange = onInlineSelectionChange
-        self.lastSyncedText = text.wrappedValue
+        self.editorSession = EditorSession(text: text.wrappedValue)
         super.init()
         // Init + didSet share this helper so the observer tracks whichever service is current.
         subscribeToAppearanceNotification()
@@ -244,6 +259,11 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
                 self?.handleSetSelectionNotification(notification)
             })
         }
+        if let name = bus.revealRangeRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleRevealRangeNotification(notification)
+            })
+        }
         if let name = bus.simulateMarkedTextRequest {
             busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 self?.handleSimulateMarkedTextNotification(notification)
@@ -257,6 +277,16 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         if let name = bus.findClearHighlights {
             busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 self?.handleFindClearHighlights(notification)
+            })
+        }
+        if let name = bus.highlightRangesRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleHighlightRanges(notification)
+            })
+        }
+        if let name = bus.clearRangeHighlightsRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleClearRangeHighlights(notification)
             })
         }
     }
@@ -293,6 +323,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     //   - +WritingTools    — macOS 15+ Writing Tools session
 
     deinit {
+        invalidateSelectionDerivedWork()
         NotificationCenter.default.removeObserver(self)
         busObservers.forEach(NotificationCenter.default.removeObserver(_:))
     }

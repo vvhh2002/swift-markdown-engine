@@ -119,6 +119,7 @@ public struct MarkdownEditorServices {
     public var images: any EmbeddedImageProvider
     public var latex: any LatexRenderer
     public var diagrams: any MermaidDiagramRenderer
+    public var completions: any MarkdownCompletionProvider
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
@@ -126,7 +127,8 @@ public struct MarkdownEditorServices {
         bus: MarkdownEditorBus = .default,
         images: any EmbeddedImageProvider = NoOpEmbeddedImageProvider(),
         latex: any LatexRenderer = NoOpLatexRenderer(),
-        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer()
+        diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer(),
+        completions: any MarkdownCompletionProvider = NoOpMarkdownCompletionProvider()
     ) {
         self.wikiLinks = wikiLinks
         self.syntaxHighlighter = syntaxHighlighter
@@ -134,6 +136,7 @@ public struct MarkdownEditorServices {
         self.images = images
         self.latex = latex
         self.diagrams = diagrams
+        self.completions = completions
     }
 
     public static let `default` = MarkdownEditorServices()

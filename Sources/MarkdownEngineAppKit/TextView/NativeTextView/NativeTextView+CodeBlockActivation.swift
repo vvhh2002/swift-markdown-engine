@@ -16,7 +16,7 @@ private let sourceBlockActivationLogger = Logger(
 
 extension NativeTextView {
     func activateWYSIWYGCodeBlockIfHit(event: NSEvent) -> Bool {
-        guard event.clickCount == 1,
+        guard event.clickCount <= 1,
               !event.modifierFlags.contains(.shift),
               configuration.editingMode == .wysiwyg else {
             return false
@@ -33,11 +33,99 @@ extension NativeTextView {
             return false
         }
 
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+
         let localPoint = convert(event.locationInWindow, from: nil)
         let containerPoint = CGPoint(
             x: localPoint.x - textContainerOrigin.x,
             y: localPoint.y - textContainerOrigin.y
         )
+
+        let activeInlineRanges = activeSourceInlineDisplayRanges(
+            displayState: state,
+            coordinator: coordinator
+        )
+        if let displayRange = activeInlineRanges.first(where: {
+            guard let rect = activeInlineSourceEndHitRect(for: $0, using: bridge) else { return false }
+            return containsPointConsideringScroll(localPoint, in: rect)
+        }) {
+            return selectActiveSourceEnd(
+                displayRange: displayRange,
+                coordinator: coordinator,
+                reason: "active-inline-end-visual-rect"
+            )
+        }
+
+        let activeBlockRanges = activeSourceBlockDisplayRanges(
+            displayState: state,
+            coordinator: coordinator
+        )
+        if let displayRange = activeBlockRanges.first(where: {
+            guard let rect = sourceBlockEndHitRect(
+                for: $0,
+                textContainer: textContainer,
+                bridge: bridge,
+                displayText: state.display as NSString
+            ) else { return false }
+            return containsPointConsideringScroll(localPoint, in: rect)
+        }) {
+            return selectActiveSourceEnd(
+                displayRange: displayRange,
+                coordinator: coordinator,
+                reason: "active-block-end-visual-rect"
+            )
+        }
+
+        let inactiveInlineRanges = inactiveSourceInlineDisplayRanges(
+            displayState: state,
+            coordinator: coordinator
+        )
+        if let displayRange = inlineSourceEndHitMatch(
+            localPoint: localPoint,
+            displayRanges: inactiveInlineRanges,
+            bridge: bridge
+        ),
+           activateInactiveSourceBlock(
+               displayRange: displayRange,
+               hitIndex: NSMaxRange(displayRange),
+               coordinator: coordinator,
+               reason: "inline-end-visual-rect"
+           ) {
+            return true
+        }
+
+        let allBlockRanges = sourceRevealBlockDisplayRanges(
+            displayState: state,
+            coordinator: coordinator
+        )
+        if let match = allBlockRanges.first(where: {
+            guard let rect = sourceBlockEndHitRect(
+                for: $0.displayRange,
+                textContainer: textContainer,
+                bridge: bridge,
+                displayText: state.display as NSString
+            ) else { return false }
+            return containsPointConsideringScroll(localPoint, in: rect)
+        }) {
+            let isActive = match.tokenIndex.map {
+                state.activeTokenIndices.contains($0) || coordinator.activeTokenIndices.contains($0)
+            } ?? false
+            if isActive {
+                return selectActiveSourceEnd(
+                    displayRange: match.displayRange,
+                    coordinator: coordinator,
+                    reason: "source-block-end-visual-rect"
+                )
+            }
+            if activateInactiveSourceBlock(
+                displayRange: match.displayRange,
+                hitIndex: NSMaxRange(match.displayRange),
+                coordinator: coordinator,
+                reason: "source-block-end-visual-rect"
+            ) {
+                return true
+            }
+        }
 
         var fraction: CGFloat = 0
         let hitIndex = bridge.characterIndex(
@@ -65,13 +153,31 @@ extension NativeTextView {
         }
 
         if let displayRange = inactiveRanges.first(where: {
+            guard let rect = sourceBlockEndHitRect(
+                for: $0,
+                textContainer: textContainer,
+                bridge: bridge,
+                displayText: state.display as NSString
+            ) else { return false }
+            return containsPointConsideringScroll(localPoint, in: rect)
+        }),
+           activateInactiveSourceBlock(
+               displayRange: displayRange,
+               hitIndex: NSMaxRange(displayRange),
+               coordinator: coordinator,
+               reason: "block-end-visual-rect"
+           ) {
+            return true
+        }
+
+        if let displayRange = inactiveRanges.first(where: {
             guard let rect = sourceBlockHitRect(
                 for: $0,
                 textContainer: textContainer,
                 bridge: bridge,
                 displayText: state.display as NSString
             ) else { return false }
-            return rect.contains(localPoint)
+            return containsPointConsideringScroll(localPoint, in: rect)
         }),
            activateInactiveSourceBlock(
                displayRange: displayRange,
@@ -109,7 +215,7 @@ extension NativeTextView {
         reason: String
     ) -> Bool {
         let lower = displayRange.location
-        let upper = max(lower, NSMaxRange(displayRange) - 1)
+        let upper = max(lower, NSMaxRange(displayRange))
         let displayLocation = hitIndex == NSNotFound
             ? lower
             : min(max(hitIndex, lower), upper)
@@ -121,6 +227,25 @@ extension NativeTextView {
             "Source block click \(activated ? "activated" : "rejected", privacy: .public) via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public)"
         )
         return activated
+    }
+
+    private func selectActiveSourceEnd(
+        displayRange: NSRange,
+        coordinator: NativeTextViewCoordinator,
+        reason: String
+    ) -> Bool {
+        let textLength = (string as NSString).length
+        let location = min(max(0, NSMaxRange(displayRange)), textLength)
+        let selection = NSRange(location: location, length: 0)
+        window?.makeFirstResponder(self)
+        coordinator.isProgrammaticEdit = true
+        defer { coordinator.isProgrammaticEdit = false }
+        setSelectedRange(selection)
+        coordinator.previousCaretLocation = selection.location
+        sourceBlockActivationLogger.debug(
+            "Source block click selected active source end via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"
+        )
+        return true
     }
 
     private func displayRange(
@@ -156,6 +281,59 @@ extension NativeTextView {
         }
     }
 
+    private func activeSourceBlockDisplayRanges(
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator
+    ) -> [NSRange] {
+        let parsed = coordinator.parsedDocument(for: displayState.storage)
+        return parsed.markup.descendants(includingSelf: true).compactMap { node in
+            guard node.isSourceRevealBlockWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  (displayState.activeTokenIndices.contains(tokenIndex)
+                      || coordinator.activeTokenIndices.contains(tokenIndex)),
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  displayRange.length > 0 else {
+                return nil
+            }
+            return displayRange
+        }
+    }
+
+    private func inactiveSourceInlineDisplayRanges(
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator
+    ) -> [NSRange] {
+        let parsed = coordinator.parsedDocument(for: displayState.storage)
+        return parsed.markup.descendants(includingSelf: true).compactMap { node in
+            guard node.isSourceRevealInlineWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  !displayState.activeTokenIndices.contains(tokenIndex),
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  displayRange.length > 0 else {
+                return nil
+            }
+            return displayRange
+        }
+    }
+
+    private func activeSourceInlineDisplayRanges(
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator
+    ) -> [NSRange] {
+        let parsed = coordinator.parsedDocument(for: displayState.storage)
+        return parsed.markup.descendants(includingSelf: true).compactMap { node in
+            guard node.isSourceRevealInlineWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  (displayState.activeTokenIndices.contains(tokenIndex)
+                      || coordinator.activeTokenIndices.contains(tokenIndex)),
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  displayRange.length > 0 else {
+                return nil
+            }
+            return displayRange
+        }
+    }
+
     private func inactiveSourceBlockDisplayRange(
         intersecting fragmentRange: NSRange,
         inactiveDisplayRanges: [NSRange]
@@ -169,8 +347,100 @@ extension NativeTextView {
         return nil
     }
 
+    private func inlineSourceEndHitMatch(
+        localPoint: CGPoint,
+        displayRanges: [NSRange],
+        bridge: LayoutBridge
+    ) -> NSRange? {
+        var best: (range: NSRange, distance: CGFloat)?
+        for displayRange in displayRanges {
+            guard let rect = inlineSourceEndHitRect(for: displayRange, using: bridge),
+                  let distance = nearestVerticalDistance(from: localPoint, to: rect) else {
+                continue
+            }
+            if best == nil || distance < best!.distance {
+                best = (displayRange, distance)
+            }
+        }
+        return best?.range
+    }
+
+    private func nearestVerticalDistance(from point: CGPoint, to rect: CGRect) -> CGFloat? {
+        guard isUsableHitRect(rect) else { return nil }
+        let verticalTolerance = max(rect.height / 2, 44)
+        let candidates: [CGPoint]
+        if let scrollView = enclosingScrollView {
+            let offset = scrollView.contentView.bounds.origin
+            candidates = [
+                point,
+                CGPoint(x: point.x + offset.x, y: point.y + offset.y),
+                CGPoint(x: point.x - offset.x, y: point.y - offset.y)
+            ]
+        } else {
+            candidates = [point]
+        }
+        let horizontalSlop: CGFloat = 8
+        let distances = candidates.compactMap { candidate -> CGFloat? in
+            guard candidate.x >= rect.minX - horizontalSlop,
+                  candidate.x <= rect.maxX + horizontalSlop else {
+                return nil
+            }
+            let distance = abs(candidate.y - rect.midY)
+            return distance <= verticalTolerance ? distance : nil
+        }
+        return distances.min()
+    }
+
+    private func sourceRevealBlockDisplayRanges(
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator
+    ) -> [(displayRange: NSRange, tokenIndex: Int?)] {
+        let parsed = coordinator.parsedDocument(for: displayState.storage)
+        return parsed.markup.descendants(includingSelf: true).compactMap { node in
+            guard node.isSourceRevealBlockWhenActive,
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  displayRange.length > 0 else {
+                return nil
+            }
+            return (displayRange, node.tokenIndex)
+        }
+    }
+
     private func containsDisplayLocation(_ location: Int, in range: NSRange) -> Bool {
-        location >= range.location && location < NSMaxRange(range)
+        location >= range.location && location <= NSMaxRange(range)
+    }
+
+    private func inlineSourceEndHitRect(
+        for displayRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        guard displayRange.length > 0,
+              var rect = viewRect(forCharacterRange: displayRange, using: bridge),
+              isUsableHitRect(rect) else {
+            return nil
+        }
+
+        let lineHeight = max(layoutBridgeDefaultLineHeight(for: baseFont, using: bridge), rect.height)
+        let height = max(rect.height, lineHeight)
+        let verticalPadding: CGFloat = 12
+        rect = CGRect(
+            x: rect.maxX - 24,
+            y: rect.midY - (height / 2) - verticalPadding,
+            width: 96,
+            height: height + (verticalPadding * 2)
+        )
+        return rect
+    }
+
+    private func activeInlineSourceEndHitRect(
+        for displayRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        guard var rect = inlineSourceEndHitRect(for: displayRange, using: bridge) else {
+            return nil
+        }
+        rect.size.width = max(rect.width, 96)
+        return rect
     }
 
     private func sourceBlockHitRect(
@@ -179,14 +449,15 @@ extension NativeTextView {
         bridge: LayoutBridge,
         displayText: NSString
     ) -> CGRect? {
-        var rect = bridge.boundingRect(forCharacterRange: displayRange, in: textContainer)
+        var rect = viewRect(forCharacterRange: displayRange, using: bridge) ?? .zero
         if !isUsableHitRect(rect) {
-            rect = estimatedSourceBlockLineRect(
+            let estimatedRect = estimatedSourceBlockLineRect(
                 for: displayRange,
                 displayText: displayText,
                 textContainer: textContainer,
                 bridge: bridge
             ) ?? .zero
+            rect = viewRectFromTextContainerRect(estimatedRect)
         }
         guard rect.isNull == false,
               rect.isInfinite == false,
@@ -196,10 +467,90 @@ extension NativeTextView {
             return nil
         }
 
-        rect.origin.x = textContainerOrigin.x
-        rect.origin.y += textContainerOrigin.y
-        rect.size.width = textContainer.containerSize.width
+        let visibleOriginX = visibleTextContainerOriginX()
+        let visibleWidth = enclosingScrollView?.contentView.bounds.width
+            ?? visibleRect.width
+        let visibleEndX = visibleWidth + 24
+        rect.origin.x = visibleOriginX
+        rect.size.width = max(
+            rect.width,
+            visibleEndX - visibleOriginX,
+            textContainer.containerSize.width
+        )
         return rect.insetBy(dx: -2, dy: -6)
+    }
+
+    private func sourceBlockEndHitRect(
+        for displayRange: NSRange,
+        textContainer: NSTextContainer,
+        bridge: LayoutBridge,
+        displayText: NSString
+    ) -> CGRect? {
+        var rect = viewRect(forCharacterRange: displayRange, using: bridge) ?? .zero
+        if !isUsableHitRect(rect) {
+            let estimatedRect = estimatedSourceBlockLineRect(
+                for: displayRange,
+                displayText: displayText,
+                textContainer: textContainer,
+                bridge: bridge
+            ) ?? .zero
+            rect = viewRectFromTextContainerRect(estimatedRect)
+        }
+        guard isUsableHitRect(rect) else { return nil }
+
+        let visibleOriginX = visibleTextContainerOriginX()
+        let visibleWidth = enclosingScrollView?.contentView.bounds.width
+            ?? visibleRect.width
+        let visibleEndX = max(
+            visibleOriginX + visibleWidth,
+            bounds.width,
+            textContainer.containerSize.width
+        ) + 48
+        let endHitStartX = rect.maxX - 24
+        return CGRect(
+            x: endHitStartX,
+            y: rect.minY - 6,
+            width: max(28, visibleEndX - endHitStartX),
+            height: rect.height + 12
+        )
+    }
+
+    private func viewRectFromTextContainerRect(_ rect: CGRect) -> CGRect {
+        var converted = rect
+        converted.origin.x += textContainerOrigin.x
+        converted.origin.y += textContainerOrigin.y
+        if let scrollView = enclosingScrollView {
+            let contentOffset = scrollView.contentView.bounds.origin
+            converted.origin.x -= contentOffset.x
+            converted.origin.y -= contentOffset.y
+        }
+        return converted
+    }
+
+    private func visibleTextContainerOriginX() -> CGFloat {
+        var originX = textContainerOrigin.x
+        if let scrollView = enclosingScrollView {
+            originX -= scrollView.contentView.bounds.origin.x
+        }
+        return max(0, originX)
+    }
+
+    private func containsPointConsideringScroll(_ point: CGPoint, in rect: CGRect) -> Bool {
+        if rect.contains(point) {
+            return true
+        }
+        guard let scrollView = enclosingScrollView else {
+            return false
+        }
+
+        let offset = scrollView.contentView.bounds.origin
+        let plusOffset = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+        if rect.contains(plusOffset) {
+            return true
+        }
+
+        let minusOffset = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
+        return rect.contains(minusOffset)
     }
 
     private func estimatedSourceBlockLineRect(

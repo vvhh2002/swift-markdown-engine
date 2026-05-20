@@ -82,6 +82,24 @@ struct MarkdownEngineUIKitTests {
         #expect(attrs[.paragraphStyle] is NSParagraphStyle)
     }
 
+    @Test func uiKitStyleApplierUsesLineHeightMultiplier() throws {
+        let baseFont = UIFont.systemFont(ofSize: 16)
+        let configuration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(
+                paragraph: ParagraphStyle(lineHeightExtraSpacing: 2, lineHeightMultiplier: 1.5)
+            )
+        )
+        let attrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.body)],
+            baseFont: baseFont,
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: configuration
+        )
+        let paragraph = try #require(attrs[.paragraphStyle] as? NSParagraphStyle)
+
+        #expect(paragraph.minimumLineHeight > ceil(baseFont.lineHeight) + 2)
+    }
+
     @Test func uiKitStyleApplierCompensatesWYSIWYGListIndentWhitespace() throws {
         let baseFont = UIFont.systemFont(ofSize: 16)
         let configuration = MarkdownEditorConfiguration(
@@ -287,6 +305,8 @@ struct MarkdownEngineUIKitTests {
     @Test func uiKitServicesExposeFindBusAndHighlightTheme() {
         let scrollName = Notification.Name("find.scroll")
         let clearName = Notification.Name("find.clear")
+        let highlightName = Notification.Name("highlight.ranges")
+        let clearHighlightName = Notification.Name("highlight.clear")
         let boldName = Notification.Name("format.bold")
         let italicName = Notification.Name("format.italic")
         let boldStateName = Notification.Name("format.bold.state")
@@ -329,7 +349,9 @@ struct MarkdownEngineUIKitTests {
             selectionTaskCheckboxAvailabilityDidChange: taskAvailabilityName,
             selectionTableEditAvailabilityDidChange: tableAvailabilityName,
             findScrollToRange: scrollName,
-            findClearHighlights: clearName
+            findClearHighlights: clearName,
+            highlightRangesRequest: highlightName,
+            clearRangeHighlightsRequest: clearHighlightName
         )
         let theme = UIKitTheme(
             findMatchHighlight: .systemGreen,
@@ -359,8 +381,46 @@ struct MarkdownEngineUIKitTests {
         #expect(services.bus.selectionTableEditAvailabilityDidChange == tableAvailabilityName)
         #expect(services.bus.findScrollToRange == scrollName)
         #expect(services.bus.findClearHighlights == clearName)
+        #expect(services.bus.highlightRangesRequest == highlightName)
+        #expect(services.bus.clearRangeHighlightsRequest == clearHighlightName)
         #expect(theme.findMatchHighlight.isEqual(UIColor.systemGreen))
         #expect(theme.findCurrentMatchHighlight.isEqual(UIColor.systemOrange))
+    }
+
+    @MainActor
+    @Test func uiKitNativeTextViewUsesCompletionProvider() {
+        let textView = NativeUITextView()
+        textView.text = "alp"
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(completions: UIKitFixedCompletionProvider(values: ["alpha", "alpine"]))
+        )
+
+        let completions = textView.markdownCompletions(forPartialWordRange: NSRange(location: 0, length: 3))
+
+        #expect(completions == ["alpha", "alpine"])
+    }
+
+    @MainActor
+    @Test func uiKitNativeTextViewAppliesNoWrapAndLineNumberPolicy() {
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(
+                textLayout: TextLayoutPolicy(lineWrapping: .noWrap, showsLineNumbers: true, lineNumberGutterWidth: 60)
+            )
+        )
+
+        textView.applyMarkdownTextLayoutPolicy()
+
+        #expect(textView.textContainer.widthTracksTextView == false)
+        #expect(textView.textContainer.size.width > 1_000)
+        #expect(textView.showsHorizontalScrollIndicator)
+
+        let gutter = try #require(textView.subviews.compactMap { $0 as? MarkdownLineNumberGutterView }.first)
+        #expect(gutter.frame.width == 60)
+
+        textView.contentOffset = CGPoint(x: 12, y: 40)
+
+        #expect(gutter.frame.origin == CGPoint(x: 12, y: 40))
     }
 
     @MainActor
@@ -372,6 +432,40 @@ struct MarkdownEngineUIKitTests {
 
         #expect(textView.textStorage.length == (textView.text as NSString).length)
         #expect(textView.textStorage.attribute(.font, at: 2, effectiveRange: nil) is UIFont)
+    }
+
+    @MainActor
+    @Test func uiKitLayoutBridgeReturnsTextViewContentCoordinates() throws {
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 220))
+        textView.textContainerInset = UIEdgeInsets(top: 31, left: 17, bottom: 11, right: 13)
+        textView.textContainer.lineFragmentPadding = 5
+        textView.font = .systemFont(ofSize: 16)
+        textView.baseMarkdownFont = .systemFont(ofSize: 16)
+        textView.text = "alpha\nbeta"
+        textView.layoutIfNeeded()
+
+        let range = NSRange(location: 0, length: 5)
+        textView.markdownLayoutBridge.ensureLayout(for: range)
+
+        let contentRect = try #require(textView.markdownLayoutBridge.contentRect(for: range))
+        #expect(contentRect.minX >= textView.textContainerInset.left)
+        #expect(contentRect.minY >= textView.textContainerInset.top)
+
+        let fragment = try #require(textView.markdownLayoutBridge.lineFragments(for: range).first)
+        #expect(fragment.usedRect.minX >= textView.textContainerInset.left)
+        #expect(fragment.usedRect.minY >= textView.textContainerInset.top)
+        #expect(fragment.typographicBounds.minX >= textView.textContainerInset.left)
+        #expect(fragment.typographicBounds.minY >= textView.textContainerInset.top)
+
+        let firstLineViewport = CGRect(
+            x: 0,
+            y: textView.textContainerInset.top,
+            width: textView.bounds.width,
+            height: max(contentRect.height, 1)
+        )
+        let visibleRange = try #require(textView.markdownLayoutBridge.visibleCharacterRange(in: firstLineViewport))
+        #expect(visibleRange.location <= range.location)
+        #expect(NSIntersectionRange(visibleRange, range).length > 0)
     }
 
     @MainActor
@@ -1463,6 +1557,14 @@ private struct FixedUIKitMermaidRenderer: MermaidDiagramRenderer {
 
 private final class UIKitNotificationUserInfoCapture: @unchecked Sendable {
     var userInfo: [AnyHashable: Any]?
+}
+
+private struct UIKitFixedCompletionProvider: MarkdownCompletionProvider {
+    let values: [String]
+
+    func completions(for context: MarkdownCompletionContext) -> [String] {
+        values.filter { $0.hasPrefix(context.partialWord) }
+    }
 }
 
 private final class CountingUIKitSyntaxHighlighter: SyntaxHighlightingService,

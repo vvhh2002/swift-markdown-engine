@@ -33,7 +33,8 @@ struct TextStylingService {
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         let defaultLineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: layoutBridge)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = ceil(defaultLineHeight) + configuration.paragraph.lineHeightExtraSpacing
+        paragraph.minimumLineHeight = configuration.paragraph.resolvedLineHeight(baseLineHeight: defaultLineHeight)
+        paragraph.maximumLineHeight = paragraph.minimumLineHeight
         paragraph.lineSpacing = 0
         let baseParagraphSpacing = ceil(defaultLineHeight * configuration.paragraph.spacingFactor)
         paragraph.paragraphSpacing = baseParagraphSpacing
@@ -84,34 +85,17 @@ struct TextStylingService {
             configuration: configuration
         )
 
-        let spellingDisabledRanges = styledRanges.compactMap { (range, attrs) -> NSRange? in
-            attrs[.spellingState] as? Int == 0 ? range : nil
-        }
-
-        // Remove existing spelling markers before reapplying disabled ranges.
-        for disabledRange in spellingDisabledRanges {
-            layoutBridge?.removeTemporaryAttribute(.spellingState, forCharacterRange: disabledRange)
-        }
-
-        textView.textStorage?.beginEditing()
-        for disabledRange in spellingDisabledRanges {
-            textView.textStorage?.addAttribute(.spellingState, value: 0, range: disabledRange)
-        }
-        for paragraph in paragraphs {
-            textView.textStorage?.setAttributes([
+        AppKitRenderAdapter.apply(
+            styledRanges: styledRanges,
+            to: textView.textStorage,
+            targetRanges: paragraphs,
+            baseAttributes: [
                 .font: baseFont,
                 .foregroundColor: configuration.theme.bodyText,
                 .paragraphStyle: paragraphStyle
-            ], range: paragraph)
-            textView.textStorage?.removeAttribute(.link, range: paragraph)
-            for (range, attrs) in styledRanges where NSIntersectionRange(range, paragraph).length > 0 {
-                let clippedRange = NSIntersectionRange(range, paragraph)
-                for (key, value) in attrs {
-                    textView.textStorage?.addAttribute(key, value: value, range: clippedRange)
-                }
-            }
-        }
-        textView.textStorage?.endEditing()
+            ],
+            layoutBridge: layoutBridge
+        )
         // No ensureLayout here:
         textView.setNeedsDisplay(textView.visibleRect)
         (textView as? NativeTextView)?.ensureVisibleLayout()

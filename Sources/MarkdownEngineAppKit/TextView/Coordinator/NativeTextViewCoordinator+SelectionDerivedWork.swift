@@ -1,0 +1,377 @@
+//
+//  NativeTextViewCoordinator+SelectionDerivedWork.swift
+//  MarkdownEngineAppKit
+//
+//  Moves non-critical selection-derived state off the NSTextView selection hot path.
+//
+
+import AppKit
+import MarkdownEngineCore
+
+extension NativeTextViewCoordinator {
+    private struct SelectionDerivedSnapshot: Sendable {
+        var generation: Int
+        var sourceText: String
+        var displayText: String
+        var displayState: MarkdownDisplayState?
+        var selection: EditorSelection
+        var parsed: ParsedDocument
+        var activeTokenIndices: Set<Int>
+        var canUndo: Bool
+        var canRedo: Bool
+        var includeInlineSelection: Bool
+        var imageEmbedPreviewIsAllowed: Bool
+        var refreshCodeBlockSelections: Bool
+    }
+
+    private struct CodeBlockSelectionCandidate: Sendable {
+        var id: Int
+        var displayRange: NSRange
+        var language: String?
+        var code: String
+    }
+
+    private struct SelectionDerivedResult: Sendable {
+        var generation: Int
+        var selectionContext: EditorSelectionContext
+        var inlineSelectionState: InlineSelectionState?
+        var isImageEmbedActive: Bool
+        var codeBlockCandidates: [CodeBlockSelectionCandidate]?
+    }
+
+    func invalidateSelectionDerivedWork() {
+        selectionDerivedWorkGeneration += 1
+        selectionDerivedWorkTask?.cancel()
+        selectionDerivedWorkTask = nil
+    }
+
+    func currentEditorSelectionForDerivedWork(
+        textView: NSTextView,
+        sourceSelection: NSRange
+    ) -> EditorSelection {
+        if let displayState {
+            return EditorSelection.display(textView.selectedRange(), displayState: displayState)
+        }
+        return EditorSelection(
+            storageRange: sourceSelection,
+            displayRange: textView.selectedRange()
+        )
+    }
+
+    func scheduleSelectionDerivedWork(
+        textView: NSTextView,
+        sourceText: String,
+        displayState: MarkdownDisplayState?,
+        selection: EditorSelection,
+        parsed: ParsedDocument,
+        activeTokenIndices: Set<Int>,
+        includeInlineSelection: Bool,
+        imageEmbedPreviewIsAllowed: Bool,
+        refreshCodeBlockSelections: Bool
+    ) {
+        selectionDerivedWorkGeneration += 1
+        let generation = selectionDerivedWorkGeneration
+        selectionDerivedWorkTask?.cancel()
+
+        let snapshot = SelectionDerivedSnapshot(
+            generation: generation,
+            sourceText: sourceText,
+            displayText: textView.string,
+            displayState: displayState,
+            selection: selection,
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices,
+            canUndo: editorSession.canUndo,
+            canRedo: editorSession.canRedo,
+            includeInlineSelection: includeInlineSelection,
+            imageEmbedPreviewIsAllowed: imageEmbedPreviewIsAllowed,
+            refreshCodeBlockSelections: refreshCodeBlockSelections
+        )
+
+        selectionDerivedWorkTask = Task(priority: .userInitiated) { [weak self, weak textView, snapshot] in
+            let result = Self.makeSelectionDerivedResult(from: snapshot)
+            guard !Task.isCancelled else { return }
+            guard let coordinator = self, let targetTextView = textView else { return }
+            await MainActor.run {
+                coordinator.applySelectionDerivedResult(result, snapshot: snapshot, to: targetTextView)
+            }
+        }
+    }
+
+    private static func makeSelectionDerivedResult(
+        from snapshot: SelectionDerivedSnapshot
+    ) -> SelectionDerivedResult {
+        let selectionRange = snapshot.selection.storageRange
+        let sourceText = snapshot.sourceText
+        let selectionContext = EditorSelectionContext(
+            selection: snapshot.selection,
+            bold: MarkdownFormattingRules.boldSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            italic: MarkdownFormattingRules.italicSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            inlineCode: MarkdownFormattingRules.inlineCodeSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            codeBlock: MarkdownFormattingRules.codeBlockSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            link: MarkdownFormattingRules.linkSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            wikiLink: MarkdownFormattingRules.wikiLinkSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            heading: MarkdownFormattingRules.headingSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            list: MarkdownFormattingRules.listSelectionState(
+                text: sourceText,
+                selectedRange: selectionRange
+            ),
+            taskCheckbox: MarkdownTaskEditingRules.availability(
+                for: sourceText,
+                selectedRange: selectionRange
+            ),
+            tableEdit: MarkdownTableEditingRules.availability(
+                for: sourceText,
+                selectedRange: selectionRange
+            ),
+            canUndo: snapshot.canUndo,
+            canRedo: snapshot.canRedo
+        )
+        let inlineResult = snapshot.includeInlineSelection
+            ? makeInlineSelectionResult(from: snapshot)
+            : (state: nil, isImageEmbedActive: false)
+        let codeBlockCandidates = snapshot.refreshCodeBlockSelections
+            ? makeCodeBlockSelectionCandidates(from: snapshot)
+            : nil
+
+        return SelectionDerivedResult(
+            generation: snapshot.generation,
+            selectionContext: selectionContext,
+            inlineSelectionState: inlineResult.state,
+            isImageEmbedActive: inlineResult.isImageEmbedActive,
+            codeBlockCandidates: codeBlockCandidates
+        )
+    }
+
+    private func applySelectionDerivedResult(
+        _ result: SelectionDerivedResult,
+        snapshot: SelectionDerivedSnapshot,
+        to textView: NSTextView
+    ) {
+        guard result.generation == selectionDerivedWorkGeneration,
+              editorSession.state.sourceText == snapshot.sourceText,
+              textView.string == snapshot.displayText,
+              textView.selectedRange() == snapshot.selection.displayRange else {
+            return
+        }
+
+        postSelectionStates(result.selectionContext)
+
+        let caretRect: CGRect?
+        if let range = result.inlineSelectionState?.selection.displayRange,
+           let rect = textView.viewRect(forCharacterRange: range, using: layoutBridge) {
+            caretRect = rect
+        } else if result.inlineSelectionState != nil {
+            caretRect = textView.viewRect(forCharacterRange: textView.selectedRange(), using: layoutBridge)
+        } else {
+            caretRect = nil
+        }
+
+        applyInlineSelectionState(
+            result.inlineSelectionState,
+            isImageEmbedActive: result.isImageEmbedActive,
+            caretRect: caretRect
+        )
+
+        if let candidates = result.codeBlockCandidates {
+            applyCodeBlockSelectionCandidates(candidates, to: textView)
+        }
+    }
+
+    private static func makeInlineSelectionResult(
+        from snapshot: SelectionDerivedSnapshot
+    ) -> (state: InlineSelectionState?, isImageEmbedActive: Bool) {
+        let nsText = snapshot.sourceText as NSString
+        let selectionLocation = snapshot.selection.storageRange.location
+        let inlineContext = inlineTokenContext(
+            at: selectionLocation,
+            parsed: snapshot.parsed,
+            text: nsText
+        )
+        let isImageEmbedActive = inlineContext?.kind == .imageEmbed
+        guard let inlineContext else {
+            return (nil, false)
+        }
+
+        let displayText = snapshot.displayText as NSString
+        let openingMarkerLength = inlineContext.kind == .imageEmbed ? 3 : 2
+        let displayRange = selectionDisplayRange(
+            for: inlineContext.token,
+            openingMarkerLength: openingMarkerLength
+        )
+        guard NSMaxRange(displayRange) <= displayText.length else {
+            return (nil, isImageEmbedActive)
+        }
+
+        let shouldShowInlinePreview: Bool
+        switch inlineContext.kind {
+        case .wikiLink:
+            shouldShowInlinePreview = true
+        case .imageEmbed:
+            shouldShowInlinePreview = snapshot.imageEmbedPreviewIsAllowed
+                && selectionLocation >= inlineContext.token.range.location + 3
+                && selectionLocation <= NSMaxRange(inlineContext.token.range) - 2
+        }
+        guard shouldShowInlinePreview else {
+            return (nil, isImageEmbedActive)
+        }
+
+        let storageRange = inlineContext.kind == .wikiLink
+            ? storageRange(
+                containingDisplayLocation: snapshot.selection.displayRange.location,
+                displayRange: displayRange,
+                metadata: snapshot.displayState?.wikiLinkMetadata ?? [:]
+            )
+            : nil
+        let selection = WikiLinkSelection(
+            displayRange: displayRange,
+            storageRange: storageRange,
+            placeholder: displayText.substring(with: displayRange)
+        )
+        return (InlineSelectionState(kind: inlineContext.kind, selection: selection), isImageEmbedActive)
+    }
+
+    private static func makeCodeBlockSelectionCandidates(
+        from snapshot: SelectionDerivedSnapshot
+    ) -> [CodeBlockSelectionCandidate] {
+        let activeDisplayState = snapshot.displayState?.mode == .wysiwyg ? snapshot.displayState : nil
+        let storageText = activeDisplayState?.storage ?? snapshot.sourceText
+        let nsStorageText = storageText as NSString
+        let displayText = snapshot.displayText as NSString
+        return snapshot.parsed.tokens.enumerated().compactMap { originalIndex, token in
+            guard token.kind == .codeBlock,
+                  !snapshot.activeTokenIndices.contains(originalIndex) else {
+                return nil
+            }
+            let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
+                ?? token.range
+            guard NSMaxRange(displayRange) <= displayText.length,
+                  NSMaxRange(token.contentRange) <= nsStorageText.length else {
+                return nil
+            }
+            return CodeBlockSelectionCandidate(
+                id: originalIndex,
+                displayRange: displayRange,
+                language: MarkdownTokenizer.extractLanguage(from: token, in: storageText),
+                code: nsStorageText.substring(with: token.contentRange)
+            )
+        }
+    }
+
+    private func applyInlineSelectionState(
+        _ inlineSelectionState: InlineSelectionState?,
+        isImageEmbedActive: Bool,
+        caretRect: CGRect?
+    ) {
+        self.isWikiLinkActive = inlineSelectionState?.kind == .wikiLink
+        self.isImageEmbedActive = isImageEmbedActive
+        if let caretRect {
+            onCaretRectChange?(caretRect)
+        }
+        onInlineSelectionChange?(inlineSelectionState)
+    }
+
+    private func applyCodeBlockSelectionCandidates(
+        _ candidates: [CodeBlockSelectionCandidate],
+        to textView: NSTextView
+    ) {
+        guard let textContainer = textView.textContainer else {
+            onCodeBlockSelectionChange?([])
+            return
+        }
+        let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
+        if !didEnsureLayoutForCurrentDocument, let textLayoutManager = textView.textLayoutManager {
+            textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+            didEnsureLayoutForCurrentDocument = true
+        }
+        let selections = candidates.compactMap { candidate -> CodeBlockSelection? in
+            guard var boundingRect = textView.viewRect(
+                forCharacterRange: candidate.displayRange,
+                using: layoutBridge
+            ) else {
+                return nil
+            }
+            boundingRect.origin.x = textView.textContainerOrigin.x - scrollOffset.x
+            boundingRect.size.width = textContainer.containerSize.width
+            return CodeBlockSelection(
+                id: candidate.id,
+                rect: boundingRect,
+                language: candidate.language,
+                code: candidate.code
+            )
+        }
+        onCodeBlockSelectionChange?(selections)
+    }
+
+    private static func inlineTokenContext(
+        at selectionLocation: Int,
+        parsed: ParsedDocument,
+        text: NSString
+    ) -> (token: MarkdownToken, kind: InlineSelectionKind)? {
+        for token in parsed.imageEmbedTokens {
+            guard token.containsSelectionOrStandaloneParagraph(selectionLocation, in: text),
+                  !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: parsed.codeTokens) else {
+                continue
+            }
+            return (token, .imageEmbed)
+        }
+
+        for token in parsed.wikiLinkTokens {
+            let start = token.range.location + 2
+            let end = NSMaxRange(token.range) - 2
+            guard selectionLocation >= start && selectionLocation <= end else { continue }
+            guard !MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: parsed.codeTokens) else { break }
+            return (token, .wikiLink)
+        }
+        return nil
+    }
+
+    private static func selectionDisplayRange(
+        for token: MarkdownToken,
+        openingMarkerLength: Int
+    ) -> NSRange {
+        let leftRange = token.markerRanges.first
+            ?? NSRange(location: token.range.location, length: min(openingMarkerLength, token.range.length))
+        let rightRange = token.markerRanges.last
+            ?? NSRange(
+                location: max(token.range.location, NSMaxRange(token.range) - min(2, token.range.length)),
+                length: min(2, token.range.length)
+            )
+        return NSRange(location: leftRange.location, length: rightRange.location + rightRange.length - leftRange.location)
+    }
+
+    private static func storageRange(
+        containingDisplayLocation location: Int,
+        displayRange: NSRange,
+        metadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
+    ) -> NSRange? {
+        for (key, value) in metadata {
+            let keyRange = NSRange(location: key.location, length: key.length)
+            if NSLocationInRange(location, keyRange) {
+                return value.storageRange
+            }
+        }
+        return metadata[WikiLinkService.RangeKey(displayRange)]?.storageRange
+    }
+}

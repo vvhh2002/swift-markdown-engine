@@ -195,8 +195,10 @@ public enum MarkdownStyleApplierAppKit {
                 attrs[.strikethroughColor] = configuration.theme.strikethroughColor
             case .spellingSuppressed:
                 attrs[.spellingState] = 0
-            case .syntaxToken:
-                break
+            case .syntaxToken(let kind):
+                if let color = AppKitSyntaxHighlightingServiceAdapter.color(from: kind) {
+                    attrs[.foregroundColor] = color
+                }
             }
         }
 
@@ -330,8 +332,9 @@ public enum MarkdownStyleApplierAppKit {
 
         switch role {
         case .body:
-            style.minimumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
-            style.maximumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
+            let lineHeight = configuration.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
         case .heading(let level):
             let headingFont = font(
@@ -341,18 +344,26 @@ public enum MarkdownStyleApplierAppKit {
                 codeFont: codeFont,
                 configuration: configuration
             )
-            let headingLineHeight = ceil(
+            let headingBaseLineHeight = ceil(
                 layoutBridge?.defaultLineHeight(for: headingFont)
                 ?? (headingFont.ascender - headingFont.descender + headingFont.leading)
-            ) + 1
+            )
+            let headingLineHeight = configuration.paragraph.resolvedLineHeight(
+                baseLineHeight: headingBaseLineHeight,
+                extraSpacing: 1
+            )
             style.minimumLineHeight = headingLineHeight
             style.maximumLineHeight = headingLineHeight
             style.paragraphSpacingBefore = headingFont.pointSize * configuration.headings.topSpacingEm(for: level)
             style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
         case .codeBlock:
-            let lineHeight = ceil(
+            let codeBaseLineHeight = ceil(
                 layoutBridge?.defaultLineHeight(for: codeFont)
                 ?? (codeFont.ascender - codeFont.descender + codeFont.leading)
+            )
+            let lineHeight = configuration.paragraph.resolvedLineHeight(
+                baseLineHeight: codeBaseLineHeight,
+                extraSpacing: 0
             )
             style.lineBreakMode = .byCharWrapping
             style.paragraphSpacingBefore = configuration.codeBlock.paragraphSpacing
@@ -364,15 +375,23 @@ public enum MarkdownStyleApplierAppKit {
             style.maximumLineHeight = lineHeight
         case .blockQuote(let level):
             let indent = CGFloat(max(level, 1)) * configuration.blockQuote.indentPerLevel
-            style.minimumLineHeight = baseLineHeight + configuration.blockQuote.extraLineHeight
-            style.maximumLineHeight = baseLineHeight + configuration.blockQuote.extraLineHeight
+            let lineHeight = configuration.paragraph.resolvedLineHeight(
+                baseLineHeight: baseLineHeight,
+                extraSpacing: configuration.blockQuote.extraLineHeight
+            )
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
             style.headIndent = indent
             style.firstLineHeadIndent = indent
             style.tailIndent = -indent
         case .list(let indentLevel, _):
-            style.minimumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
-            style.maximumLineHeight = baseLineHeight + configuration.lists.extraLineHeight
+            let lineHeight = configuration.paragraph.resolvedLineHeight(
+                baseLineHeight: baseLineHeight,
+                extraSpacing: configuration.lists.extraLineHeight
+            )
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
             style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
             let targetFirstLineIndent = CGFloat(indentLevel) * configuration.lists.indentPerLevel
             let visibleWYSIWYGIndentWidth = configuration.editingMode == .wysiwyg
@@ -402,8 +421,9 @@ public enum MarkdownStyleApplierAppKit {
             layoutBridge?.defaultLineHeight(for: baseFont)
             ?? (baseFont.ascender - baseFont.descender + baseFont.leading)
         )
-        style.minimumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
-        style.maximumLineHeight = baseLineHeight + configuration.paragraph.lineHeightExtraSpacing
+        let lineHeight = configuration.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
         style.paragraphSpacingBefore = ceil(baseLineHeight * 0.35)
         style.paragraphSpacing = ceil(baseLineHeight * configuration.paragraph.spacingFactor)
         return style
@@ -416,8 +436,8 @@ public enum MarkdownStyleApplierAppKit {
         columns: [MarkdownTableColumn] = []
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        let lineHeight = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
-            + configuration.paragraph.lineHeightExtraSpacing
+        let baseLineHeight = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
+        let lineHeight = configuration.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
         let tabInterval = max(128, ceil(baseFont.pointSize * 10))
         let tableWidth = layoutBridge?.tableLayoutWidth
         style.minimumLineHeight = lineHeight + 4

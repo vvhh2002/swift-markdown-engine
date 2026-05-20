@@ -109,9 +109,39 @@ enum MarkdownStyler {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let sourceText = displayState?.storage ?? text
-        let document = precomputedDocument
-            ?? precomputedTokens.map { MarkdownParsedDocument.parse(sourceText, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(sourceText)
+        let parsedDocument = MarkdownDocumentQuery.document(
+            text: sourceText,
+            tokens: precomputedTokens,
+            document: precomputedDocument
+        )
+        let renderPlan: EditorRenderPlan
+        if let displayState {
+            let storageScopedRanges = scopedRanges?.map {
+                displayState.storageRange(forDisplayRange: $0)
+            }
+            renderPlan = EditorRenderPipeline.makePlan(
+                displayState: displayState,
+                activeTokenIndices: activeTokenIndices,
+                document: parsedDocument,
+                scopedStorageRanges: storageScopedRanges,
+                configuration: configuration.coreConfiguration,
+                wikiLinkResolver: configuration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider,
+                syntaxHighlighter: AppKitSyntaxHighlightingServiceAdapter(configuration.services.syntaxHighlighter)
+            )
+        } else {
+            renderPlan = EditorRenderPipeline.makePlan(
+                text: text,
+                activeTokenIndices: activeTokenIndices,
+                document: parsedDocument,
+                scopedStorageRanges: scopedRanges,
+                configuration: configuration.coreConfiguration,
+                wikiLinkResolver: configuration.services.wikiLinks,
+                wikiLinkIDProvider: wikiLinkIDProvider,
+                syntaxHighlighter: AppKitSyntaxHighlightingServiceAdapter(configuration.services.syntaxHighlighter)
+            )
+        }
+        let document = renderPlan.document
         let tokens = document.tokens
         let codeTokens = tokens.filter { $0.kind.suppressesInlineParsing }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(
@@ -174,30 +204,7 @@ enum MarkdownStyler {
         )
 
         var result: [StyledRange] = []
-        let semanticPlan: [StyledRangePlan]
-        if let displayState, displayState.mode == .wysiwyg {
-            let storageScopedRanges = scopedRanges?.map {
-                displayState.storageRange(forDisplayRange: $0)
-            }
-            semanticPlan = MarkdownStylePlanner.makePlan(
-                displayState: displayState,
-                document: document,
-                activeTokenIndices: activeTokenIndices,
-                scopedRanges: storageScopedRanges,
-                configuration: configuration.coreConfiguration,
-                wikiLinkResolver: configuration.services.wikiLinks,
-                wikiLinkIDProvider: wikiLinkIDProvider
-            )
-        } else {
-            semanticPlan = MarkdownStylePlanner.makePlan(
-                document: document,
-                activeTokenIndices: activeTokenIndices,
-                scopedRanges: scopedRanges,
-                configuration: configuration.coreConfiguration,
-                wikiLinkResolver: configuration.services.wikiLinks,
-                wikiLinkIDProvider: wikiLinkIDProvider
-            )
-        }
+        let semanticPlan = renderPlan.styledRanges
         result += MarkdownStyleApplierAppKit.attributes(
             for: semanticPlan,
             baseFont: baseFont,

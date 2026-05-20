@@ -11,33 +11,236 @@ private let markdownEditorUIKitLogger = Logger(
 public final class NativeUITextView: UITextView {
     static let caretCenteringDebugNotification = Notification.Name("MarkdownEngineCaretCenteringDebug")
     static let editorDebugNotification = Notification.Name("MarkdownEngineEditorDebug")
+    static let keyboardDebugNotification = Notification.Name("MarkdownEngineKeyboardDebug")
 
     public var markdownConfiguration: MarkdownEditorConfiguration = .default
     public var baseMarkdownFont: UIFont = .preferredFont(forTextStyle: .body)
     public var isRestylingMarkdown = false
     public var performMarkdownBacktab: (() -> Void)?
+    public var performCoreUndo: (() -> Bool)?
+    public var performCoreRedo: (() -> Bool)?
+    public var applyCorePasteEdit: ((MarkdownTextEdit) -> Bool)?
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onColorAppearanceChange: (() -> Void)?
+    public var onRenderedViewportChange: ((String) -> Void)?
+    public var handleVerticalArrowKey: ((UIKeyboardHIDUsage) -> Bool)?
     public var centersSelectionAfterEdit = true
     private var managedCaretCenteringBottomInset: CGFloat = 0
+    private var managedKeyboardAvoidanceBottomInset: CGFloat = 0
+    private var lastDrawingInvalidationBounds: CGRect = .null
+    private(set) var drawingInvalidationGeneration = 0
+    private var scheduledRevealGeneration = 0
+    private var verticalArrowRepeatTask: Task<Void, Never>?
+    private var verticalArrowRepeatKeyCode: UIKeyboardHIDUsage?
+    private var keyboardObserverTokens: [NSObjectProtocol] = []
+    private var lineNumberGutterView: MarkdownLineNumberGutterView?
+    private lazy var textKit2LayoutBridge = UIKitTextKit2LayoutBridge(textView: self)
+
+    var markdownLayoutBridge: MarkdownTextLayoutBridge {
+        textKit2LayoutBridge
+    }
+
+    public override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        subscribeToKeyboardNotifications()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        subscribeToKeyboardNotifications()
+    }
+
+    deinit {
+        verticalArrowRepeatTask?.cancel()
+        unsubscribeFromKeyboardNotifications()
+    }
+
+    public override var bounds: CGRect {
+        didSet {
+            invalidateRenderedMarkdownIfViewportChanged(reason: "boundsChanged")
+        }
+    }
+
+    public override var contentOffset: CGPoint {
+        didSet {
+            invalidateRenderedMarkdownIfViewportChanged(reason: "contentOffsetChanged")
+            updateLineNumberGutterFrame()
+        }
+    }
 
     public override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
+        if shouldInstallVerticalArrowKeyCommands {
+            commands.insert(contentsOf: [
+                markdownPriorityKeyCommand(
+                    input: UIKeyCommand.inputUpArrow,
+                    action: #selector(handleMarkdownUpArrowCommand(_:))
+                ),
+                markdownPriorityKeyCommand(
+                    input: UIKeyCommand.inputDownArrow,
+                    action: #selector(handleMarkdownDownArrowCommand(_:))
+                )
+            ], at: 0)
+        }
         commands.append(UIKeyCommand(
             input: "\t",
             modifierFlags: [.shift],
             action: #selector(handleMarkdownBacktabCommand(_:))
+        ))
+        commands.append(UIKeyCommand(
+            input: "z",
+            modifierFlags: [.command],
+            action: #selector(handleMarkdownUndoCommand(_:))
+        ))
+        commands.append(UIKeyCommand(
+            input: "z",
+            modifierFlags: [.command, .shift],
+            action: #selector(handleMarkdownRedoCommand(_:))
         ))
         return commands
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        applyMarkdownTextLayoutPolicy()
         updateCaretCenteringBottomInset()
+        invalidateRenderedMarkdownIfViewportChanged(reason: "layoutSubviews")
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            subscribeToKeyboardNotifications()
+        } else {
+            setManagedKeyboardAvoidanceBottomInset(0, reason: "windowDetached")
+        }
+    }
+
+    public func markdownCompletions(forPartialWordRange range: NSRange) -> [String] {
+        let nsText = textStorage.string as NSString
+        let safeRange = CaretRevealPlanner.clampedRange(range, documentLength: nsText.length)
+        let context = MarkdownCompletionContext(
+            text: textStorage.string,
+            selectedRange: selectedRange,
+            partialWordRange: safeRange,
+            partialWord: nsText.substring(with: safeRange)
+        )
+        return markdownConfiguration.services.completions.completions(for: context)
+    }
+
+    func applyMarkdownTextLayoutPolicy() {
+        let policy = markdownConfiguration.core.textLayout
+        let wraps = policy.lineWrapping == .wrap
+        textContainer.widthTracksTextView = wraps
+        if wraps {
+            let targetWidth = max(
+                1,
+                bounds.width - textContainerInset.left - textContainerInset.right
+            )
+            if abs(textContainer.size.width - targetWidth) > 0.5 {
+                textContainer.size = CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+            }
+            alwaysBounceHorizontal = false
+            showsHorizontalScrollIndicator = false
+        } else {
+            let targetWidth = max(bounds.width, 20_000)
+            if abs(textContainer.size.width - targetWidth) > 0.5 {
+                textContainer.size = CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+            }
+            alwaysBounceHorizontal = true
+            showsHorizontalScrollIndicator = true
+        }
+
+        applyLineNumberGutter(policy: policy)
+    }
+
+    private func applyLineNumberGutter(policy: TextLayoutPolicy) {
+        guard policy.showsLineNumbers else {
+            lineNumberGutterView?.removeFromSuperview()
+            lineNumberGutterView = nil
+            return
+        }
+
+        let gutter = lineNumberGutterView ?? {
+            let view = MarkdownLineNumberGutterView()
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+            view.textView = self
+            addSubview(view)
+            lineNumberGutterView = view
+            return view
+        }()
+        updateLineNumberGutterFrame(width: max(28, policy.lineNumberGutterWidth))
+        bringSubviewToFront(gutter)
+        gutter.setNeedsDisplay()
+    }
+
+    private func updateLineNumberGutterFrame(width: CGFloat? = nil) {
+        guard let gutter = lineNumberGutterView else {
+            return
+        }
+        let resolvedWidth = width ?? gutter.bounds.width
+        gutter.frame = CGRect(
+            x: contentOffset.x,
+            y: contentOffset.y,
+            width: resolvedWidth,
+            height: bounds.height
+        )
+        gutter.setNeedsDisplay()
     }
 
     @objc private func handleMarkdownBacktabCommand(_ command: UIKeyCommand) {
         performMarkdownBacktab?()
+    }
+
+    @objc private func handleMarkdownUndoCommand(_ command: UIKeyCommand) {
+        if performCoreUndo?() != true {
+            undoManager?.undo()
+        }
+    }
+
+    @objc private func handleMarkdownRedoCommand(_ command: UIKeyCommand) {
+        if performCoreRedo?() != true {
+            undoManager?.redo()
+        }
+    }
+
+    @objc private func handleMarkdownUpArrowCommand(_ command: UIKeyCommand) {
+        handleVerticalArrowKeyCommand(.keyboardUpArrow)
+    }
+
+    @objc private func handleMarkdownDownArrowCommand(_ command: UIKeyCommand) {
+        handleVerticalArrowKeyCommand(.keyboardDownArrow)
+    }
+
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if handleVerticalArrowPresses(presses, source: "pressesBegan", startsRepeat: true) {
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    public override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if handleVerticalArrowPresses(presses, source: "pressesChanged", startsRepeat: false) {
+            return
+        }
+        super.pressesChanged(presses, with: event)
+    }
+
+    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let keyCode = verticalArrowKeyCode(in: presses) {
+            stopVerticalArrowRepeat(source: "pressesEnded", keyCode: keyCode)
+            return
+        }
+        super.pressesEnded(presses, with: event)
+    }
+
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let keyCode = verticalArrowKeyCode(in: presses) {
+            stopVerticalArrowRepeat(source: "pressesCancelled", keyCode: keyCode)
+            return
+        }
+        super.pressesCancelled(presses, with: event)
     }
 
     public override func draw(_ rect: CGRect) {
@@ -56,6 +259,220 @@ public final class NativeUITextView: UITextView {
             return
         }
         onColorAppearanceChange?()
+    }
+
+    private func verticalArrowKeyCode(in presses: Set<UIPress>) -> UIKeyboardHIDUsage? {
+        guard presses.count == 1,
+              let key = presses.first?.key,
+              key.modifierFlags.isEmpty else {
+            return nil
+        }
+        switch key.keyCode {
+        case .keyboardUpArrow, .keyboardDownArrow:
+            return key.keyCode
+        default:
+            return nil
+        }
+    }
+
+    private func handleVerticalArrowPresses(
+        _ presses: Set<UIPress>,
+        source: String,
+        startsRepeat: Bool
+    ) -> Bool {
+        guard let keyCode = verticalArrowKeyCode(in: presses) else { return false }
+        if !startsRepeat,
+           verticalArrowRepeatTask != nil,
+           verticalArrowRepeatKeyCode == keyCode {
+            publishKeyboardDebug(source: source, keyCode: keyCode, handled: true)
+            return true
+        }
+
+        let handled = handleVerticalArrowKey?(keyCode) == true
+        publishKeyboardDebug(source: source, keyCode: keyCode, handled: handled)
+        if handled {
+            startVerticalArrowRepeat(keyCode: keyCode)
+        }
+        return handled
+    }
+
+    private var shouldInstallVerticalArrowKeyCommands: Bool {
+        markdownConfiguration.core.editingMode == .wysiwyg
+            && markedTextRange == nil
+            && selectedRange.length == 0
+            && handleVerticalArrowKey != nil
+    }
+
+    private func markdownPriorityKeyCommand(input: String, action: Selector) -> UIKeyCommand {
+        let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }
+
+    private func handleVerticalArrowKeyCommand(_ keyCode: UIKeyboardHIDUsage) {
+        let handled = handleVerticalArrowKey?(keyCode) == true
+        publishKeyboardDebug(source: "keyCommand", keyCode: keyCode, handled: handled)
+    }
+
+    func simulateVerticalArrowHoldForAutomation(
+        keyCode: UIKeyboardHIDUsage,
+        repeatCount: Int,
+        initialDelay: TimeInterval = 0.01,
+        interval: TimeInterval = 0.01,
+        completion: @escaping (Int) -> Void
+    ) {
+        stopVerticalArrowRepeat(source: "simulateHoldReset", keyCode: keyCode, publish: false)
+        let boundedRepeatCount = max(1, min(repeatCount, 100))
+        let handled = handleVerticalArrowKey?(keyCode) == true
+        publishKeyboardDebug(
+            source: "simulateHoldInitial",
+            keyCode: keyCode,
+            handled: handled,
+            repeatCount: handled ? 1 : 0
+        )
+        guard handled else {
+            completion(0)
+            return
+        }
+        guard boundedRepeatCount > 1 else {
+            completion(1)
+            return
+        }
+        startVerticalArrowRepeat(
+            keyCode: keyCode,
+            initialDelay: initialDelay,
+            interval: interval,
+            maximumRepeatCount: boundedRepeatCount - 1
+        ) { handledRepeatCount in
+            completion(1 + handledRepeatCount)
+        }
+    }
+
+    func simulateKeyboardAvoidanceForAutomation(bottomInset: CGFloat) {
+        setManagedKeyboardAvoidanceBottomInset(
+            bottomInset,
+            reason: "simulatedKeyboardAvoidance",
+            duration: 0
+        )
+    }
+
+    private func startVerticalArrowRepeat(
+        keyCode: UIKeyboardHIDUsage,
+        initialDelay: TimeInterval = 0.32,
+        interval: TimeInterval = 0.055,
+        maximumRepeatCount: Int? = nil,
+        completion: ((Int) -> Void)? = nil
+    ) {
+        if maximumRepeatCount == nil,
+           verticalArrowRepeatTask != nil,
+           verticalArrowRepeatKeyCode == keyCode {
+            return
+        }
+
+        stopVerticalArrowRepeat(source: "repeatRestart", keyCode: keyCode, publish: false)
+        verticalArrowRepeatKeyCode = keyCode
+        publishKeyboardDebug(source: "repeatStarted", keyCode: keyCode, handled: true)
+
+        verticalArrowRepeatTask = Task { @MainActor [weak self] in
+            let initialDelayNanos = Self.nanoseconds(for: initialDelay)
+            if initialDelayNanos > 0 {
+                try? await Task.sleep(nanoseconds: initialDelayNanos)
+            }
+
+            var handledCount = 0
+            while !Task.isCancelled {
+                guard let self, self.verticalArrowRepeatKeyCode == keyCode else { return }
+                let handled = self.handleVerticalArrowKey?(keyCode) == true
+                guard handled else {
+                    self.publishKeyboardDebug(
+                        source: "repeatStoppedUnhandled",
+                        keyCode: keyCode,
+                        handled: false,
+                        repeatCount: handledCount
+                    )
+                    self.stopVerticalArrowRepeat(source: "repeatStoppedUnhandled", keyCode: keyCode, publish: false)
+                    completion?(handledCount)
+                    return
+                }
+
+                handledCount += 1
+                self.publishKeyboardDebug(
+                    source: "repeatTick",
+                    keyCode: keyCode,
+                    handled: true,
+                    repeatCount: handledCount
+                )
+
+                if let maximumRepeatCount, handledCount >= maximumRepeatCount {
+                    self.stopVerticalArrowRepeat(source: "repeatCompleted", keyCode: keyCode, publish: false)
+                    self.publishKeyboardDebug(
+                        source: "repeatCompleted",
+                        keyCode: keyCode,
+                        handled: true,
+                        repeatCount: handledCount
+                    )
+                    completion?(handledCount)
+                    return
+                }
+
+                let intervalNanos = Self.nanoseconds(for: interval)
+                if intervalNanos > 0 {
+                    try? await Task.sleep(nanoseconds: intervalNanos)
+                } else {
+                    await Task.yield()
+                }
+            }
+        }
+    }
+
+    private func stopVerticalArrowRepeat(
+        source: String,
+        keyCode: UIKeyboardHIDUsage,
+        publish: Bool = true
+    ) {
+        verticalArrowRepeatTask?.cancel()
+        verticalArrowRepeatTask = nil
+        verticalArrowRepeatKeyCode = nil
+        if publish {
+            publishKeyboardDebug(source: source, keyCode: keyCode, handled: true)
+        }
+    }
+
+    private static func nanoseconds(for interval: TimeInterval) -> UInt64 {
+        UInt64(max(0, interval) * 1_000_000_000)
+    }
+
+    private func publishKeyboardDebug(
+        source: String,
+        keyCode: UIKeyboardHIDUsage,
+        handled: Bool,
+        repeatCount: Int = 0
+    ) {
+        NotificationCenter.default.post(
+            name: Self.keyboardDebugNotification,
+            object: self,
+            userInfo: [
+                "source": source,
+                "key": debugName(for: keyCode),
+                "handled": handled,
+                "repeatCount": repeatCount,
+                "selectionLocation": selectedRange.location,
+                "selectionLength": selectedRange.length,
+                "textLength": ((text ?? "") as NSString).length,
+                "isFirstResponder": isFirstResponder
+            ]
+        )
+    }
+
+    private func debugName(for keyCode: UIKeyboardHIDUsage) -> String {
+        switch keyCode {
+        case .keyboardUpArrow:
+            return "up"
+        case .keyboardDownArrow:
+            return "down"
+        default:
+            return "\(keyCode.rawValue)"
+        }
     }
 
     public override func paste(_ sender: Any?) {
@@ -103,16 +520,14 @@ public final class NativeUITextView: UITextView {
     }
 
     private func applyPasteEdit(_ edit: MarkdownTextEdit) {
-        let shouldChange = delegate?.textView?(
+        if applyCorePasteEdit?(edit) == true {
+            return
+        }
+        _ = delegate?.textView?(
             self,
             shouldChangeTextIn: edit.range,
             replacementText: edit.replacement
-        ) ?? true
-        guard shouldChange else { return }
-
-        textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
-        selectedRange = edit.selectedRange
-        delegate?.textViewDidChange?(self)
+        )
     }
 
     private func textFromPastedFileURL(pasteboard: UIPasteboard) -> String? {
@@ -135,7 +550,8 @@ public final class NativeUITextView: UITextView {
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         displayState: MarkdownDisplayState? = nil,
         parsedDocument: MarkdownParsedDocument? = nil,
-        sourceScopedRanges: [NSRange]? = nil
+        sourceScopedRanges: [NSRange]? = nil,
+        renderInvalidation: EditorRenderInvalidation = .full
     ) {
         isRestylingMarkdown = true
         defer { isRestylingMarkdown = false }
@@ -146,8 +562,11 @@ public final class NativeUITextView: UITextView {
         let codeFontSize = round(baseMarkdownFont.pointSize * markdownConfiguration.core.codeBlock.fontSizeScale)
         let codeFont = UIFont.monospacedSystemFont(ofSize: codeFontSize, weight: .regular)
         let baseParagraph = NSMutableParagraphStyle()
-        baseParagraph.minimumLineHeight = ceil(baseMarkdownFont.lineHeight) + markdownConfiguration.core.paragraph.lineHeightExtraSpacing
-        baseParagraph.maximumLineHeight = ceil(baseMarkdownFont.lineHeight) + markdownConfiguration.core.paragraph.lineHeightExtraSpacing
+        let baseLineHeight = markdownConfiguration.core.paragraph.resolvedLineHeight(
+            baseLineHeight: ceil(baseMarkdownFont.lineHeight)
+        )
+        baseParagraph.minimumLineHeight = baseLineHeight
+        baseParagraph.maximumLineHeight = baseLineHeight
         baseParagraph.paragraphSpacing = ceil(baseMarkdownFont.lineHeight * markdownConfiguration.core.paragraph.spacingFactor)
 
         let attributed = NSMutableAttributedString(string: text, attributes: [
@@ -157,24 +576,30 @@ public final class NativeUITextView: UITextView {
         ])
 
         let sourceText = displayState?.storage ?? text
-        let document = parsedDocument ?? MarkdownParsedDocument.parse(sourceText)
-        let plans: [StyledRangePlan]
-        if let displayState, displayState.mode == .wysiwyg {
-            plans = MarkdownStylePlanner.makePlan(
+        let document = MarkdownDocumentQuery.document(
+            text: sourceText,
+            document: parsedDocument
+        )
+        let renderPlan: EditorRenderPlan
+        if let displayState {
+            renderPlan = EditorRenderPipeline.makePlan(
                 displayState: displayState,
-                document: document,
                 activeTokenIndices: activeTokenIndices,
-                scopedRanges: sourceScopedRanges,
+                document: document,
+                scopedStorageRanges: sourceScopedRanges,
+                invalidation: renderInvalidation,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,
                 wikiLinkIDProvider: wikiLinkIDProvider,
                 syntaxHighlighter: markdownConfiguration.services.syntaxHighlighter
             )
         } else {
-            plans = MarkdownStylePlanner.makePlan(
-                document: document,
+            renderPlan = EditorRenderPipeline.makePlan(
+                text: text,
                 activeTokenIndices: activeTokenIndices,
-                scopedRanges: sourceScopedRanges,
+                document: document,
+                scopedStorageRanges: sourceScopedRanges,
+                invalidation: renderInvalidation,
                 configuration: markdownConfiguration.core,
                 wikiLinkResolver: markdownConfiguration.services.wikiLinks,
                 wikiLinkIDProvider: wikiLinkIDProvider,
@@ -182,7 +607,7 @@ public final class NativeUITextView: UITextView {
             )
         }
         MarkdownStyleApplierUIKit.apply(
-            plans: plans,
+            plans: renderPlan.styledRanges,
             to: attributed,
             baseFont: baseMarkdownFont,
             codeFont: codeFont,
@@ -191,9 +616,12 @@ public final class NativeUITextView: UITextView {
         )
 
         let selectedRange = self.selectedRange
-        textStorage.beginEditing()
-        textStorage.setAttributedString(attributed)
-        textStorage.endEditing()
+        UIKitRenderAdapter.apply(
+            attributed: attributed,
+            renderPlan: renderPlan,
+            to: textStorage,
+            fullRange: fullRange
+        )
         let safeSelection: NSRange
         if selectedRange.location <= fullRange.length,
            selectedRange.location + selectedRange.length <= fullRange.length {
@@ -213,12 +641,8 @@ public final class NativeUITextView: UITextView {
     private func drawBlockQuoteBars(in rect: CGRect) {
         guard textStorage.length > 0 else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
-        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-        guard glyphRange.length > 0 else { return }
-        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard characterRange.length > 0 else { return }
+        guard let characterRange = markdownLayoutBridge.visibleCharacterRange(in: rect),
+              characterRange.length > 0 else { return }
 
         for run in blockQuoteBarRuns(in: characterRange) {
             let visibleCharacterRange = NSIntersectionRange(characterRange, run.range)
@@ -253,8 +677,8 @@ public final class NativeUITextView: UITextView {
     }
 
     private func drawBlockQuoteBar(depth: Int, characterRange: NSRange, dirtyRect: CGRect) {
-        let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
-        guard glyphRange.length > 0 else { return }
+        let lineFragments = markdownLayoutBridge.lineFragments(for: characterRange)
+        guard !lineFragments.isEmpty else { return }
 
         let color = (textStorage.attribute(.blockQuoteBarColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
             ?? markdownConfiguration.theme.mutedText
@@ -268,17 +692,14 @@ public final class NativeUITextView: UITextView {
         }
 
         let originX = textContainerInset.left + textContainer.lineFragmentPadding
-        let originY = textContainerInset.top
         var minY = CGFloat.greatestFiniteMagnitude
         var maxY = -CGFloat.greatestFiniteMagnitude
 
-        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { [weak self] _, usedRect, _, lineGlyphRange, _ in
-            guard self != nil,
-                  NSIntersectionRange(glyphRange, lineGlyphRange).length > 0 else { return }
-
-            let y = floor((originY + usedRect.minY) * scale) / scale
-            let lineMaxY = ceil((originY + usedRect.maxY) * scale) / scale
-            guard lineMaxY > y else { return }
+        for fragment in lineFragments {
+            let usedRect = fragment.usedRect
+            let y = floor(usedRect.minY * scale) / scale
+            let lineMaxY = ceil(usedRect.maxY * scale) / scale
+            guard lineMaxY > y else { continue }
             minY = min(minY, y)
             maxY = max(maxY, lineMaxY)
         }
@@ -312,38 +733,32 @@ public final class NativeUITextView: UITextView {
     private func drawTableRows(in dirtyRect: CGRect, drawsBackgrounds: Bool) {
         guard textStorage.length > 0 else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
-        let visibleRect = dirtyRect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
-        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-        guard visibleGlyphRange.length > 0 else { return }
-        let visibleCharacterRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
-        guard visibleCharacterRange.length > 0 else { return }
+        guard let visibleCharacterRange = markdownLayoutBridge.visibleCharacterRange(in: dirtyRect),
+              visibleCharacterRange.length > 0 else { return }
 
         var drawnLineStarts = Set<Int>()
         textStorage.enumerateAttribute(.markdownTable, in: visibleCharacterRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, value != nil else { return }
             let tableRange = NSIntersectionRange(visibleCharacterRange, attrRange)
             guard tableRange.length > 0 else { return }
-            let tableGlyphRange = layoutManager.glyphRange(forCharacterRange: tableRange, actualCharacterRange: nil)
-            guard tableGlyphRange.length > 0 else { return }
 
-            layoutManager.enumerateLineFragments(forGlyphRange: tableGlyphRange) { _, usedRect, _, lineGlyphRange, _ in
-                guard NSIntersectionRange(tableGlyphRange, lineGlyphRange).length > 0,
-                      !drawnLineStarts.contains(lineGlyphRange.location) else {
-                    return
+            for fragment in self.markdownLayoutBridge.lineFragments(for: tableRange) {
+                let lineCharacterRange = fragment.characterRange
+                guard lineCharacterRange.length > 0,
+                      !drawnLineStarts.contains(lineCharacterRange.location) else {
+                    continue
                 }
-                drawnLineStarts.insert(lineGlyphRange.location)
+                drawnLineStarts.insert(lineCharacterRange.location)
 
-                let lineCharacterRange = self.layoutManager.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
-                let rowRect = self.tableRowRect(forUsedRect: usedRect)
+                let rowRect = self.tableRowRect(forUsedRect: fragment.usedRect)
                 guard rowRect.width > 1, rowRect.height > 1,
                       rowRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else {
-                    return
+                    continue
                 }
                 let borderColor = self.tableBorderColor(at: lineCharacterRange.location)
 
                 if drawsBackgrounds {
-                    guard self.tableRangeContainsHeader(lineCharacterRange) else { return }
+                    guard self.tableRangeContainsHeader(lineCharacterRange) else { continue }
                     borderColor.withAlphaComponent(0.10).setFill()
                     UIBezierPath(rect: rowRect).fill()
                 } else {
@@ -365,11 +780,11 @@ public final class NativeUITextView: UITextView {
     }
 
     private func tableRowRect(forUsedRect usedRect: CGRect) -> CGRect {
-        let x = textContainerInset.left + usedRect.minX - 6
+        let x = max(textContainerInset.left + textContainer.lineFragmentPadding - 6, usedRect.minX - 6)
         let containerRight = textContainerInset.left + textContainer.size.width
         return CGRect(
             x: x,
-            y: textContainerInset.top + usedRect.minY + 1,
+            y: usedRect.minY + 1,
             width: max(containerRight - x, usedRect.width + 12, 72),
             height: max(usedRect.height - 2, 12)
         ).integral
@@ -430,39 +845,29 @@ public final class NativeUITextView: UITextView {
     private func drawCodeBlockBackgrounds(in rect: CGRect) {
         guard textStorage.length > 0 else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
-        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-        guard glyphRange.length > 0 else { return }
-        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard characterRange.length > 0 else { return }
+        guard let characterRange = markdownLayoutBridge.visibleCharacterRange(in: rect),
+              characterRange.length > 0 else { return }
 
         var drawnLineStarts = Set<Int>()
         textStorage.enumerateAttribute(.markdownCodeBlock, in: characterRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, value != nil else { return }
             let visibleCharacterRange = NSIntersectionRange(characterRange, attrRange)
             guard visibleCharacterRange.length > 0 else { return }
-            let codeGlyphRange = layoutManager.glyphRange(
-                forCharacterRange: visibleCharacterRange,
-                actualCharacterRange: nil
-            )
-            guard codeGlyphRange.length > 0 else { return }
             let color = (textStorage.attribute(.backgroundColor, at: visibleCharacterRange.location, effectiveRange: nil) as? UIColor)
                 ?? markdownConfiguration.theme.codeBlockBackground
 
-            layoutManager.enumerateLineFragments(forGlyphRange: codeGlyphRange) { _, usedRect, _, lineGlyphRange, _ in
-                guard NSIntersectionRange(codeGlyphRange, lineGlyphRange).length > 0,
-                      !drawnLineStarts.contains(lineGlyphRange.location) else {
-                    return
+            for fragment in self.markdownLayoutBridge.lineFragments(for: visibleCharacterRange) {
+                guard !drawnLineStarts.contains(fragment.characterRange.location) else {
+                    continue
                 }
-                drawnLineStarts.insert(lineGlyphRange.location)
+                drawnLineStarts.insert(fragment.characterRange.location)
                 let rowRect = CGRect(
                     x: self.textContainerInset.left,
-                    y: self.textContainerInset.top + usedRect.minY,
+                    y: fragment.usedRect.minY,
                     width: self.textContainer.size.width,
-                    height: max(usedRect.height, ceil(self.baseMarkdownFont.lineHeight))
+                    height: max(fragment.usedRect.height, ceil(self.baseMarkdownFont.lineHeight))
                 ).integral
-                guard rowRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { return }
+                guard rowRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { continue }
                 color.setFill()
                 UIBezierPath(rect: rowRect).fill()
             }
@@ -472,12 +877,8 @@ public final class NativeUITextView: UITextView {
     private func drawHorizontalRules(in rect: CGRect) {
         guard textStorage.length > 0 else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
-        let visibleRect = rect.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-        guard glyphRange.length > 0 else { return }
-        let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard characterRange.length > 0 else { return }
+        guard let characterRange = markdownLayoutBridge.visibleCharacterRange(in: rect),
+              characterRange.length > 0 else { return }
 
         textStorage.enumerateAttribute(.horizontalRule, in: characterRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, value != nil else { return }
@@ -488,8 +889,8 @@ public final class NativeUITextView: UITextView {
     }
 
     private func drawHorizontalRule(characterRange: NSRange, dirtyRect: CGRect) {
-        let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
-        guard glyphRange.length > 0 else { return }
+        let lineFragments = markdownLayoutBridge.lineFragments(for: characterRange)
+        guard !lineFragments.isEmpty else { return }
 
         let color = (textStorage.attribute(.horizontalRuleColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
             ?? markdownConfiguration.theme.mutedText
@@ -500,12 +901,11 @@ public final class NativeUITextView: UITextView {
         guard width > 0 else { return }
 
         color.withAlphaComponent(0.65).setFill()
-        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
-            guard NSIntersectionRange(glyphRange, lineGlyphRange).length > 0 else { return }
-            let y = ((self.textContainerInset.top + usedRect.midY - (lineHeight / 2)) * scale)
+        for fragment in lineFragments {
+            let y = ((fragment.usedRect.midY - (lineHeight / 2)) * scale)
                 .rounded(.toNearestOrAwayFromZero) / scale
             let lineRect = CGRect(x: x, y: y, width: width, height: lineHeight)
-            guard lineRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { return }
+            guard lineRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { continue }
             UIBezierPath(roundedRect: lineRect, cornerRadius: lineHeight / 2).fill()
         }
     }
@@ -514,8 +914,11 @@ public final class NativeUITextView: UITextView {
         policy: MarkdownCaretRevealPolicy,
         reason: String
     ) {
+        scheduledRevealGeneration += 1
+        let generation = scheduledRevealGeneration
         DispatchQueue.main.async { [weak self] in
-            self?.revealSelectionInVisibleRect(policy: policy, reason: reason)
+            guard let self, self.scheduledRevealGeneration == generation else { return }
+            self.revealSelectionInVisibleRect(policy: policy, reason: reason)
         }
     }
 
@@ -565,11 +968,11 @@ public final class NativeUITextView: UITextView {
 
         updateCaretCenteringBottomInset()
         layoutIfNeeded()
-        layoutManager.ensureLayout(for: textContainer)
 
         let documentLength = ((text ?? "") as NSString).length
-        let selection = clampedRange(range, documentLength: documentLength)
-        let queryRange = revealQueryRange(for: selection, documentLength: documentLength)
+        let selection = CaretRevealPlanner.clampedRange(range, documentLength: documentLength)
+        let queryRange = CaretRevealPlanner.queryRange(for: selection, documentLength: documentLength)
+        markdownLayoutBridge.ensureLayout(for: queryRange)
 
         var caretRect = CGRect(
             x: textContainerInset.left,
@@ -577,205 +980,234 @@ public final class NativeUITextView: UITextView {
             width: 1,
             height: baseMarkdownFont.lineHeight
         )
-        if queryRange.length > 0 {
-            let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: queryRange,
-                actualCharacterRange: nil
-            )
-            if glyphRange.length > 0 {
-                caretRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-                caretRect.origin.x += textContainerInset.left
-                caretRect.origin.y += textContainerInset.top
-            }
+        if let rect = markdownLayoutBridge.contentRect(for: queryRange),
+           rect.origin.x.isFinite,
+           rect.origin.y.isFinite,
+           rect.width.isFinite,
+           rect.height.isFinite {
+            caretRect = rect
         }
         if caretRect.height <= 0 || !caretRect.height.isFinite {
             caretRect.size.height = baseMarkdownFont.lineHeight
         }
 
-        let visibleHeight = bounds.height
-        let minY = -adjustedContentInset.top
-        let maxY = max(minY, contentSize.height + adjustedContentInset.bottom - visibleHeight)
-        let currentY = contentOffset.y
-        guard let targetY = revealTargetY(
+        let viewport = caretVisibleViewport()
+        let currentVisibleTopY = viewport.visibleTopY
+        guard let targetY = CaretRevealPlanner.targetY(
             for: policy,
             caretRect: caretRect,
-            currentY: currentY,
-            visibleHeight: visibleHeight,
-            lineHeight: baseMarkdownFont.lineHeight
+            currentY: currentVisibleTopY,
+            visibleHeight: viewport.visibleHeight,
+            lineHeight: baseMarkdownFont.lineHeight,
+            configuration: markdownConfiguration.core.caretReveal
         ) else {
             publishCaretCenteringDebug(
                 reason: reason,
                 policy: policy,
                 selection: selection,
                 caretMidY: caretRect.midY,
-                scrollY: currentY,
-                visibleHeight: visibleHeight
+                scrollY: currentVisibleTopY,
+                visibleHeight: viewport.visibleHeight
             )
-            markdownEditorUIKitLogger.debug(
-                "Caret reveal already satisfied. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
-            )
+            if reason != "selectionDidChange" {
+                markdownEditorUIKitLogger.debug(
+                    "Caret reveal already satisfied. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentVisibleTopY, privacy: .public), visibleHeight=\(viewport.visibleHeight, privacy: .public)"
+                )
+            }
             return false
         }
 
-        let clampedY = min(max(targetY, minY), maxY)
-        guard abs(clampedY - currentY) > 0.5 else {
+        let clampedContentOffsetY = min(
+            max(targetY - viewport.adjustedTopInset, viewport.minContentOffsetY),
+            viewport.maxContentOffsetY
+        )
+        guard abs(clampedContentOffsetY - contentOffset.y) > 0.5 else {
             publishCaretCenteringDebug(
                 reason: reason,
                 policy: policy,
                 selection: selection,
                 caretMidY: caretRect.midY,
-                scrollY: currentY,
-                visibleHeight: visibleHeight
+                scrollY: currentVisibleTopY,
+                visibleHeight: viewport.visibleHeight
             )
-            markdownEditorUIKitLogger.debug(
-                "Caret reveal target already reached. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
-            )
+            if reason != "selectionDidChange" {
+                markdownEditorUIKitLogger.debug(
+                    "Caret reveal target already reached. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentVisibleTopY, privacy: .public), visibleHeight=\(viewport.visibleHeight, privacy: .public)"
+                )
+            }
             return false
         }
 
-        setContentOffset(CGPoint(x: contentOffset.x, y: clampedY), animated: false)
+        let previousContentOffsetY = contentOffset.y
+        setContentOffset(CGPoint(x: contentOffset.x, y: clampedContentOffsetY), animated: false)
         publishCaretCenteringDebug(
             reason: reason,
             policy: policy,
             selection: selection,
             caretMidY: caretRect.midY,
-            scrollY: contentOffset.y,
-            visibleHeight: visibleHeight
+            scrollY: contentOffset.y + viewport.adjustedTopInset,
+            visibleHeight: viewport.visibleHeight
         )
         markdownEditorUIKitLogger.debug(
-            "Caret revealed. reason=\(reason, privacy: .public), policy=\(self.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(self.contentOffset.y, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            "Caret revealed. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(previousContentOffsetY, privacy: .public), targetY=\(clampedContentOffsetY, privacy: .public), finalY=\(self.contentOffset.y, privacy: .public), visibleHeight=\(viewport.visibleHeight, privacy: .public), keyboardInset=\(self.managedKeyboardAvoidanceBottomInset, privacy: .public)"
         )
         return true
-    }
-
-    private func clampedRange(_ range: NSRange, documentLength: Int) -> NSRange {
-        guard range.location != NSNotFound else {
-            return NSRange(location: 0, length: 0)
-        }
-        let location = min(max(range.location, 0), documentLength)
-        let length = min(max(range.length, 0), max(0, documentLength - location))
-        return NSRange(location: location, length: length)
-    }
-
-    private func revealQueryRange(for range: NSRange, documentLength: Int) -> NSRange {
-        guard documentLength > 0 else {
-            return NSRange(location: 0, length: 0)
-        }
-        if range.length > 0 {
-            return range
-        }
-        let caretLocation = min(max(range.location, 0), documentLength)
-        let queryLocation = caretLocation < documentLength ? caretLocation : max(0, documentLength - 1)
-        return NSRange(location: queryLocation, length: 1)
-    }
-
-    private func revealTargetY(
-        for policy: MarkdownCaretRevealPolicy,
-        caretRect: CGRect,
-        currentY: CGFloat,
-        visibleHeight: CGFloat,
-        lineHeight: CGFloat
-    ) -> CGFloat? {
-        switch policy {
-        case .none:
-            return nil
-        case .center:
-            return centeredRevealTargetY(caretRect: caretRect, visibleHeight: visibleHeight)
-        case .minimal(let edgePaddingLines):
-            return minimalRevealTargetY(
-                caretRect: caretRect,
-                currentY: currentY,
-                visibleHeight: visibleHeight,
-                lineHeight: lineHeight,
-                edgePaddingLines: edgePaddingLines
-            )
-        case .centerIfFarAway(let edgePaddingLines):
-            let visibleTop = currentY
-            let visibleBottom = currentY + visibleHeight
-            let visibleMidY = currentY + (visibleHeight / 2)
-            let farAway = caretRect.maxY < visibleTop
-                || caretRect.minY > visibleBottom
-                || abs(caretRect.midY - visibleMidY) > visibleHeight * markdownConfiguration.core.caretReveal.centerIfFarAwayViewportFraction
-            if farAway {
-                return centeredRevealTargetY(caretRect: caretRect, visibleHeight: visibleHeight)
-            }
-            return minimalRevealTargetY(
-                caretRect: caretRect,
-                currentY: currentY,
-                visibleHeight: visibleHeight,
-                lineHeight: lineHeight,
-                edgePaddingLines: edgePaddingLines
-            )
-        }
-    }
-
-    private func centeredRevealTargetY(
-        caretRect: CGRect,
-        visibleHeight: CGFloat
-    ) -> CGFloat {
-        let anchor = min(max(markdownConfiguration.core.caretReveal.jumpAnchorFraction, 0.05), 0.95)
-        return caretRect.midY - (visibleHeight * anchor)
-    }
-
-    private func minimalRevealTargetY(
-        caretRect: CGRect,
-        currentY: CGFloat,
-        visibleHeight: CGFloat,
-        lineHeight: CGFloat,
-        edgePaddingLines: Int
-    ) -> CGFloat? {
-        let padding = revealEdgePadding(
-            visibleHeight: visibleHeight,
-            lineHeight: lineHeight,
-            edgePaddingLines: edgePaddingLines
-        )
-        let safeTop = currentY + padding
-        let safeBottom = currentY + visibleHeight - padding
-        if caretRect.minY < safeTop {
-            return caretRect.minY - padding
-        }
-        if caretRect.maxY > safeBottom {
-            return caretRect.maxY + padding - visibleHeight
-        }
-        return nil
-    }
-
-    private func revealEdgePadding(
-        visibleHeight: CGFloat,
-        lineHeight: CGFloat,
-        edgePaddingLines: Int
-    ) -> CGFloat {
-        let configuration = markdownConfiguration.core.caretReveal
-        let linePadding = max(0, lineHeight * CGFloat(max(edgePaddingLines, 0)))
-        let minimumFraction = min(max(configuration.minimumEdgePaddingFraction, 0), 0.9)
-        let maximumFraction = min(max(configuration.maximumEdgePaddingFraction, minimumFraction), 0.9)
-        let minimumPadding = visibleHeight * minimumFraction
-        let maximumPadding = visibleHeight * maximumFraction
-        let halfViewportLimit = max(0, (visibleHeight / 2) - 1)
-        return min(max(linePadding, minimumPadding), maximumPadding, halfViewportLimit)
-    }
-
-    private func debugName(for policy: MarkdownCaretRevealPolicy) -> String {
-        switch policy {
-        case .none:
-            return "none"
-        case .minimal:
-            return "minimal"
-        case .center:
-            return "center"
-        case .centerIfFarAway:
-            return "centerIfFarAway"
-        }
     }
 
     private func updateCaretCenteringBottomInset() {
         let desiredManagedInset = centersSelectionAfterEdit && bounds.height > 0 ? bounds.height / 2 : 0
         guard abs(desiredManagedInset - managedCaretCenteringBottomInset) > 0.5 else { return }
 
-        let baseBottomInset = max(0, contentInset.bottom - managedCaretCenteringBottomInset)
+        let baseBottomInset = max(
+            0,
+            contentInset.bottom - managedCaretCenteringBottomInset - managedKeyboardAvoidanceBottomInset
+        )
         managedCaretCenteringBottomInset = desiredManagedInset
-        contentInset.bottom = baseBottomInset + desiredManagedInset
+        contentInset.bottom = baseBottomInset + managedCaretCenteringBottomInset + managedKeyboardAvoidanceBottomInset
         scrollIndicatorInsets.bottom = contentInset.bottom
+        invalidateRenderedMarkdownIfViewportChanged(reason: "caretInsetChanged", force: true)
+    }
+
+    private func invalidateRenderedMarkdownIfViewportChanged(reason: String, force: Bool = false) {
+        guard force || !bounds.equalTo(lastDrawingInvalidationBounds) else { return }
+        lastDrawingInvalidationBounds = bounds
+        drawingInvalidationGeneration += 1
+        setNeedsDisplay()
+        onRenderedViewportChange?(reason)
+    }
+
+    private struct CaretVisibleViewport {
+        var adjustedTopInset: CGFloat
+        var visibleTopY: CGFloat
+        var visibleHeight: CGFloat
+        var minContentOffsetY: CGFloat
+        var maxContentOffsetY: CGFloat
+    }
+
+    private func caretVisibleViewport() -> CaretVisibleViewport {
+        let viewport = MarkdownViewportLayoutCoordinator.caretVisibleViewport(
+            from: MarkdownViewportLayoutSnapshot(
+                bounds: bounds,
+                contentSize: contentSize,
+                contentOffset: contentOffset,
+                adjustedContentInset: MarkdownViewportInsets(
+                    top: adjustedContentInset.top,
+                    left: adjustedContentInset.left,
+                    bottom: adjustedContentInset.bottom,
+                    right: adjustedContentInset.right
+                ),
+                managedCaretBottomInset: managedCaretCenteringBottomInset,
+                managedKeyboardBottomInset: managedKeyboardAvoidanceBottomInset,
+                lineHeight: baseMarkdownFont.lineHeight
+            )
+        )
+        return CaretVisibleViewport(
+            adjustedTopInset: viewport.adjustedTopInset,
+            visibleTopY: viewport.visibleTopY,
+            visibleHeight: viewport.visibleHeight,
+            minContentOffsetY: viewport.minContentOffsetY,
+            maxContentOffsetY: viewport.maxContentOffsetY
+        )
+    }
+
+    private func subscribeToKeyboardNotifications() {
+        guard keyboardObserverTokens.isEmpty else { return }
+        let center = NotificationCenter.default
+        let notifications: [Notification.Name] = [
+            UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardDidChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification
+        ]
+        keyboardObserverTokens = notifications.map { name in
+            center.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                self?.handleKeyboardFrameNotification(notification)
+            }
+        }
+    }
+
+    private func unsubscribeFromKeyboardNotifications() {
+        let center = NotificationCenter.default
+        keyboardObserverTokens.forEach(center.removeObserver)
+        keyboardObserverTokens.removeAll()
+    }
+
+    private func handleKeyboardFrameNotification(_ notification: Notification) {
+        let keyboardInset: CGFloat
+        if notification.name == UIResponder.keyboardWillHideNotification {
+            keyboardInset = 0
+        } else {
+            keyboardInset = keyboardOverlapInset(from: notification)
+        }
+
+        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval ?? 0
+        let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
+        let options = UIView.AnimationOptions(rawValue: curve << 16)
+        setManagedKeyboardAvoidanceBottomInset(
+            keyboardInset,
+            reason: notification.name.rawValue,
+            duration: duration,
+            options: options
+        )
+    }
+
+    private func keyboardOverlapInset(from notification: Notification) -> CGFloat {
+        guard let window,
+              let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return 0
+        }
+        let keyboardFrameInWindow = window.convert(endFrame, from: window.screen.coordinateSpace)
+        let keyboardFrameInView = convert(keyboardFrameInWindow, from: window)
+        guard keyboardFrameInView.intersects(bounds) else { return 0 }
+        let overlap = bounds.maxY - max(bounds.minY, keyboardFrameInView.minY)
+        return max(0, overlap - safeAreaInsets.bottom)
+    }
+
+    private func setManagedKeyboardAvoidanceBottomInset(
+        _ inset: CGFloat,
+        reason: String,
+        duration: TimeInterval = 0,
+        options: UIView.AnimationOptions = []
+    ) {
+        let apply = { [weak self] in
+            guard let self else { return }
+            self.applyManagedKeyboardAvoidanceBottomInset(inset, reason: reason)
+        }
+
+        if duration > 0 {
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: options.union(.beginFromCurrentState),
+                animations: apply
+            )
+        } else {
+            apply()
+        }
+    }
+
+    private func applyManagedKeyboardAvoidanceBottomInset(_ inset: CGFloat, reason: String) {
+        let nextInset = max(0, inset)
+        guard abs(nextInset - managedKeyboardAvoidanceBottomInset) > 0.5 else {
+            invalidateRenderedMarkdownIfViewportChanged(reason: "keyboardFrameUnchanged", force: true)
+            return
+        }
+
+        let baseBottomInset = max(
+            0,
+            contentInset.bottom - managedCaretCenteringBottomInset - managedKeyboardAvoidanceBottomInset
+        )
+        managedKeyboardAvoidanceBottomInset = nextInset
+        contentInset.bottom = baseBottomInset + managedCaretCenteringBottomInset + managedKeyboardAvoidanceBottomInset
+        scrollIndicatorInsets.bottom = contentInset.bottom
+        invalidateRenderedMarkdownIfViewportChanged(reason: "keyboardInsetChanged", force: true)
+        scheduleMinimalRevealSelectionInVisibleRect(reason: "keyboardFrameChange")
+        markdownEditorUIKitLogger.debug(
+            "Keyboard avoidance inset updated. reason=\(reason, privacy: .public), inset=\(nextInset, privacy: .public), contentInsetBottom=\(self.contentInset.bottom, privacy: .public), contentOffsetY=\(self.contentOffset.y, privacy: .public)"
+        )
     }
 
     private func publishCaretCenteringDebug(
@@ -799,24 +1231,69 @@ public final class NativeUITextView: UITextView {
                 "scrollY": Double(scrollY),
                 "visibleHeight": Double(visibleHeight),
                 "delta": Double(delta),
-                "policy": debugName(for: policy)
+                "policy": CaretRevealPlanner.debugName(for: policy)
             ]
         )
     }
 
-    func publishEditorDebug(reason: String) {
+    func publishEditorDebug(reason: String, includeFenceState: Bool = true) {
+        let currentText = text ?? ""
+        var userInfo: [String: Any] = [
+            "reason": reason,
+            "selectionLocation": selectedRange.location,
+            "selectionLength": selectedRange.length,
+            "textLength": (currentText as NSString).length,
+            "isFirstResponder": isFirstResponder,
+            "containsFence": includeFenceState && currentText.contains("```"),
+            "textLayoutManagerAvailable": textLayoutManager != nil,
+            "layoutBridge": String(describing: type(of: markdownLayoutBridge))
+        ]
+        if shouldPublishLayoutBridgeDebug {
+            userInfo.merge(layoutBridgeDebugUserInfo(), uniquingKeysWith: { _, new in new })
+        }
         NotificationCenter.default.post(
             name: Self.editorDebugNotification,
             object: self,
-            userInfo: [
-                "reason": reason,
-                "selectionLocation": selectedRange.location,
-                "selectionLength": selectedRange.length,
-                "textLength": ((text ?? "") as NSString).length,
-                "isFirstResponder": isFirstResponder,
-                "containsFence": (text ?? "").contains("```")
-            ]
+            userInfo: userInfo
         )
+    }
+
+    private var shouldPublishLayoutBridgeDebug: Bool {
+        ProcessInfo.processInfo.arguments.contains { argument in
+            argument.hasPrefix("--ui-testing")
+        }
+    }
+
+    private func layoutBridgeDebugUserInfo() -> [String: Any] {
+        let bridge = markdownLayoutBridge
+        let documentLength = bridge.documentLength
+        guard documentLength > 0 else {
+            return [
+                "layoutBridgeDocumentLength": documentLength,
+                "layoutBridgeVisibleRangeAvailable": false,
+                "layoutBridgeContentRectAvailable": false,
+                "layoutBridgeHitTestAvailable": false,
+                "layoutBridgeLineFragmentCount": 0
+            ]
+        }
+
+        let visibleRange = bridge.visibleCharacterRange(in: bounds)
+        let geometryRange = visibleRange ?? NSRange(location: 0, length: documentLength)
+        let lineFragments = bridge.lineFragments(for: geometryRange)
+        let contentRect = bridge.contentRect(for: geometryRange)
+        let hitRect = lineFragments.first?.usedRect ?? contentRect
+        let hitIndex = hitRect.flatMap { rect -> Int? in
+            guard rect.midX.isFinite, rect.midY.isFinite else { return nil }
+            return bridge.characterIndex(at: CGPoint(x: rect.midX, y: rect.midY))
+        }
+
+        return [
+            "layoutBridgeDocumentLength": documentLength,
+            "layoutBridgeVisibleRangeAvailable": visibleRange != nil,
+            "layoutBridgeContentRectAvailable": contentRect != nil,
+            "layoutBridgeHitTestAvailable": hitIndex != nil,
+            "layoutBridgeLineFragmentCount": lineFragments.count
+        ]
     }
 }
 #endif
