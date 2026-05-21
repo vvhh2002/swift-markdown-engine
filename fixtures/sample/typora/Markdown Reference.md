@@ -160,6 +160,8 @@ Finally, by including colons (`:`) within the header row, you can define text in
 
 A colon on the left-most side indicates a left-aligned column; a colon on the right-most side indicates a right-aligned column; a colon on both sides indicates a center-aligned column.
 
+
+
 ### Footnotes
 
 ``` markdown

@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var caretCenteringDebug = "Caret center: pending"
     @State private var editStateLifecycleDebug = "Edit lifecycle: pending"
     @State private var renderedElementBoxesDebug = "Render boxes: pending"
+    @State private var tableSelection: TableSelection?
 
     private let configuration = DemoMarkdownFixture.editorConfiguration
     private var isCaretCenteringUITest: Bool {
@@ -65,17 +66,7 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 tagPalette
                 Divider()
-                MarkdownEditor(
-                    text: $text,
-                    isWikiLinkActive: $isWikiLinkActive,
-                    pendingInlineReplacement: $pendingInlineReplacement,
-                    configuration: configuration,
-                    documentId: "markdown-engine-demo",
-                    onLinkClick: { target in
-                        status = "Clicked wiki link: \(target)"
-                    }
-                )
-                .accessibilityIdentifier("markdown-demo-editor")
+                editor
             }
         }
         .accessibilityIdentifier("markdown-demo-root")
@@ -163,6 +154,48 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    private var editor: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                MarkdownEditor(
+                    text: $text,
+                    isWikiLinkActive: $isWikiLinkActive,
+                    pendingInlineReplacement: $pendingInlineReplacement,
+                    configuration: configuration,
+                    documentId: "markdown-engine-demo",
+                    onLinkClick: { target in
+                        status = "Clicked wiki link: \(target)"
+                    },
+                    onTableSelectionChange: { selection in
+                        tableSelection = selection
+                    }
+                )
+                .accessibilityIdentifier("markdown-demo-editor")
+
+                if let tableSelection {
+                    let toolbarWidth = max(144, geometry.size.width - 16)
+                    MarkdownTableToolbar(
+                        selection: tableSelection,
+                        availableWidth: toolbarWidth,
+                        onCommand: postTableEdit,
+                        onResize: postTableResize
+                    )
+                    .offset(
+                        x: tableToolbarX(for: tableSelection, editorWidth: geometry.size.width, toolbarWidth: toolbarWidth),
+                        y: max(8, tableSelection.rect.minY - 40)
+                    )
+                    .zIndex(10)
+                }
+            }
+        }
+    }
+
+    private func tableToolbarX(for selection: TableSelection, editorWidth: CGFloat, toolbarWidth: CGFloat) -> CGFloat {
+        let proposedX = max(8, selection.rect.minX + 8)
+        let maxX = max(8, editorWidth - toolbarWidth - 8)
+        return min(proposedX, maxX)
     }
 
     private var tagPalette: some View {
@@ -583,6 +616,29 @@ struct ContentView: View {
 
         text = DemoMarkdownFixture.initialDocument
         status = "Ready"
+        tableSelection = nil
+    }
+
+    private func postTableEdit(_ command: MarkdownTableEditCommand) {
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.tableEditRequest,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: command.rawValue
+            ]
+        )
+    }
+
+    private func postTableResize(columnCount: Int, bodyRowCount: Int) {
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.tableEditRequest,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.resizeTable.rawValue,
+                MarkdownTableEditingRules.columnCountUserInfoKey: columnCount,
+                MarkdownTableEditingRules.bodyRowCountUserInfoKey: bodyRowCount
+            ]
+        )
     }
 }
 
@@ -738,6 +794,7 @@ private enum DemoMarkdownFixture {
         configuration.services.images = URLLoadingEmbeddedImageProvider()
         configuration.services.syntaxHighlighter = HighlighterSwiftBridge(mode: .asynchronous)
         configuration.services.bus = MarkdownEditorBus(
+            applyTableEditRequest: tableEditRequest,
             insertTextRequest: editStateInsertTextRequest,
             insertTextDidComplete: editStateInsertTextDidComplete,
             setSelectionRequest: editStateSetSelectionRequest,
@@ -756,6 +813,7 @@ private enum DemoMarkdownFixture {
     static let editStateSetSelectionDidComplete = Notification.Name("MarkdownEngineDemoEditStateSetSelectionDidComplete")
     static let editStateRevealRangeRequest = Notification.Name("MarkdownEngineDemoEditStateRevealRange")
     static let editStateRevealRangeDidComplete = Notification.Name("MarkdownEngineDemoEditStateRevealRangeDidComplete")
+    static let tableEditRequest = Notification.Name("MarkdownEngineDemoTableEdit")
     static let editStateMarkedTextRequest = Notification.Name("MarkdownEngineDemoEditStateMarkedText")
     static let editStateMarkedTextDidComplete = Notification.Name("MarkdownEngineDemoEditStateMarkedTextDidComplete")
     static let renderedElementBoxesDidChange = Notification.Name("MarkdownEngineDemoRenderedElementBoxesDidChange")

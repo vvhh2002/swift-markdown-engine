@@ -40,6 +40,7 @@ final class NativeTextView: NSTextView {
     var onPasteImage: ((NSPasteboard) -> String?)?
     var performCoreUndo: (() -> Bool)?
     var performCoreRedo: (() -> Bool)?
+    var performTableEdit: ((MarkdownTableEditCommand) -> Bool)?
     weak var layoutBridge: LayoutBridge?
     var baseFont: NSFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
 
@@ -92,7 +93,31 @@ final class NativeTextView: NSTextView {
             selectAll(nil)
             return true
         }
+        if isTableRowInsertionShortcut(event),
+           performTableEdit?(.insertRowBelow) == true {
+            return true
+        }
+        if isTableRowDeletionShortcut(event),
+           performTableEdit?(.deleteRow) == true {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    private func isTableRowInsertionShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let usesCommandOrControl = modifiers == .command || modifiers == .control
+        guard usesCommandOrControl else { return false }
+        let input = event.charactersIgnoringModifiers
+        return event.keyCode == 36 || input == "\r" || input == "\n"
+    }
+
+    private func isTableRowDeletionShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let usesCommandOrControl = modifiers == [.command, .shift] || modifiers == [.control, .shift]
+        guard usesCommandOrControl else { return false }
+        let input = event.charactersIgnoringModifiers
+        return event.keyCode == 51 || event.keyCode == 117 || input == "\u{7F}" || input == "\u{8}"
     }
 
     // AppKit skips textDidChange for setMarkedText, so markdown attrs (heading font, code-block bg) don't reach the marked range — restyle the affected paragraph to fix it.

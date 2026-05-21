@@ -17,6 +17,14 @@ extension Notification.Name {
         Notification.Name("MarkdownEngineUIKitHighlighterDidUpdate")
 }
 
+private final class CachedSyntaxHighlightSpans: NSObject {
+    let spans: [SyntaxHighlightSpan]
+
+    init(_ spans: [SyntaxHighlightSpan]) {
+        self.spans = spans
+    }
+}
+
 /// A UIKit/iPadOS ``SyntaxHighlightingService`` backed by HighlighterSwift.
 ///
 /// Core syntax spans carry token kinds rather than platform colors. This bridge
@@ -36,7 +44,7 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
     private let stateLock = NSRecursiveLock()
     private var currentTheme: String = ""
     private var currentUserInterfaceStyle: UIUserInterfaceStyle
-    private var highlightCache: [String: [SyntaxHighlightSpan]] = [:]
+    private let highlightCache = NSCache<NSString, CachedSyntaxHighlightSpans>()
     private var unsupportedLanguages: Set<String> = []
     private var inFlightKeys: Set<String> = []
     private var cacheGeneration = 0
@@ -53,6 +61,8 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
         self.autoSwitchAppearance = autoSwitchAppearance
         self.mode = mode
         self.currentUserInterfaceStyle = UITraitCollection.current.userInterfaceStyle
+        highlightCache.countLimit = 256
+        highlightCache.totalCostLimit = 2_000_000
         applyAppearanceTheme()
     }
 
@@ -66,10 +76,10 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
     public func clearCache() {
         stateLock.lock()
         cacheGeneration += 1
-        highlightCache.removeAll()
         unsupportedLanguages.removeAll()
         inFlightKeys.removeAll()
         stateLock.unlock()
+        highlightCache.removeAllObjects()
     }
 
     public func updateUserInterfaceStyle(_ style: UIUserInterfaceStyle) {
@@ -97,11 +107,12 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
         let normalizedLanguage = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let languageKey = normalizedLanguage?.isEmpty == false ? normalizedLanguage! : "auto"
         let cacheKey = "\(theme)|\(languageKey)|\(code)"
+        let cacheKeyObject = cacheKey as NSString
 
         stateLock.lock()
-        if let cached = highlightCache[cacheKey] {
+        if let cached = highlightCache.object(forKey: cacheKeyObject) {
             stateLock.unlock()
-            return cached
+            return cached.spans
         }
         stateLock.unlock()
 
@@ -109,7 +120,7 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
         let spans = computeHighlight(code: code, explicitLanguage: explicitLanguage, theme: theme)
 
         stateLock.lock()
-        highlightCache[cacheKey] = spans
+        highlightCache.setObject(CachedSyntaxHighlightSpans(spans), forKey: cacheKeyObject, cost: code.utf16.count)
         stateLock.unlock()
         return spans
     }
@@ -119,11 +130,12 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
         let normalizedLanguage = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let languageKey = normalizedLanguage?.isEmpty == false ? normalizedLanguage! : "auto"
         let cacheKey = "\(theme)|\(languageKey)|\(code)"
+        let cacheKeyObject = cacheKey as NSString
 
         stateLock.lock()
-        if let cached = highlightCache[cacheKey] {
+        if let cached = highlightCache.object(forKey: cacheKeyObject) {
             stateLock.unlock()
-            return cached
+            return cached.spans
         }
         if inFlightKeys.contains(cacheKey) {
             stateLock.unlock()
@@ -142,7 +154,11 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
             self.stateLock.lock()
             self.inFlightKeys.remove(cacheKey)
             if self.cacheGeneration == generation {
-                self.highlightCache[cacheKey] = spans
+                self.highlightCache.setObject(
+                    CachedSyntaxHighlightSpans(spans),
+                    forKey: cacheKeyObject,
+                    cost: code.utf16.count
+                )
                 shouldNotify = true
             }
             self.stateLock.unlock()
@@ -206,9 +222,9 @@ public final class UIKitHighlighterSwiftBridge: SyntaxHighlightingService,
         highlighter.setTheme(theme)
         if invalidatesCache {
             cacheGeneration += 1
-            highlightCache.removeAll()
             unsupportedLanguages.removeAll()
             inFlightKeys.removeAll()
+            highlightCache.removeAllObjects()
         }
     }
 

@@ -9,8 +9,7 @@ import Foundation
 
 public enum MarkdownTokenizer {
     public static func parseTokens(in text: String) -> [MarkdownToken] {
-        let markup = MarkdownTokenCompatibility.indexedMarkup(MarkdownMarkupParser.parse(text))
-        return MarkdownTokenCompatibility.tokens(from: markup)
+        MarkdownParsedDocument.parse(text).tokens
     }
 
     public static func parseEmphasisTokens(in text: String) -> [MarkdownToken] {

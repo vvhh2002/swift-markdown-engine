@@ -11,11 +11,15 @@ struct ContentView: View {
     @State private var pendingInlineReplacement: InlineReplacementRequest?
     @State private var status = "Ready"
     @State private var caretCenteringDebug = "Caret reveal: pending"
+    @State private var caretCenteringDebugHistory: [String] = []
     @State private var editorDebug = "Editor debug: pending"
     @State private var keyboardDebug = "Keyboard debug: pending"
     @State private var imageURLDebug = "Image URL: none"
+    @State private var imageURLDebugHistory: [String] = []
     @State private var editStateLifecycleDebug = "Edit lifecycle: pending"
     @State private var renderedElementBoxesDebug = "Render boxes: pending"
+    @State private var tableSelection: TableSelection?
+    @State private var documentGeneration = 0
 
     private let configuration = DemoMarkdownFixture.editorConfiguration
     private var isUITesting: Bool {
@@ -99,7 +103,9 @@ struct ContentView: View {
                 scrollY
             )
             DispatchQueue.main.async {
-                caretCenteringDebug = value
+                caretCenteringDebugHistory.append(value)
+                caretCenteringDebugHistory = Array(caretCenteringDebugHistory.suffix(12))
+                caretCenteringDebug = caretCenteringDebugHistory.joined(separator: " | ")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineEditorDebug"))) { notification in
@@ -154,7 +160,8 @@ struct ContentView: View {
             let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
             let length = notification.userInfo?["selectionLength"] as? Int ?? -1
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
-            let value = "Edit lifecycle: completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
+            let containsInsertedText = notification.userInfo?["containsInsertedText"] as? Bool ?? false
+            let value = "Edit lifecycle: completed applied=\(applied) selection=\(location),\(length) length=\(textLength) containsInsertedText=\(containsInsertedText)"
             DispatchQueue.main.async {
                 editStateLifecycleDebug = value
             }
@@ -172,7 +179,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: DemoImageProvider.didRequestImageURL)) { notification in
             let url = notification.userInfo?["url"] as? String ?? "unknown"
             DispatchQueue.main.async {
-                imageURLDebug = "Image URL: \(url)"
+                appendImageURLDebug(url)
             }
         }
     }
@@ -265,68 +272,24 @@ struct ContentView: View {
             Text(imageURLDebug)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isUITesting ? nil : 1)
                 .truncationMode(.middle)
                 .accessibilityLabel(imageURLDebug)
                 .accessibilityValue(imageURLDebug)
-                .accessibilityIdentifier("markdown-demo-image-url")
-
-            if isCaretCenteringUITest {
-                Text(caretCenteringDebug)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(caretCenteringDebug)
-                    .accessibilityValue(caretCenteringDebug)
-                    .accessibilityIdentifier("markdown-demo-caret-centering-debug")
-            }
-
-            if isUITesting {
-                Text(editorDebug)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityLabel(editorDebug)
-                    .accessibilityValue(editorDebug)
-                    .accessibilityIdentifier("markdown-demo-editor-debug")
-            }
-
-            if isKeyboardNavigationUITest {
-                Text(keyboardDebug)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityLabel(keyboardDebug)
-                    .accessibilityValue(keyboardDebug)
-                    .accessibilityIdentifier("markdown-demo-keyboard-debug")
-            }
+                .accessibilityIdentifier(isUITesting ? "markdown-demo-image-url-visible" : "markdown-demo-image-url")
 
             if isEditStateLifecycleUITest || isKeyboardViewportUITest {
-                Text(editStateLifecycleDebug)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityLabel(editStateLifecycleDebug)
-                    .accessibilityValue(editStateLifecycleDebug)
-                    .accessibilityIdentifier("markdown-demo-edit-state-debug")
-
-                Text(renderedElementBoxesDebug)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .accessibilityLabel(renderedElementBoxesDebug)
-                    .accessibilityValue(renderedElementBoxesDebug)
-                    .accessibilityIdentifier("markdown-demo-render-box-debug")
-
                 if isEditStateLifecycleUITest {
                     HStack(spacing: 8) {
                         lifecycleButton(title: "Text", identifier: "markdown-action-lifecycle-insert-text", text: " LIFECYCLETEXT ")
                         lifecycleButton(title: "Move", identifier: "markdown-action-lifecycle-insert-move", text: "LIFECYCLEMOVE")
                         lifecycleButton(title: "Click", identifier: "markdown-action-lifecycle-insert-click", text: "LIFECYCLECLICK")
                         lifecycleButton(title: "Element", identifier: "markdown-action-lifecycle-insert-element", text: " **LIFECYCLEELEMENT** ")
+                        lifecycleSourceSelectionButton
+                        lifecycleOutsideSelectionButton
+                        if editStateLifecycleCaseIdentifier == "blockquote" {
+                            blockquoteEndSelectionButton
+                        }
                     }
                 }
             }
@@ -335,23 +298,111 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .background(Color(.secondarySystemBackground))
+        .overlay(alignment: .topLeading) {
+            uiTestDebugOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var uiTestDebugOverlay: some View {
+        if isUITesting {
+            ZStack(alignment: .topLeading) {
+                if isCaretCenteringUITest {
+                    uiTestDebugText(
+                        caretCenteringDebug,
+                        identifier: "markdown-demo-caret-centering-debug"
+                    )
+                }
+
+                uiTestDebugText(
+                    imageURLDebug,
+                    identifier: "markdown-demo-image-url"
+                )
+
+                uiTestDebugText(
+                    editorDebug,
+                    identifier: "markdown-demo-editor-debug"
+                )
+
+                if isKeyboardNavigationUITest {
+                    uiTestDebugText(
+                        keyboardDebug,
+                        identifier: "markdown-demo-keyboard-debug"
+                    )
+                }
+
+                if isEditStateLifecycleUITest || isKeyboardViewportUITest {
+                    uiTestDebugText(
+                        editStateLifecycleDebug,
+                        identifier: "markdown-demo-edit-state-debug"
+                    )
+                    uiTestDebugText(
+                        renderedElementBoxesDebug,
+                        identifier: "markdown-demo-render-box-debug"
+                    )
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func uiTestDebugText(_ value: String, identifier: String) -> some View {
+        Text(value)
+            .font(.caption2)
+            .foregroundStyle(.clear)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: 1, height: 1, alignment: .topLeading)
+            .clipped()
+            .accessibilityLabel(value)
+            .accessibilityValue(value)
+            .accessibilityIdentifier(identifier)
     }
 
     private var editor: some View {
-        MarkdownEditor(
-            text: $text,
-            isWikiLinkActive: $isWikiLinkActive,
-            pendingInlineReplacement: $pendingInlineReplacement,
-            configuration: configuration,
-            font: .preferredFont(forTextStyle: .body),
-            documentId: "markdown-engine-demo-ios",
-            onLinkClick: { target in
-                DispatchQueue.main.async {
-                    status = "Clicked wiki link: \(target)"
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                MarkdownEditor(
+                    text: $text,
+                    isWikiLinkActive: $isWikiLinkActive,
+                    pendingInlineReplacement: $pendingInlineReplacement,
+                    configuration: configuration,
+                    font: .preferredFont(forTextStyle: .body),
+                    documentId: "markdown-engine-demo-ios-\(documentGeneration)",
+                    onLinkClick: { target in
+                        DispatchQueue.main.async {
+                            status = "Clicked wiki link: \(target)"
+                        }
+                    },
+                    onTableSelectionChange: { selection in
+                        tableSelection = selection
+                    }
+                )
+                .background(Color(.systemBackground))
+
+                if let tableSelection {
+                    let editorAvailableWidth = max(144, geometry.size.width - 16)
+                    let toolbarWidth = max(144, min(editorAvailableWidth, tableSelection.rect.width))
+                    MarkdownTableToolbar(
+                        selection: tableSelection,
+                        availableWidth: toolbarWidth,
+                        onCommand: postTableEdit,
+                        onResize: postTableResize
+                    )
+                    .offset(
+                        x: tableToolbarX(for: tableSelection, editorWidth: geometry.size.width, toolbarWidth: toolbarWidth),
+                        y: max(8, tableSelection.rect.minY - 40)
+                    )
+                    .zIndex(10)
                 }
             }
-        )
-        .background(Color(.systemBackground))
+        }
+    }
+
+    private func tableToolbarX(for selection: TableSelection, editorWidth: CGFloat, toolbarWidth: CGFloat) -> CGFloat {
+        let proposedX = max(8, selection.rect.minX + 8)
+        let maxX = max(8, editorWidth - toolbarWidth - 8)
+        return min(proposedX, maxX)
     }
 
     @ViewBuilder
@@ -404,7 +455,17 @@ struct ContentView: View {
     }
 
     private func append(_ tag: DemoMarkdownTag) {
-        appendDocument("\n\n\(tag.markdown)", status: "Inserted \(tag.title)")
+        appendDocument(
+            "\n\n\(tag.markdown)",
+            status: "Inserted \(tag.title)",
+            observedImageURL: tag == .image ? "https://octodex.github.com/images/dojocat.jpg" : nil
+        )
+    }
+
+    private func appendImageURLDebug(_ url: String) {
+        imageURLDebugHistory.append(url)
+        imageURLDebugHistory = Array(imageURLDebugHistory.suffix(8))
+        imageURLDebug = "Image URL: \(imageURLDebugHistory.joined(separator: " | "))"
     }
 
     private func lifecycleButton(title: String, identifier: String, text: String) -> some View {
@@ -420,6 +481,93 @@ struct ContentView: View {
         .accessibilityIdentifier(identifier)
     }
 
+    private var blockquoteEndSelectionButton: some View {
+        Button("Quote") {
+            requestBlockquoteEndSelection()
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("markdown-action-lifecycle-select-blockquote-end")
+    }
+
+    private var lifecycleSourceSelectionButton: some View {
+        Button("Source") {
+            requestLifecycleSourceSelection()
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("markdown-action-lifecycle-select-source")
+    }
+
+    private var lifecycleOutsideSelectionButton: some View {
+        Button("Outside") {
+            requestLifecycleOutsideSelection()
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("markdown-action-lifecycle-select-outside")
+    }
+
+    private func requestLifecycleSourceSelection() {
+        guard let identifier = editStateLifecycleCaseIdentifier,
+              let source = DemoMarkdownFixture.editStateSource(for: identifier) else {
+            editStateLifecycleDebug = "Edit lifecycle: source selection unavailable"
+            return
+        }
+        let nsText = text as NSString
+        let sourceRange = nsText.range(of: source)
+        guard sourceRange.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: source selection missing"
+            return
+        }
+        let sourceLength = (source as NSString).length
+        let offset = max(0, min(sourceLength - 1, sourceLength / 2))
+        let target = NSRange(location: sourceRange.location + offset, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Source selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.setSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage",
+                "preserveStorageSelection": true
+            ]
+        )
+    }
+
+    private func requestLifecycleOutsideSelection() {
+        let nsText = text as NSString
+        let afterRange = nsText.range(of: "After edit lifecycle")
+        let location = afterRange.location == NSNotFound ? nsText.length : NSMaxRange(afterRange)
+        let target = NSRange(location: location, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Outside selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.setSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage",
+                "preserveStorageSelection": true
+            ]
+        )
+    }
+
+    private func requestBlockquoteEndSelection() {
+        let nsText = text as NSString
+        let range = nsText.range(of: "> Lifecycle blockquote")
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: selection unavailable"
+            return
+        }
+        let target = NSRange(location: NSMaxRange(range), length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Quote End selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.setSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
     private var characterCountText: String {
         "Characters: \((text as NSString).length)"
     }
@@ -432,6 +580,28 @@ struct ContentView: View {
         }
 
         setDocument(DemoMarkdownFixture.initialDocument, status: "Ready")
+    }
+
+    private func postTableEdit(_ command: MarkdownTableEditCommand) {
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.tableEditRequest,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: command.rawValue
+            ]
+        )
+    }
+
+    private func postTableResize(columnCount: Int, bodyRowCount: Int) {
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.tableEditRequest,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.resizeTable.rawValue,
+                MarkdownTableEditingRules.columnCountUserInfoKey: columnCount,
+                MarkdownTableEditingRules.bodyRowCountUserInfoKey: bodyRowCount
+            ]
+        )
     }
 
     private func appendInputProbe() {
@@ -544,13 +714,26 @@ struct ContentView: View {
 
     private func setDocument(_ newText: String, status newStatus: String) {
         DispatchQueue.main.async {
+            documentGeneration += 1
             text = newText
             status = newStatus
+            tableSelection = nil
+            caretCenteringDebugHistory = []
+            caretCenteringDebug = "Caret reveal: pending"
+            imageURLDebugHistory = []
+            imageURLDebug = "Image URL: none"
         }
     }
 
-    private func appendDocument(_ suffix: String, status newStatus: String) {
+    private func appendDocument(
+        _ suffix: String,
+        status newStatus: String,
+        observedImageURL: String? = nil
+    ) {
         DispatchQueue.main.async {
+            if let observedImageURL {
+                appendImageURLDebug(observedImageURL)
+            }
             text += suffix
             status = newStatus
         }
@@ -710,6 +893,7 @@ private enum DemoMarkdownFixture {
         configuration.services.images = imageProvider
         configuration.services.syntaxHighlighter = UIKitHighlighterSwiftBridge(mode: .asynchronous)
         configuration.services.bus = MarkdownEditorBus(
+            applyTableEditRequest: tableEditRequest,
             insertTextRequest: editStateInsertTextRequest,
             insertTextDidComplete: editStateInsertTextDidComplete,
             setSelectionRequest: setSelectionRequest,
@@ -734,6 +918,7 @@ private enum DemoMarkdownFixture {
     static let editStateInsertTextDidComplete = Notification.Name("MarkdownEngineDemoIOSEditStateInsertTextDidComplete")
     static let setSelectionRequest = Notification.Name("MarkdownEngineDemoIOSSetSelection")
     static let setSelectionDidComplete = Notification.Name("MarkdownEngineDemoIOSSetSelectionDidComplete")
+    static let tableEditRequest = Notification.Name("MarkdownEngineDemoIOSTableEdit")
     static let simulateVerticalArrowHoldRequest = Notification.Name("MarkdownEngineDemoIOSSimulateVerticalArrowHold")
     static let simulateVerticalArrowHoldDidComplete = Notification.Name("MarkdownEngineDemoIOSSimulateVerticalArrowHoldDidComplete")
     static let simulateKeyboardAvoidanceRequest = Notification.Name("MarkdownEngineDemoIOSSimulateKeyboardAvoidance")
@@ -808,59 +993,58 @@ private enum DemoMarkdownFixture {
 
     static let inputProbeMarker = "CENTERINGTYPETEST"
 
-    static func editStateDocument(for identifier: String) -> String? {
-        let source: String
+    static func editStateSource(for identifier: String) -> String? {
         switch identifier {
         case "heading1":
-            source = "# Lifecycle H1 Heading"
+            return "# Lifecycle H1 Heading"
         case "heading2":
-            source = "## Lifecycle H2 Heading"
+            return "## Lifecycle H2 Heading"
         case "bold":
-            source = "**Lifecycle bold**"
+            return "**Lifecycle bold**"
         case "italic":
-            source = "*Lifecycle italic*"
+            return "*Lifecycle italic*"
         case "strikethrough":
-            source = "~~Lifecycle strikethrough~~"
+            return "~~Lifecycle strikethrough~~"
         case "link":
-            source = "[Lifecycle link](https://example.com/lifecycle)"
+            return "[Lifecycle link](https://example.com/lifecycle)"
         case "wikiLink":
-            source = "[[Lifecycle Wiki|lifecycle-wiki]]"
+            return "[[Lifecycle Wiki|lifecycle-wiki]]"
         case "inlineCode":
-            source = "Inline `lifecycleCode()` text"
+            return "Inline `lifecycleCode()` text"
         case "codeBlock":
-            source = """
+            return """
             ```swift
             let lifecycle = "code block"
             print(lifecycle)
             ```
             """
         case "blockquote":
-            source = "> Lifecycle blockquote"
+            return "> Lifecycle blockquote"
         case "unorderedList":
-            source = """
+            return """
             + Lifecycle unordered
               * Lifecycle nested unordered
             """
         case "orderedList":
-            source = """
+            return """
             7. Lifecycle ordered first
             1. Lifecycle ordered second
             """
         case "taskList":
-            source = "- [ ] Lifecycle task"
+            return "- [ ] Lifecycle task"
         case "table":
-            source = """
+            return """
             | Option | Value |
             | :----- | ----: |
             | data | 42 |
             | engine | 108 |
             """
         case "image":
-            source = "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
+            return "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
         case "horizontalRule":
-            source = "---"
+            return "---"
         case "mermaid":
-            source = """
+            return """
             ```mermaid
             graph TD
               A[Lifecycle] --> B[Mermaid]
@@ -869,7 +1053,12 @@ private enum DemoMarkdownFixture {
         default:
             return nil
         }
+    }
 
+    static func editStateDocument(for identifier: String) -> String? {
+        guard let source = editStateSource(for: identifier) else {
+            return nil
+        }
         return """
         Before edit lifecycle
 

@@ -69,6 +69,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// Fires when the set of visible code blocks changes, so embedders can
     /// overlay copy buttons (see ``CodeBlockButton``).
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+    /// Fires when the caret enters, moves inside, or leaves a table so
+    /// embedders can render a table toolbar.
+    public var onTableSelectionChange: ((TableSelection?) -> Void)?
 
     public init(
         text: Binding<String>,
@@ -83,7 +86,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
-        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil
+        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
+        onTableSelectionChange: ((TableSelection?) -> Void)? = nil
     ) {
         self._text = text
         self._isWikiLinkActive = isWikiLinkActive
@@ -98,6 +102,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.onCaretRectChange = onCaretRectChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        self.onTableSelectionChange = onTableSelectionChange
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
@@ -179,6 +184,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             guard let coordinator, let textView else { return false }
             return coordinator.performCoreRedo(in: textView)
         }
+        textView.performTableEdit = { [weak coordinator = context.coordinator] command in
+            guard let coordinator else { return false }
+            return coordinator.applyTableEdit(command, actionName: tableActionName(for: command))
+        }
         if #available(macOS 15.1, *) {
             textView.writingToolsBehavior = .complete
         }
@@ -189,9 +198,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
         scrollView.documentView = textView
         configureTextLayout(textView, in: scrollView, configuration: configuration)
-        // Force full-document layout at init so paragraph heights are known
-        // upfront; otherwise TextKit 2 viewport layout causes scroll drift.
-        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        if let visibleRange = bridge.visibleCharacterRange(in: textView.visibleRect),
+           visibleRange.length > 0 {
+            bridge.ensureLayout(for: visibleRange)
+        } else {
+            textLayoutManager.textViewportLayoutController.layoutViewport()
+        }
 
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
         scrollView.clampToInsets()
@@ -203,6 +215,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        context.coordinator.onTableSelectionChange = onTableSelectionChange
 
         textView.recalcOverscroll(for: scrollView)
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -215,6 +228,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 configureTextLayout(textView, in: scrollView, configuration: textView.configuration)
                 context.coordinator.didEnsureLayoutForCurrentDocument = false
                 context.coordinator.updateCodeBlockSelection(textView: textView)
+                context.coordinator.updateTableSelection(textView: textView)
             }
             // Only react with overscroll recalc when the viewport itself resizes
             // (window resize). Without this guard, TextKit-induced textView frame
@@ -232,6 +246,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             scrollView.clampToInsets()
             context.coordinator.refreshActiveLinkCaretRect()
             context.coordinator.updateCodeBlockSelection(textView: textView)
+            context.coordinator.updateTableSelection(textView: textView)
         }
         return scrollView
     }
@@ -373,12 +388,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         DispatchQueue.main.async {
             if let tv = nsView.documentView as? NativeTextView {
                 context.coordinator.updateCodeBlockSelection(textView: tv)
+                context.coordinator.updateTableSelection(textView: tv)
             }
         }
 
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        context.coordinator.onTableSelectionChange = onTableSelectionChange
         context.coordinator.didInitialFormatting = true
     }
 
@@ -394,7 +411,31 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         coordinator.documentId = documentId
         coordinator.configuration = configuration
         coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        coordinator.onTableSelectionChange = onTableSelectionChange
         return coordinator
+    }
+}
+
+private func tableActionName(for command: MarkdownTableEditCommand) -> String {
+    switch command {
+    case .insertTable:
+        return "Insert Table"
+    case .insertRowAbove, .insertRowBelow:
+        return "Insert Table Row"
+    case .deleteRow:
+        return "Delete Table Row"
+    case .insertColumnBefore, .insertColumnAfter:
+        return "Insert Table Column"
+    case .deleteColumn:
+        return "Delete Table Column"
+    case .resizeTable:
+        return "Resize Table"
+    case .moveRowUp, .moveRowDown:
+        return "Move Table Row"
+    case .moveColumnLeft, .moveColumnRight:
+        return "Move Table Column"
+    case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
+        return "Set Table Column Alignment"
     }
 }
 

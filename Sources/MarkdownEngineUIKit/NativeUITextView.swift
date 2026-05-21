@@ -19,6 +19,7 @@ public final class NativeUITextView: UITextView {
     public var performMarkdownBacktab: (() -> Void)?
     public var performCoreUndo: (() -> Bool)?
     public var performCoreRedo: (() -> Bool)?
+    public var performTableEdit: ((MarkdownTableEditCommand) -> Bool)?
     public var applyCorePasteEdit: ((MarkdownTextEdit) -> Bool)?
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onColorAppearanceChange: (() -> Void)?
@@ -97,14 +98,34 @@ public final class NativeUITextView: UITextView {
             modifierFlags: [.command, .shift],
             action: #selector(handleMarkdownRedoCommand(_:))
         ))
+        commands.append(markdownPriorityKeyCommand(
+            input: "\r",
+            modifierFlags: [.command],
+            action: #selector(handleMarkdownInsertTableRowBelowCommand(_:))
+        ))
+        commands.append(markdownPriorityKeyCommand(
+            input: "\r",
+            modifierFlags: [.control],
+            action: #selector(handleMarkdownInsertTableRowBelowCommand(_:))
+        ))
+        commands.append(markdownPriorityKeyCommand(
+            input: "\u{8}",
+            modifierFlags: [.command, .shift],
+            action: #selector(handleMarkdownDeleteTableRowCommand(_:))
+        ))
+        commands.append(markdownPriorityKeyCommand(
+            input: "\u{8}",
+            modifierFlags: [.control, .shift],
+            action: #selector(handleMarkdownDeleteTableRowCommand(_:))
+        ))
         return commands
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        applyMarkdownTextLayoutPolicy()
+        let layoutWidthChanged = applyMarkdownTextLayoutPolicy()
         updateCaretCenteringBottomInset()
-        invalidateRenderedMarkdownIfViewportChanged(reason: "layoutSubviews")
+        invalidateRenderedMarkdownIfViewportChanged(reason: layoutWidthChanged ? "layoutWidthChanged" : "layoutSubviews")
     }
 
     public override func didMoveToWindow() {
@@ -128,9 +149,11 @@ public final class NativeUITextView: UITextView {
         return markdownConfiguration.services.completions.completions(for: context)
     }
 
-    func applyMarkdownTextLayoutPolicy() {
+    @discardableResult
+    func applyMarkdownTextLayoutPolicy() -> Bool {
         let policy = markdownConfiguration.core.textLayout
         let wraps = policy.lineWrapping == .wrap
+        let previousContainerWidth = textContainer.size.width
         textContainer.widthTracksTextView = wraps
         if wraps {
             let targetWidth = max(
@@ -152,6 +175,7 @@ public final class NativeUITextView: UITextView {
         }
 
         applyLineNumberGutter(policy: policy)
+        return abs(textContainer.size.width - previousContainerWidth) > 0.5
     }
 
     private func applyLineNumberGutter(policy: TextLayoutPolicy) {
@@ -203,6 +227,14 @@ public final class NativeUITextView: UITextView {
         if performCoreRedo?() != true {
             undoManager?.redo()
         }
+    }
+
+    @objc private func handleMarkdownInsertTableRowBelowCommand(_ command: UIKeyCommand) {
+        _ = performTableEdit?(.insertRowBelow)
+    }
+
+    @objc private func handleMarkdownDeleteTableRowCommand(_ command: UIKeyCommand) {
+        _ = performTableEdit?(.deleteRow)
     }
 
     @objc private func handleMarkdownUpArrowCommand(_ command: UIKeyCommand) {
@@ -288,12 +320,12 @@ public final class NativeUITextView: UITextView {
             return true
         }
 
-        let handled = handleVerticalArrowKey?(keyCode) == true
-        publishKeyboardDebug(source: source, keyCode: keyCode, handled: handled)
-        if handled {
+        let step = performVerticalArrowStep(keyCode)
+        publishKeyboardDebug(source: source, keyCode: keyCode, handled: step.handled)
+        if step.handled, startsRepeat, !step.shouldStopRepeat {
             startVerticalArrowRepeat(keyCode: keyCode)
         }
-        return handled
+        return step.handled
     }
 
     private var shouldInstallVerticalArrowKeyCommands: Bool {
@@ -303,15 +335,19 @@ public final class NativeUITextView: UITextView {
             && handleVerticalArrowKey != nil
     }
 
-    private func markdownPriorityKeyCommand(input: String, action: Selector) -> UIKeyCommand {
-        let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+    private func markdownPriorityKeyCommand(
+        input: String,
+        modifierFlags: UIKeyModifierFlags = [],
+        action: Selector
+    ) -> UIKeyCommand {
+        let command = UIKeyCommand(input: input, modifierFlags: modifierFlags, action: action)
         command.wantsPriorityOverSystemBehavior = true
         return command
     }
 
     private func handleVerticalArrowKeyCommand(_ keyCode: UIKeyboardHIDUsage) {
-        let handled = handleVerticalArrowKey?(keyCode) == true
-        publishKeyboardDebug(source: "keyCommand", keyCode: keyCode, handled: handled)
+        let step = performVerticalArrowStep(keyCode)
+        publishKeyboardDebug(source: "keyCommand", keyCode: keyCode, handled: step.handled)
     }
 
     func simulateVerticalArrowHoldForAutomation(
@@ -323,18 +359,18 @@ public final class NativeUITextView: UITextView {
     ) {
         stopVerticalArrowRepeat(source: "simulateHoldReset", keyCode: keyCode, publish: false)
         let boundedRepeatCount = max(1, min(repeatCount, 100))
-        let handled = handleVerticalArrowKey?(keyCode) == true
+        let initialStep = performVerticalArrowStep(keyCode)
         publishKeyboardDebug(
             source: "simulateHoldInitial",
             keyCode: keyCode,
-            handled: handled,
-            repeatCount: handled ? 1 : 0
+            handled: initialStep.handled,
+            repeatCount: initialStep.handled ? 1 : 0
         )
-        guard handled else {
+        guard initialStep.handled else {
             completion(0)
             return
         }
-        guard boundedRepeatCount > 1 else {
+        guard boundedRepeatCount > 1, !initialStep.shouldStopRepeat else {
             completion(1)
             return
         }
@@ -382,8 +418,8 @@ public final class NativeUITextView: UITextView {
             var handledCount = 0
             while !Task.isCancelled {
                 guard let self, self.verticalArrowRepeatKeyCode == keyCode else { return }
-                let handled = self.handleVerticalArrowKey?(keyCode) == true
-                guard handled else {
+                let step = self.performVerticalArrowStep(keyCode)
+                guard step.handled else {
                     self.publishKeyboardDebug(
                         source: "repeatStoppedUnhandled",
                         keyCode: keyCode,
@@ -402,6 +438,18 @@ public final class NativeUITextView: UITextView {
                     handled: true,
                     repeatCount: handledCount
                 )
+
+                if step.shouldStopRepeat {
+                    self.stopVerticalArrowRepeat(source: "repeatStoppedDisplayChange", keyCode: keyCode, publish: false)
+                    self.publishKeyboardDebug(
+                        source: "repeatStoppedDisplayChange",
+                        keyCode: keyCode,
+                        handled: true,
+                        repeatCount: handledCount
+                    )
+                    completion?(handledCount)
+                    return
+                }
 
                 if let maximumRepeatCount, handledCount >= maximumRepeatCount {
                     self.stopVerticalArrowRepeat(source: "repeatCompleted", keyCode: keyCode, publish: false)
@@ -423,6 +471,17 @@ public final class NativeUITextView: UITextView {
                 }
             }
         }
+    }
+
+    private func performVerticalArrowStep(_ keyCode: UIKeyboardHIDUsage) -> (handled: Bool, shouldStopRepeat: Bool) {
+        let beforeLength = ((text ?? "") as NSString).length
+        let handled = handleVerticalArrowKey?(keyCode) == true
+        let afterLength = ((text ?? "") as NSString).length
+        let shouldStopRepeat = handled
+            && keyCode == .keyboardDownArrow
+            && beforeLength != afterLength
+            && (text ?? "").contains("```")
+        return (handled, shouldStopRepeat)
     }
 
     private func stopVerticalArrowRepeat(

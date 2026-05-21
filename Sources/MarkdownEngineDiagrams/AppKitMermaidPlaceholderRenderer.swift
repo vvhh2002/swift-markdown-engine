@@ -30,9 +30,18 @@ public struct AppKitMermaidPlaceholderRenderer: MermaidDiagramRenderer {
     }
 
     public func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult? {
+        guard Thread.isMainThread else {
+            var result: MermaidRenderResult?
+            DispatchQueue.main.sync {
+                result = render(diagram: diagram, theme: theme)
+            }
+            return result
+        }
+
         let text = placeholderText(for: diagram)
         let padding = CGSize(width: 18, height: 14)
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let font = NSFont.userFixedPitchFont(ofSize: fontSize)
+            ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         paragraph.alignment = .left

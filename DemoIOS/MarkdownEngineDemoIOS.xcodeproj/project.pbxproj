@@ -118,6 +118,7 @@
 				2B3C4D0000000000000009AA /* Sources */,
 				2B3C4D0000000000000009BB /* Frameworks */,
 				2B3C4D0000000000000009CC /* Resources */,
+				2B3C4D000000000000000BBA /* Sign UI Test Bundle for Simulator */,
 			);
 			buildRules = (
 			);
@@ -186,6 +187,32 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		2B3C4D000000000000000BBA /* Sign UI Test Bundle for Simulator */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(CODESIGNING_FOLDER_PATH)/$(EXECUTABLE_NAME)",
+				"$(CODESIGNING_FOLDER_PATH)/Info.plist",
+			);
+			name = "Sign UI Test Bundle for Simulator";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(CODESIGNING_FOLDER_PATH)/$(EXECUTABLE_NAME)",
+				"$(CODESIGNING_FOLDER_PATH)/$(EXECUTABLE_NAME).cstemp",
+				"$(CODESIGNING_FOLDER_PATH)/_CodeSignature/CodeResources",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ] && [ -d \"${CODESIGNING_FOLDER_PATH}\" ]; then\n    /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \"${CODESIGNING_FOLDER_PATH}\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2B3C4D0000000000000003AA /* Sources */ = {
@@ -409,8 +436,12 @@
 		2B3C4D0000000000000009DD /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				AD_HOC_CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = YES;
 				CODE_SIGN_IDENTITY = "-";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VQD82VA762;
@@ -434,8 +465,12 @@
 		2B3C4D0000000000000009EE /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				AD_HOC_CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = YES;
 				CODE_SIGN_IDENTITY = "-";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VQD82VA762;

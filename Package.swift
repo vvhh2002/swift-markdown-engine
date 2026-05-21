@@ -1,12 +1,13 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// MarkdownEngine — a TextKit-2 backed Markdown editor view for macOS.
+// MarkdownEngine — a TextKit-2 backed Markdown editor engine for Apple platforms.
 //
 // Embedders import `MarkdownEngine` and supply their own adapters that
 // conform to the engine's service protocols (`WikiLinkResolver`,
-// `EmbeddedImageProvider`, `SyntaxHighlighter`, `LatexRenderer`). The engine
-// itself has zero external dependencies.
+// `EmbeddedImageProvider`, `SyntaxHighlighter` / `SyntaxHighlightingService`,
+// `LatexRenderer`, `MermaidDiagramRenderer`, `MarkdownCompletionProvider`).
+// The base editor products avoid optional rendering dependencies.
 //
 // Users who want turnkey adapters for higher-friction services can additionally
 // depend on `MarkdownEngineCodeBlocks`, `MarkdownEngineLatex`, and/or
@@ -84,7 +85,7 @@ let package = Package(
                 "MarkdownEngineCodeBlocks",
                 "MarkdownEngineLatex",
                 "MarkdownEngineDiagrams",
-                .target(name: "MarkdownEngine", condition: .when(platforms: [.macOS])),
+                "MarkdownEngine",
                 .target(name: "MarkdownEngineAppKit", condition: .when(platforms: [.macOS])),
                 .target(name: "MarkdownEngineUIKit", condition: .when(platforms: [.iOS])),
             ]

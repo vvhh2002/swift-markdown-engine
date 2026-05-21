@@ -21,6 +21,7 @@ public struct MarkdownEditor: View {
     public var onCaretRectChange: ((CGRect) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+    public var onTableSelectionChange: ((TableSelection?) -> Void)?
 
     public init(
         text: Binding<String>,
@@ -35,7 +36,8 @@ public struct MarkdownEditor: View {
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
-        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil
+        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
+        onTableSelectionChange: ((TableSelection?) -> Void)? = nil
     ) {
         self._text = text
         self._isWikiLinkActive = isWikiLinkActive
@@ -50,6 +52,7 @@ public struct MarkdownEditor: View {
         self.onCaretRectChange = onCaretRectChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        self.onTableSelectionChange = onTableSelectionChange
     }
 
     public var body: some View {
@@ -66,7 +69,8 @@ public struct MarkdownEditor: View {
             onLinkClick: onLinkClick,
             onCaretRectChange: onCaretRectChange,
             onInlineSelectionChange: onInlineSelectionChange,
-            onCodeBlockSelectionChange: onCodeBlockSelectionChange
+            onCodeBlockSelectionChange: onCodeBlockSelectionChange,
+            onTableSelectionChange: onTableSelectionChange
         )
     }
 }
@@ -89,6 +93,7 @@ public struct MarkdownEditor: View {
     public var onCaretRectChange: ((CGRect) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+    public var onTableSelectionChange: ((TableSelection?) -> Void)?
 
     public init(
         text: Binding<String>,
@@ -102,7 +107,8 @@ public struct MarkdownEditor: View {
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
-        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil
+        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
+        onTableSelectionChange: ((TableSelection?) -> Void)? = nil
     ) {
         self._text = text
         self._isWikiLinkActive = isWikiLinkActive
@@ -116,6 +122,7 @@ public struct MarkdownEditor: View {
         self.onCaretRectChange = onCaretRectChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        self.onTableSelectionChange = onTableSelectionChange
     }
 
     public var body: some View {
@@ -131,7 +138,8 @@ public struct MarkdownEditor: View {
             onLinkClick: onLinkClick,
             onCaretRectChange: onCaretRectChange,
             onInlineSelectionChange: onInlineSelectionChange,
-            onCodeBlockSelectionChange: onCodeBlockSelectionChange
+            onCodeBlockSelectionChange: onCodeBlockSelectionChange,
+            onTableSelectionChange: onTableSelectionChange
         )
     }
 }

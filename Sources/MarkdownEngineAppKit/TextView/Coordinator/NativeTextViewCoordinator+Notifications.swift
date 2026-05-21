@@ -75,7 +75,7 @@ extension NativeTextViewCoordinator {
         ) else {
             return
         }
-        applyTableEdit(command, actionName: actionName(for: command))
+        applyTableEdit(command, actionName: actionName(for: command), userInfo: notification.userInfo)
     }
 
     @objc func handleInsertTextNotification(_ notification: Notification) {
@@ -121,7 +121,7 @@ extension NativeTextViewCoordinator {
                 actionName: "Insert Text"
             )
         }
-        postInsertTextCompletion(applied: applied, textView: tv)
+        postInsertTextCompletion(applied: applied, insertedText: insertedText, textView: tv)
     }
 
     @objc func handleSetSelectionNotification(_ notification: Notification) {
@@ -176,9 +176,7 @@ extension NativeTextViewCoordinator {
             applied = true
         }
 
-        if let textLayoutManager = tv.textLayoutManager {
-            textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
-        }
+        layoutBridge?.ensureLayout(for: revealRange)
 
         DispatchQueue.main.async { [weak self, weak tv] in
             guard let self, let tv else { return }
@@ -287,10 +285,16 @@ extension NativeTextViewCoordinator {
             return "Insert Table Row"
         case .deleteRow:
             return "Delete Table Row"
-        case .insertColumnAfter:
+        case .insertColumnBefore, .insertColumnAfter:
             return "Insert Table Column"
         case .deleteColumn:
             return "Delete Table Column"
+        case .resizeTable:
+            return "Resize Table"
+        case .moveRowUp, .moveRowDown:
+            return "Move Table Row"
+        case .moveColumnLeft, .moveColumnRight:
+            return "Move Table Column"
         case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
             return "Set Table Column Alignment"
         }
@@ -302,9 +306,10 @@ extension NativeTextViewCoordinator {
         return NSRange(location: location, length: min(max(0, range.length), remainingLength))
     }
 
-    private func postInsertTextCompletion(applied: Bool, textView: NSTextView) {
+    private func postInsertTextCompletion(applied: Bool, insertedText: String, textView: NSTextView) {
         guard let name = configuration.services.bus.insertTextDidComplete else { return }
         let selection = textView.selectedRange()
+        let storageText = displayState?.storage ?? textView.string
         NotificationCenter.default.post(
             name: name,
             object: textView,
@@ -312,7 +317,8 @@ extension NativeTextViewCoordinator {
                 "applied": applied,
                 "selectionLocation": selection.location,
                 "selectionLength": selection.length,
-                "textLength": (textView.string as NSString).length
+                "textLength": (storageText as NSString).length,
+                "containsInsertedText": storageText.contains(insertedText)
             ]
         )
     }

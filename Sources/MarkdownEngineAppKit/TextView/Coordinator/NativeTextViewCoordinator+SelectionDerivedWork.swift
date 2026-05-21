@@ -31,12 +31,19 @@ extension NativeTextViewCoordinator {
         var code: String
     }
 
+    private struct TableSelectionCandidate: Sendable {
+        var id: Int
+        var displayRange: NSRange
+        var context: MarkdownTableEditContext
+    }
+
     private struct SelectionDerivedResult: Sendable {
         var generation: Int
         var selectionContext: EditorSelectionContext
         var inlineSelectionState: InlineSelectionState?
         var isImageEmbedActive: Bool
         var codeBlockCandidates: [CodeBlockSelectionCandidate]?
+        var tableCandidate: TableSelectionCandidate?
     }
 
     func invalidateSelectionDerivedWork() {
@@ -154,13 +161,15 @@ extension NativeTextViewCoordinator {
         let codeBlockCandidates = snapshot.refreshCodeBlockSelections
             ? makeCodeBlockSelectionCandidates(from: snapshot)
             : nil
+        let tableCandidate = makeTableSelectionCandidate(from: snapshot)
 
         return SelectionDerivedResult(
             generation: snapshot.generation,
             selectionContext: selectionContext,
             inlineSelectionState: inlineResult.state,
             isImageEmbedActive: inlineResult.isImageEmbedActive,
-            codeBlockCandidates: codeBlockCandidates
+            codeBlockCandidates: codeBlockCandidates,
+            tableCandidate: tableCandidate
         )
     }
 
@@ -197,6 +206,7 @@ extension NativeTextViewCoordinator {
         if let candidates = result.codeBlockCandidates {
             applyCodeBlockSelectionCandidates(candidates, to: textView)
         }
+        applyTableSelectionCandidate(result.tableCandidate, to: textView)
     }
 
     private static func makeInlineSelectionResult(
@@ -279,6 +289,63 @@ extension NativeTextViewCoordinator {
         }
     }
 
+    private static func makeTableSelectionCandidate(
+        from snapshot: SelectionDerivedSnapshot
+    ) -> TableSelectionCandidate? {
+        makeTableSelectionCandidate(
+            sourceText: snapshot.sourceText,
+            displayText: snapshot.displayText,
+            displayState: snapshot.displayState,
+            storageSelection: snapshot.selection.storageRange
+        )
+    }
+
+    func updateTableSelection(textView: NSTextView) {
+        let sourceText = styleSourceText(for: textView.string)
+        let storageSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
+        guard let candidate = Self.makeTableSelectionCandidate(
+            sourceText: sourceText,
+            displayText: textView.string,
+            displayState: displayState,
+            storageSelection: storageSelection
+        ) else {
+            onTableSelectionChange?(nil)
+            return
+        }
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.ensureVisibleLayout()
+        }
+        applyTableSelectionCandidate(candidate, to: textView)
+    }
+
+    private static func makeTableSelectionCandidate(
+        sourceText: String,
+        displayText: String,
+        displayState: MarkdownDisplayState?,
+        storageSelection: NSRange
+    ) -> TableSelectionCandidate? {
+        guard let context = MarkdownTableEditingRules.context(
+            for: sourceText,
+            selectedRange: storageSelection
+        ) else {
+            return nil
+        }
+        let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+        let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: context.tableRange)
+            ?? context.tableRange
+        let displayText = displayText as NSString
+        guard displayRange.location >= 0,
+              displayRange.length >= 0,
+              NSMaxRange(displayRange) <= displayText.length else {
+            return nil
+        }
+        return TableSelectionCandidate(
+            id: context.tableRange.location,
+            displayRange: displayRange,
+            context: context
+        )
+    }
+
     private func applyInlineSelectionState(
         _ inlineSelectionState: InlineSelectionState?,
         isImageEmbedActive: Bool,
@@ -302,7 +369,13 @@ extension NativeTextViewCoordinator {
         }
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
         if !didEnsureLayoutForCurrentDocument, let textLayoutManager = textView.textLayoutManager {
-            textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+            let fullRange = NSRange(location: 0, length: textView.textStorage?.length ?? (textView.string as NSString).length)
+            if let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect),
+               NSIntersectionRange(visibleRange, fullRange).length > 0 {
+                layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+            } else {
+                textLayoutManager.textViewportLayoutController.layoutViewport()
+            }
             didEnsureLayoutForCurrentDocument = true
         }
         let selections = candidates.compactMap { candidate -> CodeBlockSelection? in
@@ -322,6 +395,35 @@ extension NativeTextViewCoordinator {
             )
         }
         onCodeBlockSelectionChange?(selections)
+    }
+
+    private func applyTableSelectionCandidate(
+        _ candidate: TableSelectionCandidate?,
+        to textView: NSTextView
+    ) {
+        guard let candidate else {
+            onTableSelectionChange?(nil)
+            return
+        }
+        guard var boundingRect = textView.viewRect(
+            forCharacterRange: candidate.displayRange,
+            using: layoutBridge
+        ) else {
+            onTableSelectionChange?(nil)
+            return
+        }
+        let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
+        boundingRect.origin.x = textView.textContainerOrigin.x - scrollOffset.x
+        if let textContainer = textView.textContainer {
+            boundingRect.size.width = textContainer.containerSize.width
+        }
+        onTableSelectionChange?(
+            TableSelection(
+                id: candidate.id,
+                rect: boundingRect,
+                context: candidate.context
+            )
+        )
     }
 
     private static func inlineTokenContext(

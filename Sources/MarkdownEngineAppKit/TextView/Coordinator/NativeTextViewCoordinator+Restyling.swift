@@ -100,7 +100,13 @@ extension NativeTextViewCoordinator {
             if invalidateLayout {
                 tlm.invalidateLayout(for: tlm.documentRange)
             }
-            tlm.ensureLayout(for: tlm.documentRange)
+            let fullRange = NSRange(location: 0, length: textStorage.length)
+            if let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect),
+               NSIntersectionRange(visibleRange, fullRange).length > 0 {
+                layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+            } else {
+                tlm.textViewportLayoutController.layoutViewport()
+            }
         }
         publishRenderedElementBoxesDebug(from: textView, reason: "rebuild")
     }
@@ -544,7 +550,12 @@ extension NativeTextViewCoordinator {
             markup: nextParsed.markup,
             in: nextStorage as NSString
         )
+        let sourceRevealActiveTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: nextActiveTokens,
+            markup: nextParsed.markup
+        )
         removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: nextParsed.markup)
+        nextActiveTokens.formUnion(sourceRevealActiveTokens)
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
             from: nextActiveTokens,
             markup: nextParsed.markup

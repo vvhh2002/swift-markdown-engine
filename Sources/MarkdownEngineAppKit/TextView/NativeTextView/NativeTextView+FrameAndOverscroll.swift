@@ -324,13 +324,12 @@ extension NativeTextView {
     /// Force TextKit 2 to lay out all fragments within the current visible rect.
     func ensureVisibleLayout() {
         guard let tlm = textLayoutManager else { return }
-        let visTop = visibleRect.minY
-        let visBot = visibleRect.maxY
-        tlm.enumerateTextLayoutFragments(from: tlm.documentRange.location, options: [.ensuresLayout]) { fragment in
-            let fr = fragment.layoutFragmentFrame
-            if fr.maxY < visTop { return true }
-            if fr.minY > visBot { return false }
-            return true
+        let fullRange = NSRange(location: 0, length: (string as NSString).length)
+        if let visibleRange = layoutBridge?.visibleCharacterRange(in: visibleRect),
+           NSIntersectionRange(visibleRange, fullRange).length > 0 {
+            layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+        } else {
+            tlm.textViewportLayoutController.layoutViewport()
         }
     }
 }

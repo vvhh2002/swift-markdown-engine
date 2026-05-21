@@ -6,14 +6,16 @@ A SwiftUI Markdown editor facade backed by native AppKit/UIKit adapters.
 
 MarkdownEngine provides a native Markdown editor with live styling,
 wiki-style ``[[Name]]`` linking, fenced code blocks with syntax highlighting,
-LaTeX rendering, embedded images, and GitHub-style task checkboxes. The
-`MarkdownEditor` facade selects the AppKit adapter on macOS and the UIKit
-adapter on iOS/iPadOS.
+LaTeX rendering, embedded images, Mermaid diagram attachments, tables,
+completion hooks, and GitHub-style task checkboxes. The `MarkdownEditor`
+facade selects the AppKit adapter on macOS and the UIKit adapter on iOS/iPadOS.
 
-The engine itself has **zero external dependencies**. Everything app-specific
-is injected through small service protocols, so embedders stay in control of
-where wiki-links resolve, where embedded images live, how code is highlighted,
-and how LaTeX is rendered.
+The base editor product has **zero external runtime dependencies**. Optional
+bridge products provide HighlighterSwift, SwiftMath, and Mermaid placeholder
+integration when you opt in. Everything app-specific is injected through small
+service protocols, so embedders stay in control of where wiki-links resolve,
+where embedded images live, how code is highlighted, how LaTeX or Mermaid is
+rendered, and which completions are offered.
 
 ### Quick Start
 
@@ -60,7 +62,9 @@ let services = MarkdownEditorServices(
     wikiLinks: MyWikiLinkResolver(),
     images:    MyImageProvider(),
     syntaxHighlighter: MySyntaxHighlighter(),
-    latex:     MyLatexRenderer()
+    latex:     MyLatexRenderer(),
+    diagrams:  MyMermaidRenderer(),
+    completions: MyCompletionProvider()
 )
 
 var configuration = MarkdownEditorConfiguration.default
@@ -85,6 +89,8 @@ configuration.services = services
 - ``EmbeddedImageProvider``
 - ``SyntaxHighlighter``
 - ``LatexRenderer``
+- ``MermaidDiagramRenderer``
+- ``MarkdownCompletionProvider``
 
 ### Services Container
 
@@ -97,6 +103,8 @@ configuration.services = services
 - ``NoOpEmbeddedImageProvider``
 - ``PlainTextSyntaxHighlighter``
 - ``NoOpLatexRenderer``
+- ``NoOpMermaidDiagramRenderer``
+- ``NoOpMarkdownCompletionProvider``
 
 ### Selection & Replacement
 

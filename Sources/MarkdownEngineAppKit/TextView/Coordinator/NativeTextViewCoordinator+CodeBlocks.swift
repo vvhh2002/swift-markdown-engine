@@ -31,9 +31,16 @@ extension NativeTextViewCoordinator {
 
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
 
-        // One-shot full-document layout per document; fixes stale Y from TextKit 2's lazy layout without per-update cost.
+        // One-shot viewport layout per document; individual offscreen rect queries
+        // still ensure their target ranges when needed.
         if !didEnsureLayoutForCurrentDocument, let tlm = textView.textLayoutManager {
-            tlm.ensureLayout(for: tlm.documentRange)
+            let fullRange = NSRange(location: 0, length: textView.textStorage?.length ?? (textView.string as NSString).length)
+            if let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect),
+               NSIntersectionRange(visibleRange, fullRange).length > 0 {
+                layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+            } else {
+                tlm.textViewportLayoutController.layoutViewport()
+            }
             didEnsureLayoutForCurrentDocument = true
         }
 

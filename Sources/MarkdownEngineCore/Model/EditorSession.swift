@@ -461,6 +461,12 @@ public struct EditorSession: Sendable {
     public private(set) var history: [EditorTransaction]
     public private(set) var redoHistory: [EditorTransaction]
     public var configuration: MarkdownCoreConfiguration
+    private var parsedDocumentMemo: ParsedDocumentMemo?
+
+    private struct ParsedDocumentMemo: Sendable, Equatable {
+        var text: String
+        var document: MarkdownParsedDocument
+    }
 
     public var canUndo: Bool { !history.isEmpty }
     public var canRedo: Bool { !redoHistory.isEmpty }
@@ -544,6 +550,30 @@ public struct EditorSession: Sendable {
             composition: nil,
             revision: 0
         )
+        self.parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
+    }
+
+    public mutating func parsedDocument(
+        for sourceText: String,
+        document precomputedDocument: MarkdownParsedDocument? = nil
+    ) -> MarkdownParsedDocument {
+        if let precomputedDocument, precomputedDocument.text == sourceText {
+            parsedDocumentMemo = ParsedDocumentMemo(text: sourceText, document: precomputedDocument)
+            return precomputedDocument
+        }
+
+        if state.sourceText == sourceText {
+            parsedDocumentMemo = ParsedDocumentMemo(text: sourceText, document: state.parsedDocument)
+            return state.parsedDocument
+        }
+
+        if let parsedDocumentMemo, parsedDocumentMemo.text == sourceText {
+            return parsedDocumentMemo.document
+        }
+
+        let document = MarkdownParsedDocument.parse(sourceText)
+        parsedDocumentMemo = ParsedDocumentMemo(text: sourceText, document: document)
+        return document
     }
 
     @discardableResult
@@ -567,6 +597,7 @@ public struct EditorSession: Sendable {
             composition: composition,
             revision: state.revision
         )
+        parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
         return state
     }
 
@@ -579,6 +610,7 @@ public struct EditorSession: Sendable {
         if let nextDisplayState {
             if state.sourceText != nextDisplayState.storage {
                 state.parsedDocument = MarkdownParsedDocument.parse(nextDisplayState.storage)
+                parsedDocumentMemo = ParsedDocumentMemo(text: nextDisplayState.storage, document: state.parsedDocument)
             }
             state.sourceText = nextDisplayState.storage
             state.displayState = nextDisplayState
@@ -640,6 +672,7 @@ public struct EditorSession: Sendable {
                 composition: nil,
                 revision: before.revision + 1
             )
+            parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
             let operation = EditorOperation(
                 range: NSRange(location: 0, length: (before.sourceText as NSString).length),
                 replacement: text,
@@ -809,6 +842,7 @@ public struct EditorSession: Sendable {
             composition: nil,
             revision: before.revision + 1
         )
+        parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
         let patch = Self.renderPatch(before: before, after: state, operations: operations)
         let inverseOperations = Array(inverseOperationsInApplicationOrder.reversed())
         let transaction = EditorTransaction(
@@ -929,6 +963,7 @@ public struct EditorSession: Sendable {
             return Self.noChangeResult(state: before)
         }
         state = after
+        parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
         redoHistory.append(original)
         let patch = Self.renderPatch(before: before, after: after, operations: original.inverseOperations)
         let transaction = EditorTransaction(
@@ -963,6 +998,7 @@ public struct EditorSession: Sendable {
             return Self.noChangeResult(state: before)
         }
         state = after
+        parsedDocumentMemo = ParsedDocumentMemo(text: state.sourceText, document: state.parsedDocument)
         history.append(original)
         let patch = Self.renderPatch(before: before, after: after, operations: original.operations)
         let transaction = EditorTransaction(

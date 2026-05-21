@@ -49,6 +49,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
     public var textLayout: TextLayoutPolicy
+    public var performance: StylingPerformancePolicy
 
     public init(
         theme: MarkdownEditorTheme = .default,
@@ -72,7 +73,8 @@ public struct MarkdownEditorConfiguration: Sendable {
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default,
-        textLayout: TextLayoutPolicy = .default
+        textLayout: TextLayoutPolicy = .default,
+        performance: StylingPerformancePolicy = .default
     ) {
         self.theme = theme
         self.services = services
@@ -96,6 +98,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.scrollers = scrollers
         self.textInsets = textInsets
         self.textLayout = textLayout
+        self.performance = performance
     }
 
     public static let `default` = MarkdownEditorConfiguration()
@@ -115,6 +118,7 @@ public struct MarkdownEditorConfiguration: Sendable {
             checkbox: checkbox,
             link: link,
             paragraph: paragraph,
+            performance: performance,
             overscroll: overscroll,
             dragSelection: dragSelection,
             caretReveal: caretReveal,

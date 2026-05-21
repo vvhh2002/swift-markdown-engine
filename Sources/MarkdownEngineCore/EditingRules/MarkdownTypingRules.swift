@@ -35,8 +35,9 @@ public enum MarkdownTypingRules {
             length: min(affectedRange.length, max(0, nsText.length - min(affectedRange.location, nsText.length)))
         )
         let insertionLocation = safeRange.location
-        let isInCodeBlock = text.contains("`")
+        let isInCodeBlock = text.contains("`") || text.contains("~")
             ? MarkdownDetection.isInsideCodeBlock(location: insertionLocation, in: text)
+                || isInsideUnclosedCodeFence(in: nsText, location: insertionLocation)
             : false
 
         if replacement == "\t",
@@ -107,6 +108,13 @@ public enum MarkdownTypingRules {
         }
 
         if replacement == "\n" {
+            if !isInCodeBlock,
+               let tableHeaderEdit = MarkdownTableEditingRules.completeTableHeaderEdit(
+                for: text,
+                selectedRange: safeRange
+            ) {
+                return tableHeaderEdit
+            }
             if configuration.editingMode == .wysiwyg,
                let tableEdit = MarkdownTableEditingRules.insertRowBelowEdit(for: text, selectedRange: safeRange) {
                 return tableEdit
@@ -240,6 +248,34 @@ public enum MarkdownTypingRules {
         }
 
         return nil
+    }
+
+    private static func isInsideUnclosedCodeFence(in text: NSString, location: Int) -> Bool {
+        let clampedLocation = min(max(location, 0), text.length)
+        let prefix = text.substring(to: clampedLocation)
+        var activeFence: String?
+
+        for line in prefix.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.count >= 3 else { continue }
+            let marker: String?
+            if trimmed.hasPrefix("```") {
+                marker = "```"
+            } else if trimmed.hasPrefix("~~~") {
+                marker = "~~~"
+            } else {
+                marker = nil
+            }
+            guard let marker else { continue }
+
+            if activeFence == nil {
+                activeFence = marker
+            } else if activeFence == marker {
+                activeFence = nil
+            }
+        }
+
+        return activeFence != nil
     }
 
     private static func arrowReplacementEdit(in text: NSString, insertionLocation: Int) -> MarkdownTextEdit? {

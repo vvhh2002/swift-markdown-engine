@@ -15,9 +15,9 @@
 
 A native Markdown editor engine split into a platform-neutral core plus
 AppKit and UIKit adapters. The macOS adapter is built on TextKit 2 and bridged
-to SwiftUI; the iOS/iPadOS adapter provides a first `UITextView` MVP for live
-Markdown styling. Wiki-link support, fenced code blocks, semantic styling,
-and shared editing rules live in the core.
+to SwiftUI; the iOS/iPadOS adapter provides a TextKit 2 `UITextView` path for
+live Markdown styling. Wiki-link support, fenced code blocks, semantic styling,
+model-first editing transactions, and shared editing rules live in the core.
 
 ## Motivation
 
@@ -34,7 +34,12 @@ When we started building **[Nodes](https://nodes-web.com/#/)** a minimal, beauti
   the renderer
 - **Code blocks** with embedder-supplied syntax highlighting and overlayable
   copy buttons
+- **Mermaid fenced blocks** with embedder-supplied rendering and bundled
+  placeholder renderers
+- **Tables** with shared editing rules and platform toolbar/menu hooks
 - **TextKit 2** layout for accurate, modern text rendering
+- **Model-first editing** with Core-owned transactions, undo/redo, display
+  mapping, and IME composition state
 - **Writing Tools** integration on macOS 15.1+
 - **Comfortable bottom overscroll** so the caret never pins to the viewport
   edge while typing
@@ -65,10 +70,11 @@ The package ships multiple library products — add only what you need:
 |---|---|
 | `MarkdownEngineCore` | You want parser/token/style-plan/wiki-link/list-rule logic without AppKit or UIKit. |
 | `MarkdownEngineAppKit` | You want the native macOS editor adapter directly. |
-| `MarkdownEngineUIKit` | You want the iOS/iPadOS `UITextView` adapter MVP. |
+| `MarkdownEngineUIKit` | You want the iOS/iPadOS TextKit 2 `UITextView` adapter directly. |
 | `MarkdownEngine` | You want the unified SwiftUI `MarkdownEditor` facade. Re-exports the AppKit adapter on macOS and the UIKit adapter on iOS/iPadOS. |
 | `MarkdownEngineCodeBlocks` | You want the AppKit/UIKit HighlighterSwift bridges. Pulls in [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) transitively. See [Customization → Code Blocks](#code-blocks). |
 | `MarkdownEngineLatex` | You want the AppKit/UIKit SwiftMath bridges. Pulls in [SwiftMath](https://github.com/mgriebling/SwiftMath) transitively. See [Customization → LaTeX Rendering](#latex-rendering). |
+| `MarkdownEngineDiagrams` | You want the AppKit/UIKit Mermaid placeholder renderers, or a reference for wiring your own renderer. |
 
 ## Quick Start
 
@@ -123,6 +129,8 @@ UIKit use matching roles with platform-native image/theme types.
 | `EmbeddedImageProvider` | Look up an `NSImage` / `UIImage` for `![[Name]]` | (your asset store) |
 | `SyntaxHighlighter` / `SyntaxHighlightingService` | Highlight code blocks for a given language | **`HighlighterSwiftBridge`** / **`UIKitHighlighterSwiftBridge`** ([recommended](#code-blocks)) — built on [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) |
 | `LatexRenderer` | Render a LaTeX string to an `NSImage` / `UIImage` | **`SwiftMathBridge`** / **`UIKitSwiftMathBridge`** ([recommended](#latex-rendering)) — built on [SwiftMath](https://github.com/mgriebling/SwiftMath) |
+| `MermaidDiagramRenderer` | Render Mermaid fenced blocks to an `NSImage` / `UIImage` | **`AppKitMermaidPlaceholderRenderer`** / **`UIKitMermaidPlaceholderRenderer`** provide lightweight placeholders; production apps normally supply a real renderer. |
+| `MarkdownCompletionProvider` | Provide platform-neutral completion candidates | AppKit feeds native text completions; UIKit hosts can drive a custom candidate UI. |
 
 Implement what you need and pass it through `MarkdownEditorServices`:
 
@@ -135,7 +143,7 @@ struct MyResolver: WikiLinkResolver {
 
 configuration.services = MarkdownEditorServices(
     wikiLinks: MyResolver()
-    // images, syntaxHighlighter, latex omitted → no-op defaults
+    // images, syntaxHighlighter, latex, diagrams, completions omitted -> no-op defaults
 )
 ```
 
@@ -210,9 +218,34 @@ The bridge uses the Latin Modern math font and tints formulas with
 `MarkdownEditorTheme.latexLightModeText` / `latexDarkModeText`. Pass
 `singleLetterPaddingBottom:` to override the engine's matching default.
 
+### Mermaid Rendering
+
+Core parses Mermaid fenced blocks and emits semantic attachment plans, but the
+engine does not bundle a JavaScript Mermaid renderer. For development or
+fallback UI, depend on `MarkdownEngineDiagrams` and wire the placeholder
+renderer for your platform:
+
+```swift
+import MarkdownEngineDiagrams
+
+var configuration = MarkdownEditorConfiguration.default
+#if os(macOS)
+configuration.services = MarkdownEditorServices(
+    diagrams: AppKitMermaidPlaceholderRenderer()
+)
+#else
+configuration.services = MarkdownEditorServices(
+    diagrams: UIKitMermaidPlaceholderRenderer()
+)
+#endif
+```
+
+Production apps should implement `MermaidDiagramRenderer` with their own
+rendering service and pass that implementation through `MarkdownEditorServices`.
+
 ### Theming
 
-Every color the editor puts on screen reads from `MarkdownEditorTheme`:
+On macOS, editor colors read from `MarkdownEditorTheme`:
 
 ```swift
 var theme = MarkdownEditorTheme.default
@@ -226,10 +259,21 @@ configuration.theme = theme
 Defaults map to `NSColor` dynamic system colors, so light/dark mode
 keeps working without extra code.
 
+On iOS/iPadOS, use `UIKitTheme`:
+
+```swift
+var theme = UIKitTheme.default
+theme.bodyText = .label
+theme.findMatchHighlight = .systemYellow
+
+var configuration = MarkdownEditorConfiguration.default
+configuration.theme = theme
+```
+
 ### Tuning
 
-`MarkdownEditorConfiguration` exposes every spacing / sizing / behavior
-knob the engine has, grouped by concern:
+On macOS, `MarkdownEditorConfiguration` exposes spacing, sizing, and behavior
+knobs directly:
 
 ```swift
 var configuration = MarkdownEditorConfiguration.default
@@ -237,6 +281,16 @@ configuration.codeBlock.fontSizeScale = 0.9
 configuration.headings.fontMultipliers = [2.4, 1.8, 1.4, 1.1, 0.9, 0.75]
 configuration.overscroll.percent = 0.4
 configuration.lists.helpersEnabled = false
+```
+
+On iOS/iPadOS, platform-neutral knobs live under `configuration.core`:
+
+```swift
+var configuration = MarkdownEditorConfiguration.default
+configuration.core.codeBlock.fontSizeScale = 0.9
+configuration.core.headings.fontMultipliers = [2.4, 1.8, 1.4, 1.1, 0.9, 0.75]
+configuration.core.overscroll.percent = 0.4
+configuration.core.lists.helpersEnabled = false
 ```
 
 ### Wiki-Links & Replacement State
@@ -274,6 +328,11 @@ a local path, so any engine edit rebuilds into the demo on the next run.
 Full API documentation is available via DocC. In Xcode, use
 **Product → Build Documentation** (`⇧⌃⌘D`).
 
+Implementation planning:
+
+- [Typora sample feature implementation plan](docs/TYPORA_SAMPLE_FEATURE_PLAN.md)
+- [UIKit TextKit 2 migration](docs/UIKIT_TEXTKIT2_MIGRATION.md)
+
 For local CLI preview, temporarily add the Swift DocC plugin as described in
 [CONTRIBUTING.md](CONTRIBUTING.md), then run:
 
@@ -287,6 +346,7 @@ Once the package is hosted on Swift Package Index, the docs will live at
 ## Requirements & Status
 
 - macOS 14 or later (15.1+ for Apple Writing Tools integration)
+- iOS/iPadOS 16 or later
 - Swift 5.9 / Xcode 15 or later
 
 MarkdownEngine is currently **pre-1.0**. The public API may change between

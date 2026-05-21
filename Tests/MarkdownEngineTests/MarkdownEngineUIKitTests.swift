@@ -401,7 +401,31 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
-    @Test func uiKitNativeTextViewAppliesNoWrapAndLineNumberPolicy() {
+    @Test func uiKitNativeTextViewInstallsTableRowKeyboardShortcuts() throws {
+        let textView = NativeUITextView()
+        let commands = try #require(textView.keyCommands)
+
+        let insertCommand = try #require(commands.first {
+            $0.input == "\r" && $0.modifierFlags == [.command]
+        })
+        let deleteCommand = try #require(commands.first {
+            $0.input == "\u{8}" && $0.modifierFlags == [.command, .shift]
+        })
+        let controlInsertCommand = try #require(commands.first {
+            $0.input == "\r" && $0.modifierFlags == [.control]
+        })
+        let controlDeleteCommand = try #require(commands.first {
+            $0.input == "\u{8}" && $0.modifierFlags == [.control, .shift]
+        })
+
+        #expect(insertCommand.wantsPriorityOverSystemBehavior)
+        #expect(deleteCommand.wantsPriorityOverSystemBehavior)
+        #expect(controlInsertCommand.wantsPriorityOverSystemBehavior)
+        #expect(controlDeleteCommand.wantsPriorityOverSystemBehavior)
+    }
+
+    @MainActor
+    @Test func uiKitNativeTextViewAppliesNoWrapAndLineNumberPolicy() throws {
         let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
         textView.markdownConfiguration = MarkdownEditorConfiguration(
             core: MarkdownCoreConfiguration(
@@ -547,6 +571,106 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitCoordinatorReportsTableSelection() async throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        var selection: TableSelection?
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.onTableSelectionChange = { selection = $0 }
+
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 360, height: 320))
+        textView.text = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        textView.selectedRange = (textView.text as NSString).range(of: "1")
+        textView.layoutIfNeeded()
+
+        coordinator.updateTableSelection(in: textView)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let tableSelection = try #require(selection)
+        #expect(tableSelection.columnCount == 2)
+        #expect(tableSelection.bodyRowCount == 1)
+        #expect(tableSelection.selectedColumnIndex == 1)
+        #expect(tableSelection.currentColumnAlignment == .right)
+        #expect(tableSelection.availability.canApply(.resizeTable))
+    }
+
+    @MainActor
+    @Test func uiKitCoordinatorCoalescesUnchangedTableSelectionReports() async throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        var reports: [TableSelection?] = []
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.onTableSelectionChange = { reports.append($0) }
+
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 360, height: 320))
+        textView.text = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        textView.selectedRange = (textView.text as NSString).range(of: "1")
+        textView.layoutIfNeeded()
+
+        coordinator.updateTableSelection(in: textView)
+        coordinator.updateTableSelection(in: textView)
+        try await Task.sleep(for: .milliseconds(20))
+
+        #expect(reports.count == 1)
+        let latest = try #require(reports.last ?? nil)
+        #expect(latest.selectedColumnIndex == 1)
+    }
+
+    @MainActor
+    @Test func uiKitLayoutWidthChangeRestylesTableGeometry() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let configuration = uiKitWysiwygConfiguration()
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        textView.markdownConfiguration = configuration
+        textView.baseMarkdownFont = .systemFont(ofSize: 17)
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "1")
+        coordinator.displayState = displayState
+        coordinator.lastSyncedText = storageText
+        coordinator.configure(configuration: configuration, textView: textView)
+        _ = textView.applyMarkdownTextLayoutPolicy()
+        coordinator.restyle(textView)
+        let narrowRightTab = try #require(tableTrailingTabLocation(in: textView, marker: "Count"))
+
+        textView.frame = CGRect(x: 0, y: 0, width: 640, height: 320)
+        #expect(textView.applyMarkdownTextLayoutPolicy())
+        coordinator.handleRenderedViewportChange(reason: "layoutWidthChanged", in: textView)
+        let wideRightTab = try #require(tableTrailingTabLocation(in: textView, marker: "Count"))
+
+        #expect(wideRightTab > narrowRightTab + 200)
+    }
+
+    @MainActor
     @Test func uiKitSelectionPostsCodeBlockStateInWysiwyg() throws {
         let stateName = Notification.Name("code-block.state.\(UUID().uuidString)")
         let capture = UIKitNotificationUserInfoCapture()
@@ -574,10 +698,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "value")
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(selectionCodeBlockDidChange: stateName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
@@ -609,7 +733,7 @@ struct MarkdownEngineUIKitTests {
         let textView = NativeUITextView()
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "return bar++;")
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         coordinator.textViewDidChangeSelection(textView)
@@ -637,7 +761,7 @@ struct MarkdownEngineUIKitTests {
             onInlineSelectionChange: nil
         )
         let textView = NativeUITextView()
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         let cases = [
@@ -675,7 +799,7 @@ struct MarkdownEngineUIKitTests {
             onInlineSelectionChange: nil
         )
         let textView = NativeUITextView()
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         let cases = [
@@ -720,7 +844,7 @@ struct MarkdownEngineUIKitTests {
             intersectingStorageRange: NSRange(location: 8, length: 3)
         ))
         textView.selectedRange = NSRange(location: atomRange.location, length: 0)
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         coordinator.textViewDidChangeSelection(textView)
@@ -747,7 +871,7 @@ struct MarkdownEngineUIKitTests {
         let textView = NativeUITextView()
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "Done task")
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         #expect(textView.text.contains(MarkdownDisplayService.checkedTaskCharacter))
@@ -785,7 +909,7 @@ struct MarkdownEngineUIKitTests {
         let textView = NativeUITextView()
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "data")
-        textView.markdownConfiguration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.markdownConfiguration = uiKitWysiwygConfiguration()
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
         #expect(textView.text.contains("\tName\tCount"))
@@ -827,10 +951,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "code")
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(selectionInlineCodeDidChange: stateName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
@@ -884,13 +1008,13 @@ struct MarkdownEngineUIKitTests {
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "word")
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(
                     selectionBoldDidChange: boldName,
                     selectionItalicDidChange: italicName
                 )
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
@@ -939,10 +1063,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "OpenAI")
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(selectionLinkDidChange: stateName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
@@ -986,10 +1110,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = displayState.display
         textView.selectedRange = (displayState.display as NSString).range(of: "Node")
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(selectionWikiLinkDidChange: stateName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
 
@@ -1017,11 +1141,36 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
-    @Test func uiKitCoordinatorResetsTransientDocumentState() {
+    @Test func uiKitExposesTableToolbarOverlay() {
+        let context = MarkdownTableEditContext(
+            tableRange: NSRange(location: 0, length: 42),
+            headerRange: NSRange(location: 0, length: 16),
+            delimiterRange: NSRange(location: 17, length: 16),
+            columnCount: 2,
+            bodyRowCount: 1,
+            selectedRowIndex: 1,
+            selectedColumnIndex: 0,
+            currentColumnAlignment: .left,
+            availability: MarkdownTableEditAvailability(
+                availableCommands: [.insertRowBelow, .resizeTable, .alignColumnLeft],
+                currentColumnAlignment: .left
+            )
+        )
+        let selection = TableSelection(
+            id: 1,
+            rect: CGRect(x: 10, y: 20, width: 200, height: 80),
+            context: context
+        )
+        _ = MarkdownTableToolbar(selection: selection, onCommand: { _ in }, onResize: { _, _ in })
+    }
+
+    @MainActor
+    @Test func uiKitCoordinatorResetsTransientDocumentState() async throws {
         var storageText = ""
         var isWikiLinkActive = true
         var inlineReports: [InlineSelectionState?] = []
         var codeBlockReports: [[CodeBlockSelection]] = []
+        var tableReports: [TableSelection?] = []
         let coordinator = NativeUITextViewWrapper.Coordinator(
             text: Binding(get: { storageText }, set: { storageText = $0 }),
             isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
@@ -1029,6 +1178,7 @@ struct MarkdownEngineUIKitTests {
             onInlineSelectionChange: { inlineReports.append($0) }
         )
         coordinator.onCodeBlockSelectionChange = { codeBlockReports.append($0) }
+        coordinator.onTableSelectionChange = { tableReports.append($0) }
         coordinator.lastAppliedInlineReplacementID = UUID()
         coordinator.wikiLinkMetadata = [
             WikiLinkService.RangeKey(NSRange(location: 0, length: 7)): WikiLinkService.LinkMetadata(
@@ -1038,12 +1188,15 @@ struct MarkdownEngineUIKitTests {
         ]
 
         coordinator.resetDocumentState()
+        try await Task.sleep(for: .milliseconds(20))
 
         #expect(coordinator.lastAppliedInlineReplacementID == nil)
         #expect(coordinator.wikiLinkMetadata.isEmpty)
         #expect(!isWikiLinkActive)
         #expect(inlineReports.count == 1)
         #expect(inlineReports.last! == nil)
+        #expect(tableReports.count == 1)
+        #expect(tableReports.last! == nil)
         #expect(codeBlockReports.count == 1)
         #expect(codeBlockReports.last?.isEmpty == true)
     }
@@ -1152,6 +1305,16 @@ struct MarkdownEngineUIKitTests {
         #expect(headingActions.contains("Body"))
         #expect(listActions.contains("Task List"))
         #expect(tableActions.contains("Insert Table"))
+        #expect(tableActions.contains("Insert Row Above"))
+        #expect(tableActions.contains("Insert Row Below"))
+        #expect(tableActions.contains("Delete Row"))
+        #expect(tableActions.contains("Move Row Up"))
+        #expect(tableActions.contains("Move Row Down"))
+        #expect(tableActions.contains("Insert Column Before"))
+        #expect(tableActions.contains("Insert Column After"))
+        #expect(tableActions.contains("Move Column Left"))
+        #expect(tableActions.contains("Move Column Right"))
+        #expect(tableActions.contains("Delete Column"))
     }
 
     @MainActor
@@ -1169,10 +1332,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = storageText
         textView.selectedRange = NSRange(location: 0, length: 4)
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(applyInlineCodeRequest: notificationName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
@@ -1199,10 +1362,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = storageText
         textView.selectedRange = NSRange(location: 0, length: (storageText as NSString).length)
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(applyCodeBlockRequest: notificationName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
@@ -1221,6 +1384,50 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitTableEditBusAppliesResizeCommand() async throws {
+        let notificationName = Notification.Name("table.edit.\(UUID().uuidString)")
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "A")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(applyTableEditRequest: notificationName)
+            )
+        )
+        coordinator.displayState = displayState
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        NotificationCenter.default.post(
+            name: notificationName,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.resizeTable.rawValue,
+                MarkdownTableEditingRules.columnCountUserInfoKey: 3,
+                MarkdownTableEditingRules.bodyRowCountUserInfoKey: 2
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(storageText.contains("| Name | Count |  |"))
+        #expect(storageText.contains("| A | 1 |  |"))
+        #expect(storageText.contains("|  |  |  |"))
+    }
+
+    @MainActor
     @Test func uiKitLinkBusAppliesWysiwygStorageEdit() async throws {
         let notificationName = Notification.Name("link.edit.\(UUID().uuidString)")
         var storageText = "OpenAI"
@@ -1235,10 +1442,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = storageText
         textView.selectedRange = NSRange(location: 0, length: (storageText as NSString).length)
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(applyLinkRequest: notificationName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
@@ -1271,10 +1478,10 @@ struct MarkdownEngineUIKitTests {
         textView.text = storageText
         textView.selectedRange = NSRange(location: 0, length: (storageText as NSString).length)
         textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             services: MarkdownEditorServices(
                 bus: MarkdownEditorBus(applyWikiLinkRequest: notificationName)
-            ),
-            editingMode: .wysiwyg
+            )
         )
         coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
         coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
@@ -1590,6 +1797,30 @@ private final class CountingUIKitSyntaxHighlighter: SyntaxHighlightingService,
             tokenKind: "keyword"
         )]
     }
+}
+
+private func uiKitWysiwygConfiguration(
+    services: MarkdownEditorServices = .default
+) -> MarkdownEditorConfiguration {
+    MarkdownEditorConfiguration(
+        core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
+        services: services
+    )
+}
+
+private func tableTrailingTabLocation(in textView: NativeUITextView, marker: String) -> CGFloat? {
+    let nsText = textView.textStorage.string as NSString
+    let range = nsText.range(of: marker)
+    guard range.location != NSNotFound,
+          let style = textView.textStorage.attribute(
+            .paragraphStyle,
+            at: range.location,
+            effectiveRange: nil
+          ) as? NSParagraphStyle,
+          style.tabStops.count > 1 else {
+        return nil
+    }
+    return style.tabStops[1].location
 }
 
 private func onePixelPNGData() throws -> Data {

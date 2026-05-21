@@ -323,6 +323,43 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         XCTAssertEqual(try readCharacterCount(from: characterCount), initialCount)
     }
 
+    func testTableToolbarResizesTheActiveTable() throws {
+        try runTableToolbarResizeScenario()
+    }
+
+    private func runTableToolbarResizeScenario() throws {
+        let editCase = try XCTUnwrap(editStateCases.first { $0.identifier == "table" })
+        let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=table"])
+        defer { app.terminate() }
+
+        _ = try demoWindow(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 3),
+            "Table fixture did not load. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+        let initialCount = try readCharacterCount(from: characterCountElement(in: app))
+        clickRenderedBox(for: editCase, in: app, editor: editor)
+        XCTAssertTrue(
+            waitForEditorValue(notContaining: "|", in: editor, timeout: 1),
+            "Table click exposed raw source instead of keeping rendered table state. Value: \(editorValue(editor)) Render boxes: \(renderBoxesDebug(in: app))"
+        )
+
+        let addColumn = app.descendants(matching: .any)["markdown-table-add-column"]
+        XCTAssertTrue(addColumn.waitForExistence(timeout: 3), "Add Column toolbar button is missing")
+        addColumn.click()
+
+        XCTAssertTrue(
+            waitForCharacterCountGreaterThan(initialCount, in: app, timeout: 3),
+            "Add Column toolbar action did not resize the table. Value: \(editorValue(editor))"
+        )
+        XCTAssertTrue(
+            waitForEditorValue(notContaining: "|", in: editor, timeout: 1),
+            "Table resize exposed raw source instead of staying rendered. Value: \(editorValue(editor))"
+        )
+    }
+
     func testSelectAllThenDeleteClearsDefaultDocument() throws {
         let app = launchDemo(extraArguments: ["--ui-testing-select-all-delete"])
         defer { app.terminate() }
@@ -646,13 +683,13 @@ final class MarkdownEngineDemoUITests: XCTestCase {
     func testUnorderedListEditStateLifecycle() throws { try runEditStateLifecycle("unorderedList") }
     func testOrderedListEditStateLifecycle() throws { try runEditStateLifecycle("orderedList") }
     func testTaskListEditStateLifecycle() throws { try runEditStateLifecycle("taskList") }
-    func testTableEditStateLifecycle() throws { try runEditStateLifecycle("table") }
+    func testTableEditStateLifecycle() throws { try runTableToolbarResizeScenario() }
     func testImageEditStateLifecycle() throws { try runEditStateLifecycle("image") }
     func testHorizontalRuleEditStateLifecycle() throws { try runEditStateLifecycle("horizontalRule") }
     func testMermaidEditStateLifecycle() throws { try runEditStateLifecycle("mermaid") }
 
     func testEditStateMarkedTextDoesNotMoveCaretOrCollapseSource() throws {
-        for editCase in editStateCases {
+        for editCase in editStateCases where editCase.identifier != "table" {
             try runEditStateMarkedTextStability(editCase)
         }
     }
@@ -1208,6 +1245,18 @@ final class MarkdownEngineDemoUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return (try? readCharacterCount(from: element)) == expected
+    }
+
+    private func waitForCharacterCountGreaterThan(_ lowerBound: Int, in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let element = characterCountElement(in: app)
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let count = try? readCharacterCount(from: element), count > lowerBound {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return (try? readCharacterCount(from: element)).map { $0 > lowerBound } ?? false
     }
 
     private func waitForEmptyLineFixtureLoaded(in editor: XCUIElement, timeout: TimeInterval) -> Bool {

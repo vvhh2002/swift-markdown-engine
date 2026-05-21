@@ -33,7 +33,13 @@ extension NativeTextView {
             return false
         }
 
-        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        let fullRange = NSRange(location: 0, length: textStorage?.length ?? string.utf16.count)
+        if let visibleRange = bridge.visibleCharacterRange(in: visibleRect),
+           NSIntersectionRange(visibleRange, fullRange).length > 0 {
+            bridge.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+        } else {
+            bridge.ensureLayout(for: NSRange(location: min(selectedRange().location, fullRange.length), length: 0))
+        }
 
         let localPoint = convert(event.locationInWindow, from: nil)
         let containerPoint = CGPoint(

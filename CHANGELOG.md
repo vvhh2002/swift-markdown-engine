@@ -20,10 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config.safeAreaInsets = SafeAreaInsets(top: 55.4)
   ```
 
+  UIKit embedders set the same platform-neutral knob through
+  `config.core.safeAreaInsets`.
+
 ### Added
 - `SafeAreaInsets` struct exposing `top` / `leading` / `trailing` / `bottom`
-  inset knobs for the editor's enclosing scroll view, configurable via
-  `MarkdownEditorConfiguration.safeAreaInsets`.
+  inset knobs. AppKit exposes it as
+  `MarkdownEditorConfiguration.safeAreaInsets`; UIKit exposes it through
+  `MarkdownEditorConfiguration.core.safeAreaInsets`.
+- `MarkdownEngineDiagrams` product with AppKit/UIKit Mermaid placeholder
+  renderers.
+- `MarkdownCompletionProvider` and no-op completion service for platform
+  completion hooks.
 
 ### Fixed
 - `NativeTextViewWrapper` now applies its initial styling pass even when
@@ -37,14 +45,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial public API surface:
   - `NativeTextViewWrapper` — SwiftUI bridge for the AppKit-backed editor
+  - `NativeUITextViewWrapper` — SwiftUI bridge for the UIKit-backed editor
+  - `MarkdownEditor` — unified SwiftUI facade that selects AppKit or UIKit by
+    platform
   - `MarkdownEditorConfiguration` — every spacing / sizing / behavior knob
   - `MarkdownEditorTheme` — color palette, defaults to system colors
-  - `MarkdownEditorServices` — container for the four service protocols
+  - `MarkdownEditorServices` — container for editor services
   - Service protocols: `WikiLinkResolver`, `EmbeddedImageProvider`,
-    `SyntaxHighlighter`, `LatexRenderer`
+    `SyntaxHighlighter` / `SyntaxHighlightingService`, `LatexRenderer`,
+    `MermaidDiagramRenderer`, `MarkdownCompletionProvider`
   - No-op default implementations: `NoOpWikiLinkResolver`,
     `NoOpEmbeddedImageProvider`, `PlainTextSyntaxHighlighter`,
-    `NoOpLatexRenderer`
+    `NoOpSyntaxHighlightingService`, `NoOpLatexRenderer`,
+    `NoOpMermaidDiagramRenderer`, `NoOpMarkdownCompletionProvider`
   - `WikiLinkService` — bidirectional storage / display roundtrip helper
   - `PasteboardImageReader` — pasteboard image inspection helpers
   - Selection / replacement value types: `WikiLinkSelection`,

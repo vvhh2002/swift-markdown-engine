@@ -20,6 +20,20 @@
                ReferencedContainer = "container:MarkdownEngineDemoIOS.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "2B3C4D0000000000000008EE"
+               BuildableName = "MarkdownEngineDemoIOSUITests.xctest"
+               BlueprintName = "MarkdownEngineDemoIOSUITests"
+               ReferencedContainer = "container:MarkdownEngineDemoIOS.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction

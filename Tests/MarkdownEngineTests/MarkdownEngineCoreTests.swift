@@ -229,6 +229,41 @@ struct MarkdownEngineCoreTests {
         #expect(blockquote.textRect != nil)
     }
 
+    @Test func elementOverlayCoordinatorKeepsRenderedTableBoxesWithoutSourceReveal() throws {
+        let storage = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: storage, mode: .wysiwyg)
+        let document = MarkdownParsedDocument.parse(storage)
+        let displayLength = (state.display as NSString).length
+        let bridge = FixedLayoutBridge(
+            documentLength: displayLength,
+            contentRects: [
+                NSRange(location: 0, length: displayLength): CGRect(x: 10, y: 20, width: 140, height: 48)
+            ]
+        )
+
+        let boxes = MarkdownElementOverlayCoordinator.renderedElementBoxes(
+            displayState: state,
+            document: document,
+            layoutBridge: bridge,
+            options: MarkdownElementOverlayOptions(
+                contentToViewOffset: .zero,
+                blockOriginX: 4,
+                blockWidth: 200,
+                lineHeight: 20,
+                includeTextRect: true
+            )
+        )
+
+        let table = try #require(boxes.first { $0.kind == "table" })
+        #expect(table.sourceSnippet.contains("| Name | Count |"))
+        #expect(!MarkdownMarkupKind.table(columns: []).isSourceRevealBlockWhenActive)
+        #expect(table.textRect != nil)
+    }
+
     @Test func platformEditorSurfacesDoNotOwnParsedDocumentCaches() throws {
         let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -381,7 +416,7 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownMarkupKind.codeBlock(language: "swift").isSourceRevealBlockWhenActive)
         #expect(MarkdownMarkupKind.mermaidBlock.isSourceRevealBlockWhenActive)
         #expect(MarkdownMarkupKind.listItem(marker: "-", orderedNumber: nil, indentLevel: 0, checked: true).isSourceRevealBlockWhenActive)
-        #expect(MarkdownMarkupKind.table(columns: []).isSourceRevealBlockWhenActive)
+        #expect(!MarkdownMarkupKind.table(columns: []).isSourceRevealBlockWhenActive)
         #expect(!MarkdownMarkupKind.strong.isSourceRevealBlockWhenActive)
         #expect(!MarkdownMarkupKind.image.isSourceRevealBlockWhenActive)
         #expect(!MarkdownMarkupKind.latexInline.isSourceRevealBlockWhenActive)
@@ -1251,7 +1286,7 @@ struct MarkdownEngineCoreTests {
         #expect(active.storageRange(forDisplayRange: NSRange(location: 0, length: 5)) == NSRange(location: 0, length: 5))
     }
 
-    @Test func wysiwygDisplayStateShowsActiveTableSource() throws {
+    @Test func wysiwygDisplayStateKeepsActiveTableRendered() throws {
         let text = """
         | Name | Count |
         | :--- | ----: |
@@ -1267,8 +1302,8 @@ struct MarkdownEngineCoreTests {
         )
 
         #expect(inactive.display == "\tName\tCount\n\tA\t1")
-        #expect(active.display == text)
-        #expect(active.display.contains("| :--- | ----: |"))
+        #expect(active.display == inactive.display)
+        #expect(!active.display.contains("| :--- | ----: |"))
     }
 
     @Test func wysiwygDisplayStateShowsActiveMermaidSource() throws {
@@ -1914,7 +1949,7 @@ struct MarkdownEngineCoreTests {
         let taskRange = nsText.range(of: "- [x] Done")
         let tableRange = nsText.range(of: "| Name | Count |")
 
-        for range in [headingRange, taskRange, tableRange] {
+        for range in [headingRange, taskRange] {
             #expect(plans.contains {
                 NSIntersectionRange($0.range, range).length > 0
                     && $0.styles.contains(.codeBlockBackground)
@@ -1929,7 +1964,11 @@ struct MarkdownEngineCoreTests {
         }
 
         #expect(!plans.flatMap(\.styles).contains(.imageAttachment(.taskCheckbox(checked: true))))
-        #expect(!plans.flatMap(\.styles).contains(.table(.delimiterRow)))
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, tableRange).length > 0
+                && $0.styles.contains(.table(.table))
+        })
+        #expect(plans.flatMap(\.styles).contains(.table(.delimiterRow)))
     }
 
     @Test func stylePlannerProjectsFootnoteLinksIntoWysiwygDisplayCoordinates() {
@@ -2195,6 +2234,149 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownTableEditingRules.deleteColumnEdit(for: "| Only |\n| --- |", selectedRange: NSRange(location: 2, length: 4)) == nil)
     }
 
+    @Test func tableEditingRulesCompleteHeaderOnReturn() throws {
+        let text = "Intro\n\n| Name | Count |"
+        let nsText = text as NSString
+        let edit = try #require(MarkdownTableEditingRules.completeTableHeaderEdit(
+            for: text,
+            selectedRange: NSRange(location: nsText.length, length: 0)
+        ))
+        let completed = nsText.replacingCharacters(in: edit.range, with: edit.replacement)
+
+        #expect(edit.replacement == "\n| --- | --- |\n|  |  |")
+        #expect(completed == """
+        Intro
+
+        | Name | Count |
+        | --- | --- |
+        |  |  |
+        """)
+        #expect(edit.selectedRange == NSRange(location: nsText.length + ("\n| --- | --- |\n| " as NSString).length, length: 0))
+
+        let alreadyCompleted = "| Name | Count |\n| --- | --- |\n| A | 1 |"
+        #expect(MarkdownTableEditingRules.completeTableHeaderEdit(
+            for: alreadyCompleted,
+            selectedRange: NSRange(location: ("| Name | Count |" as NSString).length, length: 0)
+        ) == nil)
+    }
+
+    @Test func typingRulesCompleteTableHeaderOnReturn() throws {
+        let text = "| First | Second |"
+        let edit = try #require(MarkdownTypingRules.edit(
+            for: text,
+            affectedRange: NSRange(location: (text as NSString).length, length: 0),
+            replacement: "\n"
+        ))
+
+        #expect(edit.replacement == "\n| --- | --- |\n|  |  |")
+
+        let codeBlock = "```\n| First | Second |"
+        #expect(MarkdownTypingRules.edit(
+            for: codeBlock,
+            affectedRange: NSRange(location: (codeBlock as NSString).length, length: 0),
+            replacement: "\n"
+        ) == nil)
+    }
+
+    @Test func tableEditingRulesInsertColumnBeforeAndResizeTables() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        let nsText = text as NSString
+        let countRange = nsText.range(of: "Count")
+
+        let insertBefore = try #require(MarkdownTableEditingRules.insertColumnBeforeEdit(
+            for: text,
+            selectedRange: countRange
+        ))
+        #expect(insertBefore.replacement == """
+        | Name |  | Count |
+        | :--- | --- | ---: |
+        | A |  | 1 |
+        """)
+        let inserted = nsText.replacingCharacters(in: insertBefore.range, with: insertBefore.replacement)
+        #expect((inserted as NSString).substring(with: insertBefore.selectedRange).isEmpty)
+
+        let resize = try #require(MarkdownTableEditingRules.resizeTableEdit(
+            for: text,
+            selectedRange: nsText.range(of: "A"),
+            columnCount: 3,
+            bodyRowCount: 2
+        ))
+        #expect(resize.replacement == """
+        | Name | Count |  |
+        | :--- | ---: | --- |
+        | A | 1 |  |
+        |  |  |  |
+        """)
+        let resized = nsText.replacingCharacters(in: resize.range, with: resize.replacement)
+        let resizedToken = try #require(MarkdownTokenizer.parseTokens(in: resized).first { $0.kind == .table })
+        let resizedStructure = try #require(MarkdownTokenizer.tableStructure(from: resizedToken, in: resized))
+        #expect(resizedStructure.columns.map(\.alignment) == [.left, .right, .none])
+        #expect(resizedStructure.rows.count == 3)
+    }
+
+    @Test func tableEditingRulesMoveRowsAndColumns() throws {
+        let text = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        | B | 2 |
+        | C | 3 |
+        """
+        let nsText = text as NSString
+
+        let moveRowUp = try #require(MarkdownTableEditingRules.moveRowUpEdit(
+            for: text,
+            selectedRange: nsText.range(of: "B")
+        ))
+        #expect(moveRowUp.replacement == """
+        | Name | Count |
+        | --- | ---: |
+        | B | 2 |
+        | A | 1 |
+        | C | 3 |
+        """)
+        let movedRowUp = nsText.replacingCharacters(in: moveRowUp.range, with: moveRowUp.replacement)
+        #expect((movedRowUp as NSString).substring(with: moveRowUp.selectedRange) == "B")
+
+        let moveRowDown = try #require(MarkdownTableEditingRules.moveRowDownEdit(
+            for: text,
+            selectedRange: nsText.range(of: "A")
+        ))
+        #expect(moveRowDown.replacement == """
+        | Name | Count |
+        | --- | ---: |
+        | B | 2 |
+        | A | 1 |
+        | C | 3 |
+        """)
+        #expect(MarkdownTableEditingRules.moveRowUpEdit(for: text, selectedRange: nsText.range(of: "Name")) == nil)
+
+        let moveColumnRight = try #require(MarkdownTableEditingRules.moveColumnRightEdit(
+            for: text,
+            selectedRange: nsText.range(of: "Name")
+        ))
+        #expect(moveColumnRight.replacement == """
+        | Count | Name |
+        | ---: | --- |
+        | 1 | A |
+        | 2 | B |
+        | 3 | C |
+        """)
+        let movedColumnRight = nsText.replacingCharacters(in: moveColumnRight.range, with: moveColumnRight.replacement)
+        #expect((movedColumnRight as NSString).substring(with: moveColumnRight.selectedRange) == "Name")
+
+        let moveColumnLeft = try #require(MarkdownTableEditingRules.moveColumnLeftEdit(
+            for: text,
+            selectedRange: nsText.range(of: "Count")
+        ))
+        #expect(moveColumnLeft.replacement == moveColumnRight.replacement)
+        #expect(MarkdownTableEditingRules.moveColumnLeftEdit(for: text, selectedRange: nsText.range(of: "Name")) == nil)
+    }
+
     @Test func tableEditCommandDispatchesAndDecodesNotificationValues() throws {
         let text = """
         | Name | Count |
@@ -2206,6 +2388,10 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownTableEditCommand(userInfoValue: MarkdownTableEditCommand.insertRowBelow) == .insertRowBelow)
         #expect(MarkdownTableEditCommand(userInfoValue: "insertTable") == .insertTable)
         #expect(MarkdownTableEditCommand(userInfoValue: "deleteColumn") == .deleteColumn)
+        #expect(MarkdownTableEditCommand(userInfoValue: "insertColumnBefore") == .insertColumnBefore)
+        #expect(MarkdownTableEditCommand(userInfoValue: "resizeTable") == .resizeTable)
+        #expect(MarkdownTableEditCommand(userInfoValue: "moveRowUp") == .moveRowUp)
+        #expect(MarkdownTableEditCommand(userInfoValue: "moveColumnRight") == .moveColumnRight)
         #expect(MarkdownTableEditCommand(userInfoValue: "alignColumnCenter") == .alignColumnCenter)
         #expect(MarkdownTableEditCommand(userInfoValue: "unknown") == nil)
 
@@ -2227,6 +2413,22 @@ struct MarkdownEngineCoreTests {
             command: .insertRowBelow
         ))
         #expect(edit.replacement == "\n|  |  |")
+
+        let resize = try #require(MarkdownTableEditingRules.edit(
+            for: text,
+            selectedRange: selectedRange,
+            command: .resizeTable,
+            userInfo: [
+                MarkdownTableEditingRules.columnCountUserInfoKey: 3,
+                MarkdownTableEditingRules.bodyRowCountUserInfoKey: "2"
+            ]
+        ))
+        #expect(resize.replacement == """
+        | Name | Count |  |
+        | --- | --- | --- |
+        | A | 1 |  |
+        |  |  |  |
+        """)
     }
 
     @Test func tableEditingRulesSetColumnAlignment() throws {
@@ -2280,8 +2482,12 @@ struct MarkdownEngineCoreTests {
         #expect(bodyAvailability.canApply(.insertRowAbove))
         #expect(bodyAvailability.canApply(.insertRowBelow))
         #expect(bodyAvailability.canApply(.deleteRow))
+        #expect(bodyAvailability.canApply(.insertColumnBefore))
         #expect(bodyAvailability.canApply(.insertColumnAfter))
         #expect(bodyAvailability.canApply(.deleteColumn))
+        #expect(bodyAvailability.canApply(.resizeTable))
+        #expect(!bodyAvailability.canApply(.moveColumnLeft))
+        #expect(bodyAvailability.canApply(.moveColumnRight))
         #expect(bodyAvailability.canApply(.alignColumnNone))
         #expect(bodyAvailability.canApply(.alignColumnLeft))
         #expect(bodyAvailability.canApply(.alignColumnCenter))
@@ -2296,6 +2502,8 @@ struct MarkdownEngineCoreTests {
         )
         #expect(rightColumnAvailability.currentColumnAlignment == .right)
         #expect(rightColumnAvailability.currentColumnAlignmentRawValue == "right")
+        #expect(rightColumnAvailability.canApply(.moveColumnLeft))
+        #expect(!rightColumnAvailability.canApply(.moveColumnRight))
 
         let headerAvailability = MarkdownTableEditingRules.availability(
             for: text,
@@ -2311,6 +2519,28 @@ struct MarkdownEngineCoreTests {
         )
         #expect(!plainAvailability.isInTable)
         #expect(plainAvailability.availableCommands.isEmpty)
+    }
+
+    @Test func tableEditingRulesReportsTableContextForToolbar() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        | B | 2 |
+        """
+        let nsText = text as NSString
+        let context = try #require(MarkdownTableEditingRules.context(
+            for: text,
+            selectedRange: nsText.range(of: "1")
+        ))
+
+        #expect(context.columnCount == 2)
+        #expect(context.bodyRowCount == 2)
+        #expect(context.selectedRowIndex == 1)
+        #expect(context.selectedColumnIndex == 1)
+        #expect(context.currentColumnAlignment == .right)
+        #expect(context.tableRange.location == 0)
+        #expect(context.availability.canApply(.resizeTable))
     }
 
     @Test func wysiwygDisplayStateKeepsEmptyTableCellsEditable() {

@@ -19,9 +19,46 @@ extension NativeUITextViewWrapper.Coordinator {
             return
         }
 
-        textView.markdownLayoutBridge.ensureLayout(for: NSRange(location: 0, length: textView.textStorage.length))
+        guard textView.window != nil,
+              textView.bounds.width > 1,
+              textView.bounds.height > 1 else {
+            return
+        }
 
-        let parsed = MarkdownDocumentQuery.document(text: displayState.storage)
+        DispatchQueue.main.async { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  textView.window != nil,
+                  textView.bounds.width > 1,
+                  textView.bounds.height > 1,
+                  let displayState = self.displayState,
+                  displayState.mode == .wysiwyg,
+                  let notificationName = textView.markdownConfiguration.services.bus.renderedElementBoxesDidChange else {
+                return
+            }
+            self.publishRenderedElementBoxesDebugNow(
+                from: textView,
+                displayState: displayState,
+                notificationName: notificationName,
+                reason: reason
+            )
+        }
+    }
+
+    private func publishRenderedElementBoxesDebugNow(
+        from textView: NativeUITextView,
+        displayState: MarkdownDisplayState,
+        notificationName: Notification.Name,
+        reason: String
+    ) {
+        let fullRange = NSRange(location: 0, length: textView.textStorage.length)
+        let layoutRange = textView.markdownLayoutBridge.visibleCharacterRange(in: textView.bounds)
+            .map { NSIntersectionRange($0, fullRange) }
+            .flatMap { $0.length > 0 ? $0 : nil }
+            ?? fullRange
+        textView.markdownLayoutBridge.ensureLayout(for: layoutRange)
+
+        let parsed = parsedDocument(for: displayState.storage)
         let blockOriginX = max(0, textView.textContainerInset.left - 4)
         let visibleWidth = textView.bounds.width
         let blockWidth = max(
@@ -42,7 +79,8 @@ extension NativeUITextViewWrapper.Coordinator {
                 lineHeight: max(textView.font?.lineHeight ?? 0, (textView.font?.pointSize ?? 17) + 4),
                 expandsBlockHitArea: true,
                 includeTextRect: false,
-                clampOriginToZero: false
+                clampOriginToZero: false,
+                visibleDisplayRange: layoutRange
             )
         )
 

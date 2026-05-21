@@ -22,6 +22,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public var onCaretRectChange: ((CGRect) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+    public var onTableSelectionChange: ((TableSelection?) -> Void)?
 
     public init(
         text: Binding<String>,
@@ -35,7 +36,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
-        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil
+        onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
+        onTableSelectionChange: ((TableSelection?) -> Void)? = nil
     ) {
         self._text = text
         self._isWikiLinkActive = isWikiLinkActive
@@ -49,6 +51,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         self.onCaretRectChange = onCaretRectChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        self.onTableSelectionChange = onTableSelectionChange
     }
 
     public func makeUIView(context: Context) -> NativeUITextView {
@@ -66,6 +69,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         textView.performCoreRedo = { [weak textView, weak coordinator = context.coordinator] in
             guard let textView, let coordinator else { return false }
             return coordinator.performCoreRedo(in: textView)
+        }
+        textView.performTableEdit = { [weak textView, weak coordinator = context.coordinator] command in
+            guard let textView, let coordinator else { return false }
+            return coordinator.applyTableEdit(command, to: textView)
         }
         textView.applyCorePasteEdit = { [weak textView, weak coordinator = context.coordinator] edit in
             guard let textView, let coordinator else { return false }
@@ -118,9 +125,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        context.coordinator.onTableSelectionChange = onTableSelectionChange
         UIKitRenderAdapter.applyDisplayText(displayState.display, to: textView)
         context.coordinator.restyle(textView)
         context.coordinator.updateCodeBlockSelections(in: textView)
+        context.coordinator.updateTableSelection(in: textView)
         return textView
     }
 
@@ -138,6 +147,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        context.coordinator.onTableSelectionChange = onTableSelectionChange
         context.coordinator.configure(configuration: configuration, textView: uiView)
         if isDocumentSwitch {
             context.coordinator.documentId = documentId
@@ -180,12 +190,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 uiView.becomeFirstResponder()
                 uiView.selectedRange = NSRange(location: displayLength, length: 0)
                 uiView.publishEditorDebug(reason: "externalAppend")
-                uiView.scheduleJumpRevealSelectionInVisibleRect(reason: "externalAppend")
+                uiView.revealSelectionInVisibleRect(
+                    policy: configuration.core.caretReveal.centerIfFarAwayPolicy,
+                    reason: "externalAppend"
+                )
             }
         }
         context.coordinator.restyle(uiView)
         context.coordinator.updateInlineSelectionState(in: uiView)
         context.coordinator.updateCodeBlockSelections(in: uiView)
+        context.coordinator.updateTableSelection(in: uiView)
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -229,6 +243,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var onCaretRectChange: ((CGRect) -> Void)?
         var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
         var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+        var onTableSelectionChange: ((TableSelection?) -> Void)?
         var documentId: String = "default"
         var lastAppliedInlineReplacementID: UUID?
         var editorSession = EditorSession(text: "")
@@ -243,6 +258,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private var cachedSpellingDisabled: Bool?
         private var selectionDerivedWorkGeneration = 0
         private var selectionDerivedWorkTask: Task<Void, Never>?
+        private var tableSelectionPublishGeneration = 0
+        private var lastPublishedTableSelection: TableSelection?
 
         init(
             text: Binding<String>,
@@ -426,7 +443,21 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                             userInfoValue: notification.userInfo?[MarkdownTableEditCommand.notificationUserInfoKey]
                           ) else { return }
                     self.applyFormattingRule({ text, selection in
-                        MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)
+                        if let edit = MarkdownTableEditingRules.edit(
+                            for: text,
+                            selectedRange: selection,
+                            command: command,
+                            userInfo: notification.userInfo
+                        ) {
+                            return edit
+                        }
+                        guard let tableSelection = self.lastPublishedTableSelection else { return nil }
+                        return MarkdownTableEditingRules.edit(
+                            for: text,
+                            selectedRange: NSRange(location: tableSelection.context.tableRange.location, length: 0),
+                            command: command,
+                            userInfo: notification.userInfo
+                        )
                     }, to: textView)
                 }
                 busObserverTokens.append(token)
@@ -480,7 +511,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                             to: textView
                         )
                     }
-                    self.postInsertTextCompletion(applied: true, textView: textView)
+                    self.postInsertTextCompletion(applied: true, insertedText: insertedText, textView: textView)
                 }
                 busObserverTokens.append(token)
             }
@@ -616,8 +647,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             rangeHighlightRanges = []
             currentRangeHighlightIndex = nil
             cachedSpellingDisabled = nil
+            tableSelectionPublishGeneration += 1
+            lastPublishedTableSelection = nil
             publishInlineSelectionState(nil, caretRect: nil)
             publishCodeBlockSelections([])
+            publishTableSelection(nil, force: true)
+        }
+
+        func parsedDocument(
+            for sourceText: String,
+            document precomputedDocument: MarkdownParsedDocument? = nil
+        ) -> MarkdownParsedDocument {
+            editorSession.parsedDocument(for: sourceText, document: precomputedDocument)
         }
 
         func handleColorAppearanceChange(in textView: NativeUITextView) {
@@ -625,11 +666,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             restyle(textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
+            updateTableSelection(in: textView)
         }
 
         func handleRenderedViewportChange(reason: String, in textView: NativeUITextView) {
+            if reason == "layoutWidthChanged" {
+                restyle(textView)
+            }
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)
+            updateTableSelection(in: textView)
             publishRenderedElementBoxesDebug(from: textView, reason: reason)
         }
 
@@ -641,10 +687,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             if syncCompositionIfNeeded(in: nativeTextView) { return }
             nativeTextView.publishEditorDebug(reason: "textDidChange-beforeSync")
             syncStorageState(from: nativeTextView)
-            restyle(nativeTextView)
+            let displayText = nativeTextView.text ?? ""
+            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let parsedDocument = parsedDocument(for: sourceText)
+            restyle(
+                nativeTextView,
+                parsedDocument: parsedDocument,
+                prefersDefaultScopedRestyling: true
+            )
             postSelectionStates(from: nativeTextView)
-            updateInlineSelectionState(in: nativeTextView)
-            updateCodeBlockSelections(in: nativeTextView)
+            updateInlineSelectionState(in: nativeTextView, parsedDocument: parsedDocument)
+            updateCodeBlockSelections(in: nativeTextView, parsedDocument: parsedDocument)
+            updateTableSelection(in: nativeTextView)
             nativeTextView.publishEditorDebug(reason: "textDidChange-afterRestyle")
             nativeTextView.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange")
         }
@@ -772,6 +826,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return
             }
 
+            updateTableSelectionForTap(displayLocation: characterIndex, in: textView)
+
             var effectiveRange = NSRange(location: 0, length: 0)
             guard textView.textStorage.attribute(
                 .taskCheckbox,
@@ -793,12 +849,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         func restyle(
             _ nativeTextView: NativeUITextView,
-            invalidation: EditorRenderInvalidation = .full
+            invalidation: EditorRenderInvalidation = .full,
+            parsedDocument precomputedDocument: MarkdownParsedDocument? = nil,
+            prefersDefaultScopedRestyling: Bool = false
         ) {
             let displayText = nativeTextView.text ?? ""
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
-            let parsedDocument = MarkdownDocumentQuery.document(text: sourceText)
+            let parsedDocument = parsedDocument(for: sourceText, document: precomputedDocument)
             let markup = parsedDocument.markup
             let selectionRange = storageSelectionRange(forDisplaySelection: nativeTextView.selectedRange)
             var activeTokens = MarkdownDetection.computeActiveTokenIndices(
@@ -828,7 +886,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 sourceScopedRanges: scopedRestylingRanges(
                     for: nativeTextView,
                     sourceText: sourceText,
-                    document: parsedDocument
+                    document: parsedDocument,
+                    invalidation: invalidation,
+                    prefersDefaultScopedRestyling: prefersDefaultScopedRestyling
                 ),
                 renderInvalidation: invalidation
             )
@@ -839,16 +899,28 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private func scopedRestylingRanges(
             for textView: NativeUITextView,
             sourceText: String,
-            document: MarkdownParsedDocument
+            document: MarkdownParsedDocument,
+            invalidation: EditorRenderInvalidation,
+            prefersDefaultScopedRestyling: Bool
         ) -> [NSRange]? {
             guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
                   displayState?.mode == .wysiwyg else {
                 return nil
             }
-            guard MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: document,
-                policy: textView.markdownConfiguration.core.performance
-            ) else {
+
+            if let invalidatedRanges = scopedSourceRanges(
+                from: invalidation,
+                sourceText: sourceText,
+                displayState: displayState
+            ), !invalidatedRanges.isEmpty {
+                return invalidatedRanges
+            }
+
+            guard prefersDefaultScopedRestyling
+                    || MarkdownStylingPerformanceRules.prefersScopedRestyling(
+                        for: document,
+                        policy: textView.markdownConfiguration.core.performance
+                    ) else {
                 return nil
             }
 
@@ -874,6 +946,36 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let clipped = sourceRanges.compactMap { range -> NSRange? in
                 let validSource = NSRange(location: 0, length: nsSource.length)
                 let clipped = NSIntersectionRange(range, validSource)
+                return clipped.length > 0 ? clipped : nil
+            }
+            return clipped.isEmpty ? nil : clipped
+        }
+
+        private func scopedSourceRanges(
+            from invalidation: EditorRenderInvalidation,
+            sourceText: String,
+            displayState: MarkdownDisplayState?
+        ) -> [NSRange]? {
+            let sourceLength = (sourceText as NSString).length
+            let validSource = NSRange(location: 0, length: sourceLength)
+            let sourceRanges: [NSRange]
+
+            switch invalidation {
+            case .none:
+                return []
+            case .full:
+                return nil
+            case .storageRanges(let ranges):
+                sourceRanges = ranges
+            case .displayRanges(let ranges):
+                sourceRanges = ranges.map {
+                    displayState?.storageRange(forDisplayRange: $0) ?? $0
+                }
+            }
+
+            let nsSource = sourceText as NSString
+            let clipped = sourceRanges.compactMap { range -> NSRange? in
+                let clipped = NSIntersectionRange(expandedParagraphRange(around: range, in: nsSource), validSource)
                 return clipped.length > 0 ? clipped : nil
             }
             return clipped.isEmpty ? nil : clipped
@@ -1173,11 +1275,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             var code: String
         }
 
+        private struct TableSelectionCandidate: Sendable {
+            var id: Int
+            var displayRange: NSRange
+            var context: MarkdownTableEditContext
+        }
+
         private struct SelectionDerivedResult: Sendable {
             var generation: Int
             var selectionContext: EditorSelectionContext
             var inlineSelectionState: InlineSelectionState?
             var codeBlockCandidates: [CodeBlockSelectionCandidate]?
+            var tableCandidate: TableSelectionCandidate?
         }
 
         private func invalidateSelectionDerivedWork() {
@@ -1283,12 +1392,18 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     parsedDocument: parsedDocument
                 )
                 : nil
+            let tableCandidate = makeTableSelectionCandidate(
+                sourceText: sourceText,
+                displayState: snapshot.displayState,
+                storageSelection: selectionRange
+            )
 
             return SelectionDerivedResult(
                 generation: snapshot.generation,
                 selectionContext: selectionContext,
                 inlineSelectionState: inlineSelectionState,
-                codeBlockCandidates: codeBlockCandidates
+                codeBlockCandidates: codeBlockCandidates,
+                tableCandidate: tableCandidate
             )
         }
 
@@ -1330,11 +1445,38 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 }
                 applyCodeBlockSelections(selections)
             }
+            applyTableSelectionCandidate(result.tableCandidate, to: textView)
         }
 
         private func handleSetSelectionRequest(_ notification: Notification, in textView: NativeUITextView) {
             guard let requestedRange = notification.userInfo?["range"] as? NSRange else {
                 postSetSelectionCompletion(applied: false, textView: textView)
+                return
+            }
+
+            if notification.userInfo?["preserveStorageSelection"] as? Bool == true,
+               notification.userInfo?["coordinateSpace"] as? String == "storage",
+               textView.markdownConfiguration.core.editingMode == .wysiwyg,
+               let currentState = displayState,
+               currentState.mode == .wysiwyg {
+                let storageLength = (currentState.storage as NSString).length
+                let storageSelection = safeRange(requestedRange, inLength: storageLength)
+                if needsEditorSessionSync(storageText: currentState.storage, displayState: currentState) {
+                    syncEditorSession(
+                        storageText: currentState.storage,
+                        displayState: currentState,
+                        displaySelection: textView.selectedRange
+                    )
+                }
+                let selection = EditorSelection.storage(
+                    storageSelection,
+                    displayState: editorSession.state.displayState
+                )
+                let result = editorSession.dispatch(.setSelection(selection, source: .selection))
+                textView.becomeFirstResponder()
+                _ = applyEditorSessionResult(result, to: textView, reason: "setSelectionRequest")
+                textView.publishEditorDebug(reason: "setSelectionRequest", includeFenceState: true)
+                postSetSelectionCompletion(applied: true, textView: textView)
                 return
             }
 
@@ -1496,7 +1638,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
             let targetSelection = safeRange(navigation.selection, inLength: textLength)
 
-            if activateInactiveWYSIWYGCodeBlockIfHit(
+            if direction == .down,
+               activateInactiveWYSIWYGCodeBlockIfHit(
                 characterIndex: targetSelection.location,
                 point: navigation.targetPoint,
                 in: textView,
@@ -1540,10 +1683,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             textView.selectedRange = selection
             isApplyingText = false
 
-            restyle(textView, invalidation: result.renderPatch.invalidation)
+            restyle(
+                textView,
+                invalidation: result.renderPatch.invalidation,
+                parsedDocument: nextState.parsedDocument,
+                prefersDefaultScopedRestyling: result.didChangeDocument
+            )
             postSelectionStates(from: textView)
-            updateInlineSelectionState(in: textView)
-            updateCodeBlockSelections(in: textView)
+            updateInlineSelectionState(in: textView, parsedDocument: nextState.parsedDocument)
+            updateCodeBlockSelections(in: textView, parsedDocument: nextState.parsedDocument)
             textView.scheduleMinimalRevealSelectionInVisibleRect(reason: reason)
             textView.undoManager?.removeAllActions()
             return true
@@ -1668,10 +1816,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let displayText = textView.text ?? ""
             let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
             let nsSourceText = sourceText as NSString
-            let parsedDocument = MarkdownDocumentQuery.document(
-                text: sourceText,
-                document: precomputedDocument
-            )
+            let parsedDocument = parsedDocument(for: sourceText, document: precomputedDocument)
             let markup = parsedDocument.markup
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange),
@@ -1703,6 +1848,54 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             publishCodeBlockSelections(selections)
         }
 
+        func updateTableSelection(in textView: NativeUITextView) {
+            let displayText = textView.text ?? ""
+            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let storageSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange)
+            guard let candidate = Self.makeTableSelectionCandidate(
+                sourceText: sourceText,
+                displayState: displayState,
+                storageSelection: storageSelection
+            ) else {
+                publishTableSelection(nil)
+                return
+            }
+            let selection = rect(forCharacterRange: candidate.displayRange, in: textView).map {
+                TableSelection(
+                    id: candidate.id,
+                    rect: $0,
+                    context: candidate.context
+                )
+            }
+            publishTableSelection(selection)
+        }
+
+        @discardableResult
+        private func updateTableSelectionForTap(
+            displayLocation: Int,
+            in textView: NativeUITextView
+        ) -> Bool {
+            let displayText = textView.text ?? ""
+            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let displaySelection = safeRange(
+                NSRange(location: displayLocation, length: 0),
+                inLength: (displayText as NSString).length
+            )
+            let storageSelection = storageSelectionRange(forDisplaySelection: displaySelection)
+            guard let candidate = Self.makeTableSelectionCandidate(
+                sourceText: sourceText,
+                displayState: displayState,
+                storageSelection: storageSelection
+            ) else {
+                return false
+            }
+            isApplyingText = true
+            textView.selectedRange = displaySelection
+            isApplyingText = false
+            applyTableSelectionCandidate(candidate, to: textView)
+            return true
+        }
+
         private func publishInlineSelectionState(_ state: InlineSelectionState?, caretRect: CGRect?) {
             DispatchQueue.main.async { [weak self] in
                 self?.applyInlineSelectionState(state, caretRect: caretRect)
@@ -1725,6 +1918,68 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         private func applyCodeBlockSelections(_ selections: [CodeBlockSelection]) {
             onCodeBlockSelectionChange?(selections)
+        }
+
+        private func publishTableSelection(_ selection: TableSelection?, force: Bool = false) {
+            tableSelectionPublishGeneration += 1
+            let generation = tableSelectionPublishGeneration
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.tableSelectionPublishGeneration else { return }
+                let normalizedSelection = selection.map(Self.normalizedTableSelection)
+                guard force || !Self.tableSelectionsEquivalent(self.lastPublishedTableSelection, normalizedSelection) else {
+                    return
+                }
+                self.lastPublishedTableSelection = normalizedSelection
+                self.onTableSelectionChange?(normalizedSelection)
+            }
+        }
+
+        private func applyTableSelectionCandidate(
+            _ candidate: TableSelectionCandidate?,
+            to textView: NativeUITextView
+        ) {
+            guard let candidate,
+                  let rect = rect(forCharacterRange: candidate.displayRange, in: textView) else {
+                publishTableSelection(nil)
+                return
+            }
+            publishTableSelection(
+                TableSelection(
+                    id: candidate.id,
+                    rect: rect,
+                    context: candidate.context
+                )
+            )
+        }
+
+        private static func normalizedTableSelection(_ selection: TableSelection) -> TableSelection {
+            TableSelection(
+                id: selection.id,
+                rect: normalizedTableSelectionRect(selection.rect),
+                context: selection.context
+            )
+        }
+
+        private static func normalizedTableSelectionRect(_ rect: CGRect) -> CGRect {
+            CGRect(
+                x: round(rect.origin.x),
+                y: round(rect.origin.y),
+                width: round(rect.width),
+                height: round(rect.height)
+            )
+        }
+
+        private static func tableSelectionsEquivalent(_ lhs: TableSelection?, _ rhs: TableSelection?) -> Bool {
+            switch (lhs, rhs) {
+            case (nil, nil):
+                return true
+            case let (lhs?, rhs?):
+                return lhs.id == rhs.id
+                    && lhs.context == rhs.context
+                    && lhs.rect == rhs.rect
+            default:
+                return false
+            }
         }
 
         private func syncStorageState(from textView: NativeUITextView) {
@@ -1757,7 +2012,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 )
             }
             if textView.markdownConfiguration.core.editingMode == .wysiwyg {
-                let parsedDocument = MarkdownDocumentQuery.document(text: storageState.storage)
+                let parsedDocument = parsedDocument(for: storageState.storage)
                 var retainedActiveTokens = MarkdownDetection.computeActiveTokenIndices(
                     selectionRange: storageState.storageRange(forDisplayRange: textView.selectedRange),
                     markup: parsedDocument.markup,
@@ -1924,7 +2179,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             let sourceText = currentState.storage
-            let parsedDocument = MarkdownDocumentQuery.document(text: sourceText)
+            let parsedDocument = parsedDocument(for: sourceText)
             let nsDisplay = currentState.display as NSString
             let activeNodes: [(node: MarkdownMarkupNode, displayRange: NSRange, rect: CGRect)] = parsedDocument.markup
                 .descendants(includingSelf: true)
@@ -2053,7 +2308,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             let sourceText = currentState.storage
-            let parsedDocument = MarkdownDocumentQuery.document(text: sourceText)
+            let parsedDocument = parsedDocument(for: sourceText)
             let candidates: [(node: MarkdownMarkupNode, displayRange: NSRange)] = parsedDocument.markup
                 .descendants(includingSelf: true)
                 .compactMap { node in
@@ -2185,7 +2440,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func inactiveSourceBlockDisplayRanges(displayState: MarkdownDisplayState) -> [NSRange] {
-            let parsedDocument = MarkdownDocumentQuery.document(text: displayState.storage)
+            let parsedDocument = parsedDocument(for: displayState.storage)
             return parsedDocument.markup.descendants(includingSelf: true).compactMap { node -> NSRange? in
                 guard let tokenIndex = node.tokenIndex,
                       !displayState.activeTokenIndices.contains(tokenIndex),
@@ -2378,7 +2633,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             let sourceText = currentState.storage
-            let parsedDocument = MarkdownDocumentQuery.document(text: sourceText)
+            let parsedDocument = parsedDocument(for: sourceText)
             let markup = parsedDocument.markup
             let mappedSourceSelection = currentState.storageRange(forDisplayRange: displayRange)
             let sourceSelection = sourceBlockSelection(
@@ -2596,9 +2851,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             return NSRange(location: location, length: min(max(0, range.length), remainingLength))
         }
 
-        private func postInsertTextCompletion(applied: Bool, textView: NativeUITextView) {
+        private func postInsertTextCompletion(applied: Bool, insertedText: String, textView: NativeUITextView) {
             guard let name = configuration.services.bus.insertTextDidComplete else { return }
             let selection = textView.selectedRange
+            let storageText = displayState?.storage ?? textView.text ?? ""
             NotificationCenter.default.post(
                 name: name,
                 object: textView,
@@ -2606,7 +2862,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     "applied": applied,
                     "selectionLocation": selection.location,
                     "selectionLength": selection.length,
-                    "textLength": ((textView.text ?? "") as NSString).length
+                    "textLength": (storageText as NSString).length,
+                    "containsInsertedText": storageText.contains(insertedText)
                 ]
             )
         }
@@ -2694,10 +2951,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         ) -> InlineSelectionState? {
             let input = formattingInput(for: textView)
             let displayText = textView.text ?? ""
-            let parsedDocument = MarkdownDocumentQuery.document(
-                text: input.text,
-                document: precomputedDocument
-            )
+            let parsedDocument = parsedDocument(for: input.text, document: precomputedDocument)
             return Self.makeInlineSelectionState(
                 sourceText: input.text,
                 displayText: displayText,
@@ -2809,6 +3063,33 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     code: nsSourceText.substring(with: contentRange)
                 )
             }
+        }
+
+        private static func makeTableSelectionCandidate(
+            sourceText: String,
+            displayState: MarkdownDisplayState?,
+            storageSelection: NSRange
+        ) -> TableSelectionCandidate? {
+            guard let context = MarkdownTableEditingRules.context(
+                for: sourceText,
+                selectedRange: storageSelection
+            ) else {
+                return nil
+            }
+            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+            let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: context.tableRange)
+                ?? context.tableRange
+            let nsDisplayText = (displayState?.display ?? sourceText) as NSString
+            guard displayRange.location >= 0,
+                  displayRange.length >= 0,
+                  NSMaxRange(displayRange) <= nsDisplayText.length else {
+                return nil
+            }
+            return TableSelectionCandidate(
+                id: context.tableRange.location,
+                displayRange: displayRange,
+                context: context
+            )
         }
 
         private static func selectionDisplayRange(
@@ -2988,8 +3269,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             highlighter.updateUserInterfaceStyle(textView.traitCollection.userInterfaceStyle)
         }
 
-        private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) {
-            guard let edit else { return }
+        @discardableResult
+        private func applyFormattingEdit(_ edit: MarkdownTextEdit?, to textView: NativeUITextView) -> Bool {
+            guard let edit else { return false }
             if let currentState = displayState, currentState.mode == .wysiwyg {
                 let transaction = dispatchEditorTextEdit(
                     edit,
@@ -2999,7 +3281,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     displaySelection: textView.selectedRange
                 )
                 let nextStorage = transaction.state.sourceText
-                let parsedDocument = MarkdownDocumentQuery.document(text: nextStorage)
+                let parsedDocument = parsedDocument(for: nextStorage, document: transaction.state.parsedDocument)
                 let nextStorageLength = (nextStorage as NSString).length
                 let safeSourceSelection = NSRange(
                     location: min(edit.selectedRange.location, nextStorageLength),
@@ -3010,7 +3292,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     markup: parsedDocument.markup,
                     in: nextStorage as NSString
                 )
+                let sourceRevealActiveTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                    from: nextActiveTokens,
+                    markup: parsedDocument.markup
+                )
                 removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsedDocument.markup)
+                nextActiveTokens.formUnion(sourceRevealActiveTokens)
                 let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
                     from: nextActiveTokens,
                     markup: parsedDocument.markup
@@ -3047,17 +3334,33 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     displaySelection: safeSelection
                 )
                 textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygFormattingEdit")
-                return
+                return true
             }
             apply(edit, to: textView)
+            return true
         }
 
+        @discardableResult
         private func applyFormattingRule(
             _ makeEdit: (String, NSRange) -> MarkdownTextEdit?,
             to textView: NativeUITextView
-        ) {
+        ) -> Bool {
             let input = formattingInput(for: textView)
-            applyFormattingEdit(makeEdit(input.text, input.selection), to: textView)
+            return applyFormattingEdit(makeEdit(input.text, input.selection), to: textView)
+        }
+
+        func applyTableEdit(_ command: MarkdownTableEditCommand, to textView: NativeUITextView) -> Bool {
+            applyFormattingRule({ text, selection in
+                if let edit = MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command) {
+                    return edit
+                }
+                guard let tableSelection = self.lastPublishedTableSelection else { return nil }
+                return MarkdownTableEditingRules.edit(
+                    for: text,
+                    selectedRange: NSRange(location: tableSelection.context.tableRange.location, length: 0),
+                    command: command
+                )
+            }, to: textView)
         }
 
         private func applyTaskCheckboxToggle(displayRange: NSRange, to textView: NativeUITextView) {
@@ -3332,8 +3635,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     tableAction(title: "Insert Table", command: .insertTable),
                     tableAction(title: "Insert Row Above", command: .insertRowAbove),
                     tableAction(title: "Insert Row Below", command: .insertRowBelow),
+                    tableAction(title: "Move Row Up", command: .moveRowUp),
+                    tableAction(title: "Move Row Down", command: .moveRowDown),
                     tableAction(title: "Delete Row", command: .deleteRow, destructive: true),
+                    tableAction(title: "Insert Column Before", command: .insertColumnBefore),
                     tableAction(title: "Insert Column After", command: .insertColumnAfter),
+                    tableAction(title: "Move Column Left", command: .moveColumnLeft),
+                    tableAction(title: "Move Column Right", command: .moveColumnRight),
                     tableAction(title: "Delete Column", command: .deleteColumn, destructive: true),
                     tableAlignmentMenu
                 ]

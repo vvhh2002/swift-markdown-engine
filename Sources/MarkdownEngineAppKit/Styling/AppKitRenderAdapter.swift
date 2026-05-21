@@ -78,11 +78,21 @@ struct AppKitRenderAdapter {
             layoutBridge?.removeTemporaryAttribute(.spellingState, forCharacterRange: disabledRange)
         }
 
+        let orderedStyledRanges = styledRanges.sorted { lhs, rhs in
+            if lhs.range.location == rhs.range.location {
+                return lhs.range.length < rhs.range.length
+            }
+            return lhs.range.location < rhs.range.location
+        }
+
         textStorage.beginEditing()
         for targetRange in ranges {
             textStorage.setAttributes(baseAttributes, range: targetRange)
             textStorage.removeAttribute(.link, range: targetRange)
-            for (range, attrs) in styledRanges {
+            let targetEnd = NSMaxRange(targetRange)
+            for (range, attrs) in orderedStyledRanges {
+                if range.location >= targetEnd { break }
+                if NSMaxRange(range) <= targetRange.location { continue }
                 let clippedRange = NSIntersectionRange(range, targetRange)
                 guard clippedRange.length > 0 else { continue }
                 for (key, value) in attrs {

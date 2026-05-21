@@ -50,6 +50,7 @@ public struct MarkdownElementOverlayOptions: Sendable, Equatable {
     public var expandsBlockHitArea: Bool
     public var includeTextRect: Bool
     public var clampOriginToZero: Bool
+    public var visibleDisplayRange: NSRange?
 
     public init(
         contentToViewOffset: CGPoint,
@@ -58,7 +59,8 @@ public struct MarkdownElementOverlayOptions: Sendable, Equatable {
         lineHeight: CGFloat,
         expandsBlockHitArea: Bool = true,
         includeTextRect: Bool = false,
-        clampOriginToZero: Bool = false
+        clampOriginToZero: Bool = false,
+        visibleDisplayRange: NSRange? = nil
     ) {
         self.contentToViewOffset = contentToViewOffset
         self.blockOriginX = blockOriginX
@@ -67,6 +69,7 @@ public struct MarkdownElementOverlayOptions: Sendable, Equatable {
         self.expandsBlockHitArea = expandsBlockHitArea
         self.includeTextRect = includeTextRect
         self.clampOriginToZero = clampOriginToZero
+        self.visibleDisplayRange = visibleDisplayRange
     }
 }
 
@@ -83,14 +86,31 @@ public enum MarkdownElementOverlayCoordinator {
         let nsStorage = displayState.storage as NSString
         let validDisplayRange = NSRange(location: 0, length: nsDisplay.length)
         let validStorageRange = NSRange(location: 0, length: nsStorage.length)
+        let visibleDisplayRange = options.visibleDisplayRange.map {
+            NSIntersectionRange($0, validDisplayRange)
+        }
+        let visibleStorageRange = visibleDisplayRange
+            .flatMap { $0.length > 0 ? displayState.storageRange(forDisplayRange: $0) : nil }
+            .map { NSIntersectionRange($0, validStorageRange) }
 
-        return document.markup.descendants(includingSelf: true).compactMap { node in
-            guard node.isSourceRevealWhenActive,
+        var candidateNodes: [MarkdownMarkupNode] = []
+        collectRenderedElementOverlayCandidates(
+            from: document.markup,
+            visibleStorageRange: visibleStorageRange,
+            into: &candidateNodes
+        )
+
+        return candidateNodes.compactMap { node in
+            guard isRenderedElementOverlayCandidate(node),
                   let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
                 return nil
             }
             let safeDisplayRange = NSIntersectionRange(displayRange, validDisplayRange)
             guard safeDisplayRange.length > 0 else { return nil }
+            if let visibleDisplayRange,
+               NSIntersectionRange(safeDisplayRange, visibleDisplayRange).length == 0 {
+                return nil
+            }
 
             let textRect = viewRect(
                 for: safeDisplayRange,
@@ -130,6 +150,40 @@ public enum MarkdownElementOverlayCoordinator {
                 sourceSnippet: debugSnippet(source)
             )
         }
+    }
+
+    private static func collectRenderedElementOverlayCandidates(
+        from node: MarkdownMarkupNode,
+        visibleStorageRange: NSRange?,
+        into result: inout [MarkdownMarkupNode]
+    ) {
+        if let visibleStorageRange,
+           node.kind != .document,
+           NSIntersectionRange(node.range, visibleStorageRange).length == 0 {
+            return
+        }
+
+        if isRenderedElementOverlayCandidate(node) {
+            result.append(node)
+        }
+
+        for child in node.children {
+            collectRenderedElementOverlayCandidates(
+                from: child,
+                visibleStorageRange: visibleStorageRange,
+                into: &result
+            )
+        }
+    }
+
+    private static func isRenderedElementOverlayCandidate(_ node: MarkdownMarkupNode) -> Bool {
+        if node.isSourceRevealWhenActive {
+            return true
+        }
+        if case .table = node.kind {
+            return true
+        }
+        return false
     }
 
     public static func debugString(for boxes: [MarkdownRenderedElementBox]) -> String {
@@ -412,4 +466,3 @@ public enum MarkdownElementOverlayCoordinator {
         return String(flattened.prefix(120))
     }
 }
-

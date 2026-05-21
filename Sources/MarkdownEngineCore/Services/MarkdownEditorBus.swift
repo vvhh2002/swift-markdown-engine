@@ -44,7 +44,8 @@ public struct MarkdownEditorBus: Sendable {
     public var applyTaskCheckboxToggleRequest: Notification.Name?
     /// Posted by the host UI to request a table edit command.
     /// Expected `userInfo["command"]` as either ``MarkdownTableEditCommand``
-    /// or the command's raw string value.
+    /// or the command's raw string value. ``MarkdownTableEditCommand/resizeTable``
+    /// also expects `userInfo["columnCount"]` and `userInfo["bodyRowCount"]`.
     public var applyTableEditRequest: Notification.Name?
     /// Posted by the host UI to insert plain text at the current editor
     /// selection. Expected `userInfo["text"] as? String`.

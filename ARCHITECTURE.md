@@ -28,9 +28,10 @@ Sources/
 │   ├── MarkdownStyleApplierUIKit.swift
 │   ├── NativeUITextView.swift
 │   └── NativeUITextViewWrapper.swift
-├── MarkdownEngine/                          # compatibility shim re-exporting AppKit + Core
+├── MarkdownEngine/                          # unified SwiftUI facade selecting AppKit/UIKit by platform
 ├── MarkdownEngineCodeBlocks/                # AppKit/UIKit HighlighterSwift bridges
-└── MarkdownEngineLatex/                     # AppKit/UIKit SwiftMath bridges
+├── MarkdownEngineLatex/                     # AppKit/UIKit SwiftMath bridges
+└── MarkdownEngineDiagrams/                  # AppKit/UIKit Mermaid placeholder renderers
 ```
 
 ## Core boundary
@@ -53,6 +54,9 @@ core source tree to enforce that boundary. Core APIs return semantic values:
   render extension layers.
 - `SyntaxHighlightingService` returns `SyntaxHighlightSpan` token kinds,
   leaving colors to platform themes.
+- `MarkdownCompletionProvider` returns platform-neutral completion candidates
+  that AppKit can feed into native text completions and UIKit hosts can present
+  in a custom candidate surface.
 - `CaretRevealPlanner` owns platform-neutral selection reveal range and scroll
   target decisions. AppKit/UIKit provide native caret rectangles and perform
   the actual scroll.
@@ -211,7 +215,7 @@ adding more edge-case tests for specialized overlapping operation batches.
 
 `MarkdownEngineAppKit` keeps the production macOS implementation:
 `NativeTextViewWrapper`, `NativeTextView`, TextKit 2 layout fragments,
-image/LaTeX drawing, and macOS-specific editing workarounds.
+image/LaTeX/Mermaid drawing, and macOS-specific editing workarounds.
 
 The styling path now starts with `EditorRenderPipeline`, then
 `MarkdownStyleApplierAppKit` converts the semantic plan into
@@ -219,7 +223,7 @@ The styling path now starts with `EditorRenderPipeline`, then
 to `NSTextStorage` for either full rebuilds or paragraph-scoped restyles. The
 older AppKit-specific passes still run afterward where they need precise
 TextKit behavior, custom drawing attributes, or platform services such as
-`NSImage` and `LatexRenderer`.
+`NSImage`, `LatexRenderer`, and `MermaidDiagramRenderer`.
 
 TextKit 2 layout fragments, blockquote drawing, Writing Tools, and AppKit
 caret/window workarounds are bounded platform adapter capabilities. They may
@@ -280,6 +284,10 @@ token spans.
 bridge returns `NSImage` render results, while UIKit gets a SwiftMath-backed
 renderer that returns `UIImage` attachments for iPadOS.
 
+`MarkdownEngineDiagrams` provides lightweight AppKit/UIKit Mermaid placeholder
+renderers. Real Mermaid rendering remains an embedder service behind
+`MermaidDiagramRenderer`.
+
 It intentionally does not yet attempt parity with macOS-only features such as
 Writing Tools handling, AppKit caret workarounds, drag-select autoscroll boost,
 TextKit 2 custom drawing fragments, macOS-level image/LaTeX layout fidelity,
@@ -291,11 +299,14 @@ or pixel-perfect code block overlay placement.
 .library(name: "MarkdownEngineCore", targets: ["MarkdownEngineCore"])
 .library(name: "MarkdownEngineAppKit", targets: ["MarkdownEngineAppKit"])
 .library(name: "MarkdownEngineUIKit", targets: ["MarkdownEngineUIKit"])
-.library(name: "MarkdownEngine", targets: ["MarkdownEngine"]) // macOS compatibility shim
+.library(name: "MarkdownEngine", targets: ["MarkdownEngine"]) // unified SwiftUI facade
 .library(name: "MarkdownEngineCodeBlocks", targets: ["MarkdownEngineCodeBlocks"])
 .library(name: "MarkdownEngineLatex", targets: ["MarkdownEngineLatex"])
+.library(name: "MarkdownEngineDiagrams", targets: ["MarkdownEngineDiagrams"])
 ```
 
-`MarkdownEngine` remains the old macOS import surface by re-exporting
-`MarkdownEngineAppKit` and `MarkdownEngineCore`. New shared code should depend
-on `MarkdownEngineCore`; platform code should depend on the relevant adapter.
+`MarkdownEngine` is the unified SwiftUI import surface. It selects the AppKit
+adapter on macOS and the UIKit adapter on iOS/iPadOS. New shared code should
+depend on `MarkdownEngineCore`; platform-specific code should depend on the
+relevant adapter; optional high-friction services should live in opt-in bridge
+products.

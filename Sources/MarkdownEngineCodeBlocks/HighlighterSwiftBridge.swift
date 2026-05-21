@@ -43,7 +43,7 @@ public final class HighlighterSwiftBridge: SyntaxHighlighter, @unchecked Sendabl
     // HighlighterSwift's JavaScriptCore bridge is expensive — cache by (theme, language, code).
     private let highlightCache = NSCache<NSString, NSAttributedString>()
     private let failedCache = NSCache<NSString, NSNumber>()
-    private let highlightQueue = DispatchQueue.main
+    private let highlightQueue = DispatchQueue(label: "MarkdownEngine.HighlighterSwiftBridge")
     private let stateLock = NSRecursiveLock()
     private var unsupportedLanguages: Set<String> = []
     private var inFlightKeys: Set<String> = []

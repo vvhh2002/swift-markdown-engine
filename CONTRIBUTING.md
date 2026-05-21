@@ -62,16 +62,22 @@ Screen recordings welcome.
 
 ## Design constraints
 
-Non-negotiable for the core `MarkdownEngine` target:
+Non-negotiable for the base editor targets:
 
-- **Don't add external dependencies to the core `MarkdownEngine`
-  target.** App-specific behaviors plug in through the four service
-  protocols (`WikiLinkResolver`, `EmbeddedImageProvider`,
-  `SyntaxHighlighter`, `LatexRenderer`) instead. The two existing
-  bridge products (`MarkdownEngineCodeBlocks` → HighlighterSwift,
-  `MarkdownEngineLatex` → SwiftMath) are the deliberate exception so
-  consumers can opt in. New bridges or new core deps need an issue
-  first.
+- **Don't add external dependencies to `MarkdownEngineCore` or the base
+  `MarkdownEngine` facade.** App-specific behaviors plug in through service
+  protocols such as `WikiLinkResolver`, `EmbeddedImageProvider`,
+  `SyntaxHighlighter` / `SyntaxHighlightingService`, `LatexRenderer`,
+  `MermaidDiagramRenderer`, and `MarkdownCompletionProvider`.
+- **Keep high-friction integrations opt-in.** Existing bridge products
+  (`MarkdownEngineCodeBlocks` -> HighlighterSwift,
+  `MarkdownEngineLatex` -> SwiftMath, and `MarkdownEngineDiagrams` for
+  placeholder Mermaid rendering) are separate products so consumers choose
+  their transitive dependencies. New bridges or new base-target dependencies
+  need an issue first.
+- **Preserve the model-first editing boundary.** Platform text views are input
+  and render targets; document-changing operations should route through
+  `EditorSession` and Core transactions.
 - **Public surface stays small.** Favor `internal`; new public symbols
   need a DocC comment.
 

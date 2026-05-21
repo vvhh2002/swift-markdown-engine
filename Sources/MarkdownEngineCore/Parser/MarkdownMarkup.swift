@@ -194,7 +194,7 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
 public extension MarkdownMarkupKind {
     var isSourceRevealBlockWhenActive: Bool {
         switch self {
-        case .heading, .blockQuote, .thematicBreak, .codeBlock, .mermaidBlock, .listItem, .table:
+        case .heading, .blockQuote, .thematicBreak, .codeBlock, .mermaidBlock, .listItem:
             return true
         default:
             return false

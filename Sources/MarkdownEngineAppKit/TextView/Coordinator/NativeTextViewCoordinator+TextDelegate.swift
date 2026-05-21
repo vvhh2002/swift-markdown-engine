@@ -450,6 +450,7 @@ extension NativeTextViewCoordinator {
                 imageEmbedPreviewIsAllowed: false,
                 refreshCodeBlockSelections: !shouldSkipSelectionRestyle
             )
+            updateTableSelection(textView: tv)
             return
         }
 
@@ -493,6 +494,7 @@ extension NativeTextViewCoordinator {
             imageEmbedPreviewIsAllowed: currentEventType == .keyDown,
             refreshCodeBlockSelections: !shouldSkipSelectionRestyle
         )
+        updateTableSelection(textView: tv)
     }
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {

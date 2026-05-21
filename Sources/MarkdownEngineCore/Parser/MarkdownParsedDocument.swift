@@ -7,6 +7,31 @@
 
 import Foundation
 
+enum MarkdownParsedDocumentMemo {
+    private static let lock = NSLock()
+    private static var text: String?
+    private static var tokens: [MarkdownToken]?
+    private static var document: MarkdownParsedDocument?
+
+    static func store(_ parsedDocument: MarkdownParsedDocument) {
+        lock.lock()
+        text = parsedDocument.text
+        tokens = parsedDocument.tokens
+        document = parsedDocument
+        lock.unlock()
+    }
+
+    static func document(for sourceText: String, tokens precomputedTokens: [MarkdownToken]) -> MarkdownParsedDocument? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard text == sourceText,
+              tokens == precomputedTokens else {
+            return nil
+        }
+        return document
+    }
+}
+
 public struct MarkdownParsedDocument: Sendable, Equatable {
     public let text: String
     public let tokens: [MarkdownToken]
@@ -27,16 +52,30 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
 
     public static func parse(_ text: String) -> MarkdownParsedDocument {
         let markup = MarkdownMarkupParser.parse(text)
-        return MarkdownParsedDocument(
+        let document = MarkdownParsedDocument(
             text: text,
             tokens: MarkdownTokenCompatibility.tokens(from: markup),
             markup: markup,
             model: MarkdownDocumentModel.build(from: text, markup: markup)
         )
+        MarkdownParsedDocumentMemo.store(document)
+        return document
     }
 
     public static func parse(_ text: String, tokens precomputedTokens: [MarkdownToken]) -> MarkdownParsedDocument {
-        parse(text)
+        if let document = MarkdownParsedDocumentMemo.document(for: text, tokens: precomputedTokens) {
+            return document
+        }
+
+        let markup = MarkdownMarkupParser.parse(text, tokens: precomputedTokens)
+        let document = MarkdownParsedDocument(
+            text: text,
+            tokens: precomputedTokens,
+            markup: markup,
+            model: MarkdownDocumentModel.build(from: text, markup: markup)
+        )
+        MarkdownParsedDocumentMemo.store(document)
+        return document
     }
 
     public func activeNodeIDs(forTokenIndices tokenIndices: Set<Int>) -> Set<MarkdownMarkupNodeID> {

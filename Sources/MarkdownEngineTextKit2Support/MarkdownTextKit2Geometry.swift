@@ -46,11 +46,22 @@ public struct MarkdownTextKit2Geometry {
     public func visibleCharacterRange(in viewport: CGRect) -> NSRange? {
         guard let textContentStorage,
               viewport.width > 0,
-              viewport.height > 0,
-              documentLength() > 0 else {
+              viewport.height > 0 else {
             return nil
         }
-        textLayoutManager.textViewportLayoutController.layoutViewport()
+        let documentLength = documentLength()
+        guard documentLength > 0 else {
+            return nil
+        }
+        let viewportController = textLayoutManager.textViewportLayoutController
+        viewportController.layoutViewport()
+        if let viewportRange = viewportController.viewportRange,
+           let range = NSRange(markdownTextRange: viewportRange, in: textContentStorage),
+           range.location > 0 || range.length < documentLength {
+            let upper = min(documentLength, NSMaxRange(range))
+            let lower = min(max(0, range.location), upper)
+            return NSRange(location: lower, length: max(0, upper - lower))
+        }
 
         var lowerBound: Int?
         var upperBound: Int?
@@ -79,7 +90,7 @@ public struct MarkdownTextKit2Geometry {
               upperBound >= lowerBound else {
             return nil
         }
-        let upper = min(documentLength(), upperBound)
+        let upper = min(documentLength, upperBound)
         return NSRange(location: lowerBound, length: max(0, upper - lowerBound))
     }
 

@@ -37,9 +37,7 @@ extension NativeTextViewCoordinator {
             to: tv.textStorage
         )
 
-        if let tlm = tv.textLayoutManager {
-            tlm.ensureLayout(for: tlm.documentRange)
-        }
+        layoutBridge?.ensureLayout(for: NSIntersectionRange(range, fullRange))
 
         // Scroll to current match
         if range.location + range.length <= fullRange.length {
@@ -61,33 +59,33 @@ extension NativeTextViewCoordinator {
         let preY = scrollView?.contentView.bounds.origin.y ?? 0
         let insetsTop = scrollView?.contentInsets.top ?? 0
         let visualTopDocY = preY + insetsTop
+        let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
         var anchorOffsetFromTop: CGFloat = 0
-        var anchorTextRange: NSTextRange? = nil
-        if let tlm = tv.textLayoutManager {
-            tlm.enumerateTextLayoutFragments(from: tlm.documentRange.location, options: [.ensuresLayout]) { fragment in
-                let frame = fragment.layoutFragmentFrame
-                if frame.maxY < visualTopDocY { return true }
-                anchorTextRange = fragment.rangeInElement
-                anchorOffsetFromTop = visualTopDocY - frame.minY
-                return false
+        var anchorRange: NSRange?
+        if let bridge = layoutBridge,
+           fullRange.length > 0,
+           let visibleRange = bridge.visibleCharacterRange(in: tv.visibleRect) {
+            let anchorLocation = min(max(visibleRange.location, 0), max(0, fullRange.length - 1))
+            let anchorLength = min(max(visibleRange.length, 1), fullRange.length - anchorLocation)
+            let candidate = NSRange(location: anchorLocation, length: anchorLength)
+            bridge.ensureLayout(for: candidate)
+            if let rect = bridge.contentRect(for: candidate) {
+                anchorRange = candidate
+                anchorOffsetFromTop = visualTopDocY - rect.minY
             }
         }
 
-        let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
         AppKitRenderAdapter.clearAttribute(.backgroundColor, from: tv.textStorage, in: [fullRange])
-        if let tlm = tv.textLayoutManager {
-            tlm.ensureLayout(for: tlm.documentRange)
-        }
-
-        if let tlm = tv.textLayoutManager, let anchor = anchorTextRange {
-            tlm.enumerateTextLayoutFragments(from: anchor.location, options: [.ensuresLayout]) { fragment in
-                let newDocY = fragment.layoutFragmentFrame.minY + anchorOffsetFromTop
+        if let bridge = layoutBridge,
+           let anchor = anchorRange {
+            bridge.ensureLayout(for: anchor)
+            if let rect = bridge.contentRect(for: anchor) {
+                let newDocY = rect.minY + anchorOffsetFromTop
                 let targetScrollY = newDocY - insetsTop
                 if let cv = scrollView?.contentView, abs(cv.bounds.origin.y - targetScrollY) > 0.5 {
                     cv.scroll(to: NSPoint(x: cv.bounds.origin.x, y: targetScrollY))
                     scrollView?.reflectScrolledClipView(cv)
                 }
-                return false
             }
         }
     }

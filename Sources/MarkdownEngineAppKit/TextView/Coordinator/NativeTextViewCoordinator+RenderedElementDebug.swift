@@ -19,9 +19,12 @@ extension NativeTextViewCoordinator {
             return
         }
 
-        if let textLayoutManager = textView.textLayoutManager {
-            textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
-        }
+        let fullRange = NSRange(location: 0, length: textView.textStorage?.length ?? (textView.string as NSString).length)
+        let layoutRange = bridge.visibleCharacterRange(in: textView.visibleRect)
+            .map { NSIntersectionRange($0, fullRange) }
+            .flatMap { $0.length > 0 ? $0 : nil }
+            ?? fullRange
+        bridge.ensureLayout(for: layoutRange)
 
         let parsed = parsedDocument(for: displayState.storage)
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
@@ -48,7 +51,8 @@ extension NativeTextViewCoordinator {
                 lineHeight: max(layoutBridgeDefaultLineHeight(for: baseFont, using: bridge), baseFont.pointSize + 4),
                 expandsBlockHitArea: true,
                 includeTextRect: true,
-                clampOriginToZero: true
+                clampOriginToZero: true,
+                visibleDisplayRange: layoutRange
             )
         )
 

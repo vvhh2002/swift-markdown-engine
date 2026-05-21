@@ -306,6 +306,45 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitTextViewRoutesTableRowKeyboardShortcuts() throws {
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        var commands: [MarkdownTableEditCommand] = []
+        textView.performTableEdit = { command in
+            commands.append(command)
+            return true
+        }
+
+        let insertEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        let deleteEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\u{7F}",
+            charactersIgnoringModifiers: "\u{7F}",
+            isARepeat: false,
+            keyCode: 51
+        ))
+
+        #expect(textView.performKeyEquivalent(with: insertEvent))
+        #expect(textView.performKeyEquivalent(with: deleteEvent))
+        #expect(commands == [.insertRowBelow, .deleteRow])
+    }
+
+    @MainActor
     @Test func appKitLayoutBridgeUsesTextKit2ViewportForVisibleRange() throws {
         let lines = (0..<80).map { "Line \($0)" }.joined(separator: "\n")
         let textView = NativeTextView(usingTextLayoutManager: true)
@@ -751,7 +790,12 @@ struct MarkdownEngineAppKitTests {
         #expect(tableActions.contains("Insert Row Above"))
         #expect(tableActions.contains("Insert Row Below"))
         #expect(tableActions.contains("Delete Row"))
+        #expect(tableActions.contains("Move Row Up"))
+        #expect(tableActions.contains("Move Row Down"))
+        #expect(tableActions.contains("Insert Column Before"))
         #expect(tableActions.contains("Insert Column After"))
+        #expect(tableActions.contains("Move Column Left"))
+        #expect(tableActions.contains("Move Column Right"))
         #expect(tableActions.contains("Delete Column"))
         #expect(tableActions.contains("Alignment"))
     }
@@ -809,7 +853,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.didMarkdownInsertTableRowBelow(nil)
 
         #expect(storageText.contains("|  |  |"))
-        #expect(textView.string == storageText)
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
         #expect(textView.selectedRange().length == 0)
     }
 
@@ -1150,7 +1194,126 @@ struct MarkdownEngineAppKitTests {
         ))
 
         #expect(storageText.contains("| :--- | :---: |"))
-        #expect(textView.string == storageText)
+        #expect(textView.string == MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg).display)
+    }
+
+    @MainActor
+    @Test func appKitTableEditNotificationAppliesResizeCommand() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.setSelectedRange((state.display as NSString).range(of: "A"))
+        coordinator.textView = textView
+
+        coordinator.handleTableEditNotification(Notification(
+            name: Notification.Name("table.edit"),
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.resizeTable.rawValue,
+                MarkdownTableEditingRules.columnCountUserInfoKey: 3,
+                MarkdownTableEditingRules.bodyRowCountUserInfoKey: 2
+            ]
+        ))
+
+        #expect(storageText.contains("| Name | Count |  |"))
+        #expect(storageText.contains("| A | 1 |  |"))
+        #expect(storageText.contains("|  |  |  |"))
+    }
+
+    @MainActor
+    @Test func appKitExposesTableToolbarOverlay() throws {
+        let context = MarkdownTableEditContext(
+            tableRange: NSRange(location: 0, length: 42),
+            headerRange: NSRange(location: 0, length: 16),
+            delimiterRange: NSRange(location: 17, length: 16),
+            columnCount: 2,
+            bodyRowCount: 1,
+            selectedRowIndex: 1,
+            selectedColumnIndex: 0,
+            currentColumnAlignment: .left,
+            availability: MarkdownTableEditAvailability(
+                availableCommands: [.insertRowBelow, .resizeTable, .alignColumnLeft],
+                currentColumnAlignment: .left
+            )
+        )
+        let selection = TableSelection(
+            id: 1,
+            rect: CGRect(x: 10, y: 20, width: 200, height: 80),
+            context: context
+        )
+        _ = MarkdownTableToolbar(selection: selection, onCommand: { _ in }, onResize: { _, _ in })
+    }
+
+    @MainActor
+    @Test func appKitCoordinatorReportsTableSelectionForToolbar() throws {
+        var storageText = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        var reportedSelection: TableSelection?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.onTableSelectionChange = { reportedSelection = $0 }
+
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        let font = NSFont.systemFont(ofSize: 14)
+        textView.baseFont = font
+        textView.font = font
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+        coordinator.layoutBridge = bridge
+        textView.string = state.display
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+
+        let displaySelection = (state.display as NSString).range(of: "A")
+        #expect(displaySelection.location != NSNotFound)
+        textView.setSelectedRange(displaySelection)
+        coordinator.updateTableSelection(textView: textView)
+
+        let tableSelection = try #require(reportedSelection)
+        #expect(tableSelection.columnCount == 2)
+        #expect(tableSelection.bodyRowCount == 1)
+        #expect(tableSelection.selectedColumnIndex == 0)
+        #expect(tableSelection.currentColumnAlignment == .left)
+        #expect(tableSelection.rect.width > 0)
+        #expect(tableSelection.rect.height > 0)
     }
 
     @MainActor
@@ -1785,7 +1948,7 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
-    @Test func appKitSelectionOpensWysiwygTableSourceForEditing() throws {
+    @Test func appKitSelectionKeepsWysiwygTableRenderedForToolbar() throws {
         var storageText = """
         Before
 
@@ -1817,13 +1980,15 @@ struct MarkdownEngineAppKitTests {
 
         coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
-        #expect(textView.string.contains("| Name | Count |"))
-        #expect(textView.string.contains("| :--- | ----: |"))
-        #expect(textView.string.contains("| data | 1     |"))
-        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+        #expect(textView.string.contains("\tName\tCount"))
+        #expect(textView.string.contains("\tdata\t1"))
+        #expect(!textView.string.contains("| Name | Count |"))
+        #expect(!textView.string.contains("| :--- | ----: |"))
+        #expect(!textView.string.contains("| data | 1     |"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
 
         let selectedLocation = textView.selectedRange().location
-        let tableStart = (textView.string as NSString).range(of: "| Name | Count |")
+        let tableStart = (textView.string as NSString).range(of: "\tName\tCount")
         let afterRange = (textView.string as NSString).range(of: "After")
         #expect(tableStart.location != NSNotFound)
         #expect(afterRange.location != NSNotFound)
