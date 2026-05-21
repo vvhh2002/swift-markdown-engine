@@ -252,6 +252,60 @@ public struct EditorSelectionContext: Sendable, Equatable {
         self.canUndo = canUndo
         self.canRedo = canRedo
     }
+
+    public static func make(
+        selection: EditorSelection,
+        parsedDocument: MarkdownParsedDocument,
+        canUndo: Bool,
+        canRedo: Bool
+    ) -> EditorSelectionContext {
+        let selectedRange = selection.storageRange
+        return EditorSelectionContext(
+            selection: selection,
+            bold: MarkdownFormattingRules.boldSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            italic: MarkdownFormattingRules.italicSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            inlineCode: MarkdownFormattingRules.inlineCodeSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            codeBlock: MarkdownFormattingRules.codeBlockSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            link: MarkdownFormattingRules.linkSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            wikiLink: MarkdownFormattingRules.wikiLinkSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            heading: MarkdownFormattingRules.headingSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            list: MarkdownFormattingRules.listSelectionState(
+                document: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            taskCheckbox: MarkdownTaskEditingRules.availability(
+                in: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            tableEdit: MarkdownTableEditingRules.availability(
+                in: parsedDocument,
+                selectedRange: selectedRange
+            ),
+            canUndo: canUndo,
+            canRedo: canRedo
+        )
+    }
 }
 
 public struct EditorViewSnapshot: Sendable, Equatable {
@@ -486,48 +540,9 @@ public struct EditorSession: Sendable {
     }
 
     public var selectionContext: EditorSelectionContext {
-        EditorSelectionContext(
+        EditorSelectionContext.make(
             selection: state.selection,
-            bold: MarkdownFormattingRules.boldSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            italic: MarkdownFormattingRules.italicSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            inlineCode: MarkdownFormattingRules.inlineCodeSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            codeBlock: MarkdownFormattingRules.codeBlockSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            link: MarkdownFormattingRules.linkSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            wikiLink: MarkdownFormattingRules.wikiLinkSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            heading: MarkdownFormattingRules.headingSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            list: MarkdownFormattingRules.listSelectionState(
-                text: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            taskCheckbox: MarkdownTaskEditingRules.availability(
-                for: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
-            tableEdit: MarkdownTableEditingRules.availability(
-                for: state.sourceText,
-                selectedRange: state.selection.storageRange
-            ),
+            parsedDocument: state.parsedDocument,
             canUndo: canUndo,
             canRedo: canRedo
         )

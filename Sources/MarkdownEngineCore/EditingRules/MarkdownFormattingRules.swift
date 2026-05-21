@@ -730,7 +730,17 @@ public enum MarkdownFormattingRules {
     }
 
     public static func isSelectionBold(text: String, selectedRange: NSRange) -> Bool {
-        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+        isSelectionBold(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func isSelectionBold(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        enclosingNode(document: document, selectedRange: selectedRange) { kind in
             if case .strong = kind { return true }
             if case .strongEmphasis = kind { return true }
             return false
@@ -744,8 +754,25 @@ public enum MarkdownFormattingRules {
         MarkdownBoldSelectionState(isBold: isSelectionBold(text: text, selectedRange: selectedRange))
     }
 
+    public static func boldSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownBoldSelectionState {
+        MarkdownBoldSelectionState(isBold: isSelectionBold(document: document, selectedRange: selectedRange))
+    }
+
     public static func isSelectionItalic(text: String, selectedRange: NSRange) -> Bool {
-        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+        isSelectionItalic(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func isSelectionItalic(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        enclosingNode(document: document, selectedRange: selectedRange) { kind in
             if case .emphasis = kind { return true }
             if case .strongEmphasis = kind { return true }
             return false
@@ -759,8 +786,25 @@ public enum MarkdownFormattingRules {
         MarkdownItalicSelectionState(isItalic: isSelectionItalic(text: text, selectedRange: selectedRange))
     }
 
+    public static func italicSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownItalicSelectionState {
+        MarkdownItalicSelectionState(isItalic: isSelectionItalic(document: document, selectedRange: selectedRange))
+    }
+
     public static func isSelectionInlineCode(text: String, selectedRange: NSRange) -> Bool {
-        enclosingNode(text: text, selectedRange: selectedRange) { kind in
+        isSelectionInlineCode(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func isSelectionInlineCode(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        enclosingNode(document: document, selectedRange: selectedRange) { kind in
             if case .inlineCode = kind { return true }
             return false
         } != nil
@@ -773,15 +817,39 @@ public enum MarkdownFormattingRules {
         MarkdownInlineCodeSelectionState(isInlineCode: isSelectionInlineCode(text: text, selectedRange: selectedRange))
     }
 
+    public static func inlineCodeSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownInlineCodeSelectionState {
+        MarkdownInlineCodeSelectionState(isInlineCode: isSelectionInlineCode(document: document, selectedRange: selectedRange))
+    }
+
     public static func isSelectionCodeBlock(text: String, selectedRange: NSRange) -> Bool {
         codeBlockSelectionState(text: text, selectedRange: selectedRange).isCodeBlock
+    }
+
+    public static func isSelectionCodeBlock(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        codeBlockSelectionState(document: document, selectedRange: selectedRange).isCodeBlock
     }
 
     public static func codeBlockSelectionState(
         text: String,
         selectedRange: NSRange
     ) -> MarkdownCodeBlockSelectionState {
-        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+        codeBlockSelectionState(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func codeBlockSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownCodeBlockSelectionState {
+        guard let node = enclosingNode(document: document, selectedRange: selectedRange, matches: { kind in
             if case .codeBlock = kind { return true }
             return false
         }) else {
@@ -803,12 +871,29 @@ public enum MarkdownFormattingRules {
         linkSelectionState(text: text, selectedRange: selectedRange).isLink
     }
 
+    public static func isSelectionLink(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        linkSelectionState(document: document, selectedRange: selectedRange).isLink
+    }
+
     public static func linkSelectionState(
         text: String,
         selectedRange: NSRange
     ) -> MarkdownLinkSelectionState {
-        let nsText = text as NSString
-        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+        linkSelectionState(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func linkSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownLinkSelectionState {
+        let nsText = document.text as NSString
+        guard let node = enclosingNode(document: document, selectedRange: selectedRange, matches: { kind in
             if case .link = kind { return true }
             return false
         }),
@@ -827,12 +912,29 @@ public enum MarkdownFormattingRules {
         wikiLinkSelectionState(text: text, selectedRange: selectedRange).isWikiLink
     }
 
+    public static func isSelectionWikiLink(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        wikiLinkSelectionState(document: document, selectedRange: selectedRange).isWikiLink
+    }
+
     public static func wikiLinkSelectionState(
         text: String,
         selectedRange: NSRange
     ) -> MarkdownWikiLinkSelectionState {
-        let nsText = text as NSString
-        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+        wikiLinkSelectionState(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func wikiLinkSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownWikiLinkSelectionState {
+        let nsText = document.text as NSString
+        guard let node = enclosingNode(document: document, selectedRange: selectedRange, matches: { kind in
             if case .wikiLink = kind { return true }
             return false
         }),
@@ -851,18 +953,37 @@ public enum MarkdownFormattingRules {
         return headingSelectionState(text: text, selectedRange: selectedRange).level == clampedLevel
     }
 
+    public static func isSelectionHeading(
+        level: Int,
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        let clampedLevel = max(1, min(level, 6))
+        return headingSelectionState(document: document, selectedRange: selectedRange).level == clampedLevel
+    }
+
     public static func headingSelectionState(
         text: String,
         selectedRange: NSRange
     ) -> MarkdownHeadingSelectionState {
-        let nsText = text as NSString
+        headingSelectionState(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func headingSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownHeadingSelectionState {
+        let nsText = document.text as NSString
         guard selectedRange.location >= 0,
               selectedRange.location <= nsText.length,
               selectedRange.length >= 0,
               NSMaxRange(selectedRange) <= nsText.length else {
             return .body
         }
-        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+        guard let node = enclosingNode(document: document, selectedRange: selectedRange, matches: { kind in
             if case .heading = kind { return true }
             return false
         }),
@@ -876,18 +997,35 @@ public enum MarkdownFormattingRules {
         listSelectionState(text: text, selectedRange: selectedRange).isList
     }
 
+    public static func isSelectionList(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        listSelectionState(document: document, selectedRange: selectedRange).isList
+    }
+
     public static func listSelectionState(
         text: String,
         selectedRange: NSRange
     ) -> MarkdownListSelectionState {
-        let nsText = text as NSString
+        listSelectionState(
+            document: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func listSelectionState(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownListSelectionState {
+        let nsText = document.text as NSString
         guard selectedRange.location >= 0,
               selectedRange.location <= nsText.length,
               selectedRange.length >= 0,
               NSMaxRange(selectedRange) <= nsText.length else {
             return .none
         }
-        guard let node = enclosingNode(text: text, selectedRange: selectedRange, matches: { kind in
+        guard let node = enclosingNode(document: document, selectedRange: selectedRange, matches: { kind in
             if case .listItem = kind { return true }
             return false
         }),
@@ -979,6 +1117,33 @@ public enum MarkdownFormattingRules {
         selectedRange: NSRange,
         matches: (MarkdownMarkupKind) -> Bool
     ) -> MarkdownMarkupNode? {
+        enclosingNode(
+            text: text,
+            markup: MarkdownMarkupParser.parse(text),
+            selectedRange: selectedRange,
+            matches: matches
+        )
+    }
+
+    private static func enclosingNode(
+        document: MarkdownParsedDocument,
+        selectedRange: NSRange,
+        matches: (MarkdownMarkupKind) -> Bool
+    ) -> MarkdownMarkupNode? {
+        enclosingNode(
+            text: document.text,
+            markup: document.markup,
+            selectedRange: selectedRange,
+            matches: matches
+        )
+    }
+
+    private static func enclosingNode(
+        text: String,
+        markup: MarkdownMarkupNode,
+        selectedRange: NSRange,
+        matches: (MarkdownMarkupKind) -> Bool
+    ) -> MarkdownMarkupNode? {
         let nsText = text as NSString
         guard selectedRange.location >= 0,
               selectedRange.location <= nsText.length,
@@ -987,8 +1152,7 @@ public enum MarkdownFormattingRules {
             return nil
         }
 
-        return MarkdownMarkupParser.parse(text)
-            .descendants(includingSelf: true)
+        return markup.descendants(includingSelf: true)
             .filter { node in
                 matches(node.kind)
                     && selectedRange.location >= node.range.location

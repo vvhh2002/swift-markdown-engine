@@ -67,9 +67,14 @@ public enum MarkdownTokenizer {
     public static func markdownImageRequest(
         from token: MarkdownToken,
         in text: String,
-        tokens precomputedTokens: [MarkdownToken]? = nil
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        document precomputedDocument: MarkdownParsedDocument? = nil
     ) -> MarkdownImageRequest? {
-        let markup = MarkdownParsedDocument.parse(text).markup
+        let markup = MarkdownDocumentQuery.document(
+            text: text,
+            tokens: precomputedTokens,
+            document: precomputedDocument
+        ).markup
         guard let node = markup.descendants(includingSelf: true).first(where: {
             $0.kind == .image && $0.range == token.range
         }) else {
@@ -80,9 +85,15 @@ public enum MarkdownTokenizer {
 
     public static func linkReferenceDefinition(
         from token: MarkdownToken,
-        in text: String
+        in text: String,
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        document precomputedDocument: MarkdownParsedDocument? = nil
     ) -> MarkdownLinkReferenceDefinition? {
-        let markup = MarkdownParsedDocument.parse(text).markup
+        let markup = MarkdownDocumentQuery.document(
+            text: text,
+            tokens: precomputedTokens,
+            document: precomputedDocument
+        ).markup
         return markup.descendants(includingSelf: true).first {
             if case .linkReferenceDefinition = $0.kind {
                 return $0.range == token.range

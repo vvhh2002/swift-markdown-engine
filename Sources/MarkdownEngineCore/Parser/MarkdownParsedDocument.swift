@@ -9,26 +9,40 @@ import Foundation
 
 enum MarkdownParsedDocumentMemo {
     private static let lock = NSLock()
-    private static var text: String?
-    private static var tokens: [MarkdownToken]?
-    private static var document: MarkdownParsedDocument?
+    private static let capacity = 4
+    private static var documents: [String: MarkdownParsedDocument] = [:]
+    private static var recency: [String] = []
 
     static func store(_ parsedDocument: MarkdownParsedDocument) {
         lock.lock()
-        text = parsedDocument.text
-        tokens = parsedDocument.tokens
-        document = parsedDocument
+        documents[parsedDocument.text] = parsedDocument
+        promote(parsedDocument.text)
+        trim()
         lock.unlock()
     }
 
-    static func document(for sourceText: String, tokens precomputedTokens: [MarkdownToken]) -> MarkdownParsedDocument? {
+    static func document(for sourceText: String) -> MarkdownParsedDocument? {
         lock.lock()
         defer { lock.unlock() }
-        guard text == sourceText,
-              tokens == precomputedTokens else {
+        guard let document = documents[sourceText] else {
             return nil
         }
+        promote(sourceText)
         return document
+    }
+
+    private static func promote(_ sourceText: String) {
+        if let index = recency.firstIndex(of: sourceText) {
+            recency.remove(at: index)
+        }
+        recency.append(sourceText)
+    }
+
+    private static func trim() {
+        while recency.count > capacity {
+            let expired = recency.removeFirst()
+            documents[expired] = nil
+        }
     }
 }
 
@@ -63,7 +77,7 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
     }
 
     public static func parse(_ text: String, tokens precomputedTokens: [MarkdownToken]) -> MarkdownParsedDocument {
-        if let document = MarkdownParsedDocumentMemo.document(for: text, tokens: precomputedTokens) {
+        if let document = MarkdownParsedDocumentMemo.document(for: text) {
             return document
         }
 
@@ -159,9 +173,13 @@ public enum MarkdownDocumentQuery {
         tokens precomputedTokens: [MarkdownToken]? = nil,
         document precomputedDocument: MarkdownParsedDocument? = nil
     ) -> MarkdownParsedDocument {
-        precomputedDocument
-            ?? precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(text)
+        if let precomputedDocument, precomputedDocument.text == text {
+            return precomputedDocument
+        }
+        if let precomputedTokens {
+            return MarkdownParsedDocument.parse(text, tokens: precomputedTokens)
+        }
+        return MarkdownParsedDocument.parse(text)
     }
 
     public static func snapshot(

@@ -274,6 +274,8 @@ struct MarkdownEngineCoreTests {
             packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
         ]
         let forbiddenPatterns = [
+            "parsedDocumentCache",
+            "ParsedDocumentCache",
             "cachedParsedDocument",
             "cachedParsedText"
         ]
@@ -323,6 +325,20 @@ struct MarkdownEngineCoreTests {
         }
 
         #expect(offendingFiles.isEmpty)
+    }
+
+    @Test func appKitWysiwygInputUsesDefaultScopedRestyling() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let textDelegate = packageRoot.appendingPathComponent(
+            "Sources/MarkdownEngineAppKit/TextView/Coordinator/NativeTextViewCoordinator+TextDelegate.swift"
+        )
+        let contents = try String(contentsOf: textDelegate, encoding: .utf8)
+
+        #expect(contents.contains("let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg"))
+        #expect(!contents.contains("MarkdownStylingPerformanceRules.prefersScopedRestyling"))
     }
 
     @Test func uiKitAdapterDoesNotUseTextKit1LayoutAPIs() throws {
@@ -470,6 +486,26 @@ struct MarkdownEngineCoreTests {
         #expect(referencedRequest.source == "https://octodex.github.com/images/dojocat.jpg")
         #expect(referencedRequest.title == "The Dojocat")
         #expect(referencedRequest.referenceID == "id")
+
+        let parsed = MarkdownParsedDocument.parse(text)
+        let documentBackedRequest = try #require(MarkdownTokenizer.markdownImageRequest(
+            from: referenced,
+            in: text,
+            tokens: tokens,
+            document: parsed
+        ))
+        #expect(documentBackedRequest == referencedRequest)
+
+        let definition = try #require(definitions.first)
+        let referenceDefinition = try #require(MarkdownTokenizer.linkReferenceDefinition(
+            from: definition,
+            in: text,
+            tokens: tokens,
+            document: parsed
+        ))
+        #expect(referenceDefinition.id == "id")
+        #expect(referenceDefinition.destination == "https://octodex.github.com/images/dojocat.jpg")
+        #expect(referenceDefinition.title == "The Dojocat")
     }
 
     @Test func tokenizerParsesAsteriskUnderscoreEmphasisAndStrikethrough() throws {

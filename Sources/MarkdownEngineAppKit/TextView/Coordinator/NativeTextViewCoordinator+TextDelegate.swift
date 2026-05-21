@@ -181,10 +181,6 @@ extension NativeTextViewCoordinator {
         let latexTokens = parsed.latexTokens
         let blockLatexTokens = parsed.blockLatexTokens
         let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
-            && MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: parsed.document,
-                policy: configuration.coreConfiguration.performance
-            )
 
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: sourceSelectionRange,
@@ -314,10 +310,6 @@ extension NativeTextViewCoordinator {
         let blockLatexTokens = parsed.blockLatexTokens
         let nsText = tv.string as NSString
         let shouldUseScopedWYSIWYGRestyling = configuration.editingMode == .wysiwyg
-            && MarkdownStylingPerformanceRules.prefersScopedRestyling(
-                for: parsed.document,
-                policy: configuration.coreConfiguration.performance
-            )
 
         let prevActive = activeTokenIndices
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(

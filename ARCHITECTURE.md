@@ -122,6 +122,11 @@ The desired layers are:
   only affected ranges where possible. Platform-specific style passes that
   remain outside the base planner should be expressed as explicit render
   extensions.
+- **Parsed document ownership:** Core owns parsed-document caching and
+  snapshots. Platform adapters may pass a current `MarkdownParsedDocument` into
+  rendering, selection, table, and token-helper APIs, but they must not keep
+  their own parsed-document caches or rebuild markup on hot paths when a
+  snapshot is available.
 - **IME composition boundary:** marked text / composition state should live at
   the platform-adapter boundary. Intermediate composition updates should not
   commit document transactions; only committed text should enter the transaction
@@ -180,8 +185,12 @@ loop is stable.
   ranges or `EditorRenderInvalidation` when the text itself is unchanged, and
   AppKit session results derive paragraph restyle candidates from
   `EditorRenderPatch` instead of restyling the whole document by default.
-  `EditorRenderExtension` can add semantic overlay/layout/attribute layers to a
-  render plan without giving platform code ownership of document state.
+  AppKit WYSIWYG typing and selection restyles now default to scoped paragraph
+  work for ordinary edits; whole-document styling is reserved for structural
+  display refreshes such as code-fence or active source-block projection
+  changes. `EditorRenderExtension` can add semantic overlay/layout/attribute
+  layers to a render plan without giving platform code ownership of document
+  state.
 - Phase 6 is in place through `EditorCompositionState`; IME marked text updates
   stay outside committed transaction history until committed input is applied.
   The core command model supports begin, update, commit, cancel, and clear
@@ -196,6 +205,12 @@ loop is stable.
   them through `EditorSession`; the session turns eligible edits into operation
   batches. Platform text controls are render targets that receive the resulting
   display state through `AppKitRenderAdapter` or `UIKitRenderAdapter`.
+- Parsed-document reuse is in place for the editor hot paths. `EditorSession`
+  exposes the current parsed document through `EditorState` and
+  `EditorViewSnapshot`; selection context, task checkbox availability, table
+  toolbar state, and tokenizer image/reference helpers accept that document
+  instead of reparsing source text. The small global parsed-document memo is a
+  fallback for adjacent token-to-document calls, not a platform cache.
 - Architecture tests now enforce both the core import boundary and the platform
   write boundary: non-adapter AppKit/UIKit files must not directly call
   `textStorage.replaceCharacters`, assign document text into native text views,

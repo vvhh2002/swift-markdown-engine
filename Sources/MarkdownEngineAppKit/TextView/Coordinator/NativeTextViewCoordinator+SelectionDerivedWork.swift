@@ -108,50 +108,10 @@ extension NativeTextViewCoordinator {
     private static func makeSelectionDerivedResult(
         from snapshot: SelectionDerivedSnapshot
     ) -> SelectionDerivedResult {
-        let selectionRange = snapshot.selection.storageRange
-        let sourceText = snapshot.sourceText
-        let selectionContext = EditorSelectionContext(
+        let parsedDocument = snapshot.parsed.document
+        let selectionContext = EditorSelectionContext.make(
             selection: snapshot.selection,
-            bold: MarkdownFormattingRules.boldSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            italic: MarkdownFormattingRules.italicSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            inlineCode: MarkdownFormattingRules.inlineCodeSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            codeBlock: MarkdownFormattingRules.codeBlockSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            link: MarkdownFormattingRules.linkSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            wikiLink: MarkdownFormattingRules.wikiLinkSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            heading: MarkdownFormattingRules.headingSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            list: MarkdownFormattingRules.listSelectionState(
-                text: sourceText,
-                selectedRange: selectionRange
-            ),
-            taskCheckbox: MarkdownTaskEditingRules.availability(
-                for: sourceText,
-                selectedRange: selectionRange
-            ),
-            tableEdit: MarkdownTableEditingRules.availability(
-                for: sourceText,
-                selectedRange: selectionRange
-            ),
+            parsedDocument: parsedDocument,
             canUndo: snapshot.canUndo,
             canRedo: snapshot.canRedo
         )
@@ -296,18 +256,21 @@ extension NativeTextViewCoordinator {
             sourceText: snapshot.sourceText,
             displayText: snapshot.displayText,
             displayState: snapshot.displayState,
-            storageSelection: snapshot.selection.storageRange
+            storageSelection: snapshot.selection.storageRange,
+            parsedDocument: snapshot.parsed.document
         )
     }
 
     func updateTableSelection(textView: NSTextView) {
         let sourceText = styleSourceText(for: textView.string)
+        let parsed = parsedDocument(for: sourceText)
         let storageSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
         guard let candidate = Self.makeTableSelectionCandidate(
             sourceText: sourceText,
             displayText: textView.string,
             displayState: displayState,
-            storageSelection: storageSelection
+            storageSelection: storageSelection,
+            parsedDocument: parsed.document
         ) else {
             onTableSelectionChange?(nil)
             return
@@ -322,10 +285,15 @@ extension NativeTextViewCoordinator {
         sourceText: String,
         displayText: String,
         displayState: MarkdownDisplayState?,
-        storageSelection: NSRange
+        storageSelection: NSRange,
+        parsedDocument: MarkdownParsedDocument? = nil
     ) -> TableSelectionCandidate? {
+        let document = MarkdownDocumentQuery.document(
+            text: sourceText,
+            document: parsedDocument
+        )
         guard let context = MarkdownTableEditingRules.context(
-            for: sourceText,
+            in: document,
             selectedRange: storageSelection
         ) else {
             return nil

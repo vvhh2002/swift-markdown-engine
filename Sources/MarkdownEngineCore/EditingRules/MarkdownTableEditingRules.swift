@@ -120,12 +120,22 @@ public enum MarkdownTableEditingRules {
         for text: String,
         selectedRange: NSRange
     ) -> MarkdownTableEditAvailability {
-        let nsText = text as NSString
+        availability(
+            in: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func availability(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownTableEditAvailability {
+        let nsText = document.text as NSString
         guard selectedRange.location >= 0,
               selectedRange.location <= nsText.length,
               selectedRange.length >= 0,
               NSMaxRange(selectedRange) <= nsText.length,
-              let located = locatedCell(for: text, selectedRange: selectedRange) else {
+              let located = locatedCell(in: document, selectedRange: selectedRange) else {
             return .none
         }
 
@@ -235,7 +245,17 @@ public enum MarkdownTableEditingRules {
         for text: String,
         selectedRange: NSRange
     ) -> MarkdownTableEditContext? {
-        guard let located = locatedCell(for: text, selectedRange: selectedRange) else {
+        context(
+            in: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func context(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownTableEditContext? {
+        guard let located = locatedCell(in: document, selectedRange: selectedRange) else {
             return nil
         }
         let columnCount = max(
@@ -254,7 +274,7 @@ public enum MarkdownTableEditingRules {
             selectedRowIndex: located.cell.rowIndex,
             selectedColumnIndex: located.cell.columnIndex,
             currentColumnAlignment: alignment,
-            availability: availability(for: text, selectedRange: selectedRange)
+            availability: availability(in: document, selectedRange: selectedRange)
         )
     }
 
@@ -833,9 +853,28 @@ public enum MarkdownTableEditingRules {
     }
 
     private static func locatedCell(for text: String, selectedRange: NSRange) -> LocatedCell? {
-        let document = MarkdownMarkupParser.parse(text)
+        locatedCell(
+            in: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    private static func locatedCell(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> LocatedCell? {
+        locatedCell(
+            markup: document.markup,
+            selectedRange: selectedRange
+        )
+    }
+
+    private static func locatedCell(
+        markup: MarkdownMarkupNode,
+        selectedRange: NSRange
+    ) -> LocatedCell? {
         var fallback: LocatedCell?
-        for node in document.descendants(includingSelf: true) {
+        for node in markup.descendants(includingSelf: true) {
             guard let structure = tableStructure(from: node) else {
                 continue
             }

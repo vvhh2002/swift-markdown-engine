@@ -28,7 +28,17 @@ public enum MarkdownTaskEditingRules {
         for text: String,
         selectedRange: NSRange
     ) -> MarkdownTaskCheckboxAvailability {
-        guard let item = taskListItem(for: text, selectedRange: selectedRange) else {
+        availability(
+            in: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    public static func availability(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownTaskCheckboxAvailability {
+        guard let item = taskListItem(in: document, selectedRange: selectedRange) else {
             return .none
         }
         return MarkdownTaskCheckboxAvailability(canToggle: true, isChecked: item.checked)
@@ -57,6 +67,28 @@ public enum MarkdownTaskEditingRules {
         for text: String,
         selectedRange: NSRange
     ) -> MarkdownTaskListItem? {
+        taskListItem(
+            in: MarkdownParsedDocument.parse(text),
+            selectedRange: selectedRange
+        )
+    }
+
+    private static func taskListItem(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownTaskListItem? {
+        taskListItem(
+            text: document.text,
+            markup: document.markup,
+            selectedRange: selectedRange
+        )
+    }
+
+    private static func taskListItem(
+        text: String,
+        markup: MarkdownMarkupNode,
+        selectedRange: NSRange
+    ) -> MarkdownTaskListItem? {
         let nsText = text as NSString
         guard selectedRange.location >= 0,
               selectedRange.location <= nsText.length,
@@ -65,8 +97,7 @@ public enum MarkdownTaskEditingRules {
             return nil
         }
 
-        let document = MarkdownMarkupParser.parse(text)
-        for node in document.descendants(includingSelf: true) {
+        for node in markup.descendants(includingSelf: true) {
             guard case .listItem(_, _, let indentLevel, let checked) = node.kind,
                   let checked,
                   let checkboxRange = node.markerRanges.last,
