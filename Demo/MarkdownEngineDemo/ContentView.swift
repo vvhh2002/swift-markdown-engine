@@ -788,6 +788,7 @@ private enum DemoMarkdownFixture {
     static let editorConfiguration: MarkdownEditorConfiguration = {
         var configuration = MarkdownEditorConfiguration.default
         configuration.editingMode = .wysiwyg
+        configuration.sourcePreviews = .all
         configuration.textInsets = TextInsets(horizontal: 24, vertical: 22)
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
@@ -883,6 +884,128 @@ private enum DemoMarkdownFixture {
       A[Demo] --> B[Rendered placeholder]
     ```
     """
+
+    static func typoraRepresentativeDocument(for identifier: String) -> String? {
+        switch identifier {
+        case "markdown-test":
+            return """
+            # Typora Fixture: Markdown Test
+
+            [toc]
+
+            **Markdown** was created by [John Gruber](https://daringfireball.net/).
+
+            ## Blocks
+
+            > Quote from a representative Typora sample.
+
+            - [ ] Open task
+            - [x] Done task
+
+            ```swift
+            let sample = "typora"
+            print(sample)
+            ```
+
+            $$
+            a^2 + b^2 = c^2
+            $$
+            """
+        case "markdown-format-cjk":
+            return """
+            ---
+            title: YAML Front Matter
+            typora-root-url: https://static.example.com/assets
+            ---
+
+            # Typora Fixture: Markdown Format CJK
+
+            CJK probe: 标题与图片
+
+            [TOC]
+
+            ~~Deleted text~~ and **bold text**.
+
+            ![Editor logo](/images/logos/editormd-logo-180x180.png)
+
+            <img src="https://example.com/editor-md.png" style="zoom:50%" />
+            """
+        case "markdown-reference":
+            return """
+            # Typora Fixture: Markdown Reference
+
+            See [Markdown syntax](https://daringfireball.net/projects/markdown/syntax).
+
+            ## Table
+
+            | Left | Right |
+            | :--- | ----: |
+            | alpha | 100 |
+
+            ## Footnote
+
+            Footnote probe[^note].
+
+            [^note]: Representative footnote body.
+
+            Inline `code` and ==highlight==.
+            """
+        case "table-editing":
+            return """
+            # Typora Fixture: Table Editing
+
+            First Header | Second Header
+            ------------ | -------------
+            Content from cell 1 | Content from cell 2
+            Content in the first column | Content in the second column
+
+            | Default | Left  | Right | Center |
+            | ------- | :---- | ----: | :----: |
+            | cell1   | cell2 | cell3 | cell4  |
+
+            | Style | Value |
+            | --- | --- |
+            | **Bold** | [Link](https://example.com) |
+            """
+        case "draw-diagrams":
+            return """
+            # Typora Fixture: Draw Diagrams
+
+            ```sequence
+            Alice->Bob: Hello Bob
+            Bob-->Alice: Good thanks
+            ```
+
+            ```flow
+            st=>start: Start
+            op=>operation: Operation
+            st->op
+            ```
+
+            ```mermaid
+            graph LR
+              A[Hard edge] --> B(Round edge)
+            ```
+            """
+        case "use-images":
+            return """
+            ---
+            typora-root-url: https://static.example.com/assets
+            typora-copy-images-to: ./img
+            ---
+
+            # Typora Fixture: Use Images
+
+            ![Local image](/blog/img/test.png "Local image")
+
+            <img src="https://example.com/upload.gif" style="zoom:50%" />
+
+            [Image setup](https://support.typora.io/Images/)
+            """
+        default:
+            return nil
+        }
+    }
 
     static let codeBlockClickDocument = """
     Before code block
@@ -1101,6 +1224,10 @@ private enum DemoMarkdownFixture {
         }
         if arguments.contains("--ui-testing-empty-line-input") {
             return (emptyLineInputDocument, "Empty Line Input Fixture")
+        }
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-typora-fixture="),
+           let document = typoraRepresentativeDocument(for: identifier) {
+            return (document, "Typora Fixture \(identifier)")
         }
         if arguments.contains("--ui-testing-empty-line-between-elements-input") {
             let beforeIdentifier = argumentValue(

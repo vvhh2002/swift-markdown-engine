@@ -8,18 +8,24 @@
 import Foundation
 
 public enum MarkdownTokenizer {
-    public static func parseTokens(in text: String) -> [MarkdownToken] {
-        MarkdownParsedDocument.parse(text).tokens
+    public static func parseTokens(
+        in text: String,
+        configuration: MarkdownCoreConfiguration = .default
+    ) -> [MarkdownToken] {
+        MarkdownParsedDocument.parse(text, configuration: configuration).tokens
     }
 
-    public static func parseEmphasisTokens(in text: String) -> [MarkdownToken] {
-        parseTokens(in: text).filter {
+    public static func parseEmphasisTokens(
+        in text: String,
+        configuration: MarkdownCoreConfiguration = .default
+    ) -> [MarkdownToken] {
+        parseTokens(in: text, configuration: configuration).filter {
             $0.kind == .italic || $0.kind == .bold || $0.kind == .boldItalic
         }
     }
 
     public static func extractLanguage(from token: MarkdownToken, in text: String) -> String? {
-        guard token.kind.isFencedCodeBlock,
+        guard token.kind.isFencedCodeBlock || token.kind == .blockLatex,
               let openingMarker = token.markerRanges.first,
               openingMarker.length > 4 else { return nil }
 
@@ -51,7 +57,7 @@ public enum MarkdownTokenizer {
         let normalized = language
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return normalized == "mermaid" || normalized == "mmd"
+        return ["mermaid", "mmd", "flow", "sequence", "seq"].contains(normalized)
     }
 
     public static func blockQuoteLevel(from token: MarkdownToken, in text: String) -> Int? {
@@ -76,7 +82,7 @@ public enum MarkdownTokenizer {
             document: precomputedDocument
         ).markup
         guard let node = markup.descendants(includingSelf: true).first(where: {
-            $0.kind == .image && $0.range == token.range
+            ($0.kind == .image || $0.kind == .htmlImage) && $0.range == token.range
         }) else {
             return nil
         }

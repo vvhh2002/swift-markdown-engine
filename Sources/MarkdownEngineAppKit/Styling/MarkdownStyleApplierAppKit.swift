@@ -12,6 +12,8 @@ import MarkdownEngineCore
 public typealias AppKitTheme = MarkdownEditorTheme
 
 public enum MarkdownStyleApplierAppKit {
+    private static let sourcePreviewContentTopPadding: CGFloat = 18
+
     public static func attributes(
         for plans: [StyledRangePlan],
         baseFont: NSFont,
@@ -60,7 +62,8 @@ public enum MarkdownStyleApplierAppKit {
                 var firstAttributes = attrs
                 firstAttributes.merge(attachment) { _, new in new }
                 let firstRange = NSRange(location: plan.range.location, length: 1)
-                guard plan.range.length > 1 else {
+                guard plan.range.length > 1,
+                      !containsSourcePreviewAttachment(plan.styles) else {
                     return firstAttributes.isEmpty ? [] : [(firstRange, firstAttributes)]
                 }
                 let hiddenRange = NSRange(location: plan.range.location + 1, length: plan.range.length - 1)
@@ -117,6 +120,10 @@ public enum MarkdownStyleApplierAppKit {
                 }
             case .codeBlockBackground:
                 attrs[.backgroundColor] = codeBackgroundColor
+            case .sourcePreviewContainer:
+                attrs[.markdownSourcePreviewContainer] = true
+            case .sourcePreviewContent:
+                applySourcePreviewContentIndent(to: &attrs)
             case .font(let role):
                 attrs[.font] = font(
                     for: role,
@@ -143,10 +150,22 @@ public enum MarkdownStyleApplierAppKit {
                     attrs[.blockQuoteLevel] = max(level, 1)
                     attrs[.blockQuoteBarColor] = configuration.theme.mutedText
                 }
+                if case .callout(_, let level) = role {
+                    attrs[.blockQuoteLevel] = max(level, 1)
+                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                }
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
                     attrs[.foregroundColor] = NSColor.clear
+                    attrs[.spellingState] = 0
+                }
+                if case .sourcePreviewLabel(let label) = role {
+                    attrs[.markdownSourcePreviewLabel] = label
+                    attrs[.font] = NSFont.systemFont(ofSize: 0.1)
+                    attrs[.foregroundColor] = NSColor.clear
+                    attrs[.backgroundColor] = NSColor.clear
+                    attrs[.paragraphStyle] = sourcePreviewLabelParagraphStyle(baseFont: baseFont)
                     attrs[.spellingState] = 0
                 }
             case .table(let role):
@@ -193,6 +212,18 @@ public enum MarkdownStyleApplierAppKit {
             case .strikethrough:
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 attrs[.strikethroughColor] = configuration.theme.strikethroughColor
+            case .underline:
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            case .highlight:
+                attrs[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.35)
+            case .abbreviation:
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+            case .subscriptText:
+                attrs[.baselineOffset] = -baseFont.pointSize * 0.22
+                attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
+            case .superscriptText:
+                attrs[.baselineOffset] = baseFont.pointSize * 0.34
+                attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
             case .spellingSuppressed:
                 attrs[.spellingState] = 0
             case .syntaxToken(let kind):
@@ -216,8 +247,17 @@ public enum MarkdownStyleApplierAppKit {
         for style in styles {
             guard case .imageAttachment(let role) = style else { continue }
             switch role {
-            case .taskCheckbox, .latexInline, .latexBlock:
+            case .taskCheckbox, .latexInline, .latexBlock, .htmlMedia, .sourcePreviewLabel:
                 continue
+            case .sourcePreview(let request):
+                guard let attributes = sourcePreviewAttachmentAttributes(
+                    for: request,
+                    baseFont: baseFont,
+                    configuration: configuration
+                ) else {
+                    continue
+                }
+                return attributes
             case .embeddedImage(let reference):
                 guard range.length == 1,
                       let image = configuration.services.images.image(for: reference) else {
@@ -250,6 +290,69 @@ public enum MarkdownStyleApplierAppKit {
         }
 
         return nil
+    }
+
+    private static func sourcePreviewAttachmentAttributes(
+        for request: MarkdownSourcePreviewRequest,
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> [NSAttributedString.Key: Any]? {
+        switch request.kind {
+        case .markdownImage(let imageRequest):
+            guard let image = configuration.services.images.image(for: imageRequest) else { return nil }
+            return attachmentAttributes(
+                image: image,
+                requestedWidth: nil,
+                baseFont: baseFont,
+                configuration: configuration
+            )
+        case .embeddedImage(let reference):
+            guard let image = configuration.services.images.image(for: reference) else { return nil }
+            return attachmentAttributes(
+                image: image,
+                requestedWidth: reference.requestedWidth,
+                baseFont: baseFont,
+                configuration: configuration
+            )
+        case .mermaidDiagram(let diagram):
+            guard let result = configuration.services.diagrams.render(
+                diagram: diagram,
+                theme: configuration.theme
+            ) else {
+                return nil
+            }
+            return attachmentAttributes(image: result.image, bounds: CGRect(origin: .zero, size: result.size))
+        case .latexBlock(let source), .latexInline(let source):
+            guard !source.isEmpty,
+                  let result = configuration.services.latex.render(
+                    latex: source,
+                    fontSize: baseFont.pointSize,
+                    theme: configuration.theme
+                  ) else {
+                return nil
+            }
+            return attachmentAttributes(
+                image: result.image,
+                bounds: CGRect(
+                    x: 0,
+                    y: result.baselineOffset,
+                    width: result.size.width,
+                    height: result.size.height
+                )
+            )
+        case .htmlMedia, .table, .htmlBlock, .htmlInline:
+            return nil
+        }
+    }
+
+    private static func containsSourcePreviewAttachment(_ styles: [MarkdownStyleValue]) -> Bool {
+        styles.contains { style in
+            if case .imageAttachment(let role) = style,
+               case .sourcePreview = role {
+                return true
+            }
+            return false
+        }
     }
 
     private static func attachmentAttributes(
@@ -373,7 +476,7 @@ public enum MarkdownStyleApplierAppKit {
             style.tailIndent = -configuration.codeBlock.horizontalIndent
             style.minimumLineHeight = lineHeight
             style.maximumLineHeight = lineHeight
-        case .blockQuote(let level):
+        case .blockQuote(let level), .callout(_, let level):
             let indent = CGFloat(max(level, 1)) * configuration.blockQuote.indentPerLevel
             let lineHeight = configuration.paragraph.resolvedLineHeight(
                 baseLineHeight: baseLineHeight,
@@ -409,6 +512,24 @@ public enum MarkdownStyleApplierAppKit {
         guard indentLevel > 0 else { return 0 }
         let visibleIndent = String(repeating: "  ", count: indentLevel) as NSString
         return visibleIndent.size(withAttributes: [.font: baseFont]).width
+    }
+
+    private static func applySourcePreviewContentIndent(to attrs: inout [NSAttributedString.Key: Any]) {
+        let style = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+            ?? NSMutableParagraphStyle()
+        let indent: CGFloat = 24
+        style.firstLineHeadIndent += indent
+        style.headIndent += indent
+        attrs[.paragraphStyle] = style
+    }
+
+    private static func sourcePreviewLabelParagraphStyle(baseFont: NSFont) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let lineHeight = max(ceil(baseFont.ascender - baseFont.descender + baseFont.leading), 30)
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        style.paragraphSpacing = sourcePreviewContentTopPadding
+        return style
     }
 
     private static func horizontalRuleParagraphStyle(

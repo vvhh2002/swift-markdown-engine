@@ -225,7 +225,7 @@ enum MarkdownStyler {
             defaultParagraphSpacing: baseParagraphSpacing,
             configuration: configuration
         )
-        if displayState?.mode == .wysiwyg {
+        if displayState?.mode == .wysiwyg || displayState?.containsSourcePreviews == true {
             return result
         }
         result += styleHeadings(ctx)

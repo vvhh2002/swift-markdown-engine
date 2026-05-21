@@ -214,12 +214,10 @@ final class NativeTextView: NSTextView {
         guard let safeRange = sanitizedQueryRange(charRange) else {
             return superCompletions(forPartialWordRange: charRange, indexOfSelectedItem: index)
         }
-        let nsText = string as NSString
-        let context = MarkdownCompletionContext(
+        let context = MarkdownCompletionContext.make(
             text: string,
             selectedRange: selectedRange(),
-            partialWordRange: safeRange,
-            partialWord: nsText.substring(with: safeRange)
+            partialWordRange: safeRange
         )
         let completions = configuration.services.completions.completions(for: context)
         guard !completions.isEmpty else {

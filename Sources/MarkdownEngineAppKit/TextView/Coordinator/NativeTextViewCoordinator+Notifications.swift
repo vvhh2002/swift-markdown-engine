@@ -281,6 +281,8 @@ extension NativeTextViewCoordinator {
         switch command {
         case .insertTable:
             return "Insert Table"
+        case .showSource:
+            return "Show Table Source"
         case .insertRowAbove, .insertRowBelow:
             return "Insert Table Row"
         case .deleteRow:

@@ -27,7 +27,7 @@ public extension MarkdownMarkupNode {
         if case .codeBlock(let language) = kind {
             return language
         }
-        guard kind == .mermaidBlock || kind == .codeBlock(language: nil),
+        guard kind == .mermaidBlock || kind == .latexBlock || kind == .codeBlock(language: nil),
               let openingMarker = markerRanges.first,
               Self.isValid(openingMarker, in: sourceText),
               openingMarker.length > 4 else { return nil }
@@ -39,23 +39,91 @@ public extension MarkdownMarkupNode {
         return language.isEmpty ? nil : language
     }
 
-    func markdownLinkURL(in sourceText: String) -> URL? {
+    func markdownLinkURL(in sourceText: String, markup: MarkdownMarkupNode? = nil) -> URL? {
+        guard let destination = markdownLinkDestination(in: sourceText, markup: markup) else { return nil }
+        return Self.markdownURL(from: destination)
+    }
+
+    func markdownLinkDestination(in sourceText: String, markup: MarkdownMarkupNode? = nil) -> String? {
         guard kind == .link, Self.isValid(range, in: sourceText) else { return nil }
-        let raw = (sourceText as NSString).substring(with: range)
-        guard let urlStart = raw.firstIndex(of: "("),
-              let urlEnd = raw.lastIndex(of: ")") else { return nil }
-        let rawURL = String(raw[raw.index(after: urlStart)..<urlEnd])
-        let urlCandidate = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
-        return URL(string: urlCandidate)
+        let nsText = sourceText as NSString
+        let raw = nsText.substring(with: range)
+        let displayText = contentRange.flatMap { contentRange -> String? in
+            guard Self.isValid(contentRange, in: sourceText) else { return nil }
+            return nsText.substring(with: contentRange)
+        } ?? ""
+
+        if let inlineDestination = Self.markdownInlineLinkDestination(fromRawLink: raw) {
+            return inlineDestination
+        }
+
+        if raw.hasPrefix("<"),
+           raw.hasSuffix(">"),
+           let contentRange,
+           Self.isValid(contentRange, in: sourceText) {
+            return nsText.substring(with: contentRange)
+        }
+
+        if let referenceID = Self.markdownLinkReferenceID(fromRawLink: raw, displayText: displayText),
+           let markup {
+            let definitions = markup.linkReferenceDefinitions(in: sourceText)
+            if let definition = definitions[Self.normalizedReferenceID(referenceID)] {
+                return definition.destination
+            }
+        }
+
+        guard markerRanges.isEmpty else { return nil }
+        return raw
+    }
+
+    func htmlEntityDecodedText(in sourceText: String) -> String? {
+        guard kind == .htmlEntity,
+              Self.isValid(range, in: sourceText) else {
+            return nil
+        }
+        return Self.decodedHTMLEntity((sourceText as NSString).substring(with: range))
+    }
+
+    func emojiShortcode(in sourceText: String) -> String? {
+        guard kind == .emojiShortcode,
+              let contentRange,
+              Self.isValid(contentRange, in: sourceText) else {
+            return nil
+        }
+        return (sourceText as NSString).substring(with: contentRange)
+    }
+
+    func frontMatter(in sourceText: String) -> MarkdownFrontMatter? {
+        let frontMatterNode = descendants(includingSelf: true).first { $0.kind == .yamlFrontMatter }
+        guard let frontMatterNode,
+              let contentRange = frontMatterNode.contentRange,
+              Self.isValid(contentRange, in: sourceText) else {
+            return nil
+        }
+        let raw = (sourceText as NSString).substring(with: contentRange)
+        return MarkdownFrontMatter.parse(raw, sourceRange: frontMatterNode.range)
     }
 
     func markdownImageRequest(in sourceText: String, markup: MarkdownMarkupNode) -> MarkdownImageRequest? {
-        guard kind == .image,
+        guard kind == .image || kind == .htmlImage,
               let contentRange,
               Self.isValid(range, in: sourceText),
               Self.isValid(contentRange, in: sourceText) else { return nil }
         let nsText = sourceText as NSString
         let raw = nsText.substring(with: range)
+        let frontMatter = markup.frontMatter(in: sourceText)
+
+        if kind == .htmlImage {
+            let attributes = Self.htmlAttributes(in: raw)
+            guard let source = attributes["src"], !source.isEmpty else { return nil }
+            return MarkdownImageRequest(
+                altText: attributes["alt"] ?? "",
+                source: source,
+                title: attributes["title"],
+                frontMatter: frontMatter
+            )
+        }
+
         let altText = nsText.substring(with: contentRange)
 
         let inlineRange = (raw as NSString).range(of: #"\]\("#, options: .regularExpression)
@@ -70,7 +138,8 @@ public extension MarkdownMarkupNode {
             return MarkdownImageRequest(
                 altText: altText,
                 source: destination.source,
-                title: destination.title
+                title: destination.title,
+                frontMatter: frontMatter
             )
         }
 
@@ -81,8 +150,19 @@ public extension MarkdownMarkupNode {
             altText: altText,
             source: definition.destination,
             title: definition.title,
-            referenceID: referenceID
+            referenceID: referenceID,
+            frontMatter: frontMatter
         )
+    }
+
+    func htmlMediaRequest(in sourceText: String) -> MarkdownHTMLMediaRequest? {
+        guard case .htmlMedia(let kind) = self.kind,
+              Self.isValid(range, in: sourceText) else {
+            return nil
+        }
+        let attributes = Self.htmlAttributes(in: (sourceText as NSString).substring(with: range))
+        guard let source = attributes["src"], !source.isEmpty else { return nil }
+        return MarkdownHTMLMediaRequest(kind: kind, source: source, title: attributes["title"])
     }
 
     func linkReferenceDefinition(in sourceText: String) -> MarkdownLinkReferenceDefinition? {
@@ -152,6 +232,111 @@ public extension MarkdownMarkupNode {
         return id.isEmpty ? nil : id
     }
 
+    private static func decodedHTMLEntity(_ raw: String) -> String? {
+        let lowercased = raw.lowercased()
+        switch lowercased {
+        case "&amp;":
+            return "&"
+        case "&lt;":
+            return "<"
+        case "&gt;":
+            return ">"
+        case "&quot;":
+            return "\""
+        case "&apos;":
+            return "'"
+        case "&nbsp;":
+            return "\u{00A0}"
+        default:
+            break
+        }
+
+        if lowercased.hasPrefix("&#x"), lowercased.hasSuffix(";") {
+            let hex = String(lowercased.dropFirst(3).dropLast())
+            guard let value = UInt32(hex, radix: 16),
+                  let scalar = UnicodeScalar(value) else {
+                return nil
+            }
+            return String(Character(scalar))
+        }
+
+        if lowercased.hasPrefix("&#"), lowercased.hasSuffix(";") {
+            let decimal = String(lowercased.dropFirst(2).dropLast())
+            guard let value = UInt32(decimal, radix: 10),
+                  let scalar = UnicodeScalar(value) else {
+                return nil
+            }
+            return String(Character(scalar))
+        }
+
+        return nil
+    }
+
+    private static func markdownInlineLinkDestination(fromRawLink raw: String) -> String? {
+        let rawText = raw as NSString
+        let inlineRange = rawText.range(of: #"\]\("#, options: .regularExpression)
+        guard inlineRange.location != NSNotFound, raw.hasSuffix(")") else { return nil }
+        let destinationStart = inlineRange.location + inlineRange.length
+        let destinationLength = rawText.length - destinationStart - 1
+        guard destinationLength >= 0 else { return nil }
+        let rawDestination = rawText.substring(
+            with: NSRange(location: destinationStart, length: destinationLength)
+        )
+        return markdownDestinationAndTitle(from: rawDestination)?.source
+    }
+
+    private static func markdownLinkReferenceID(fromRawLink raw: String, displayText: String) -> String? {
+        guard raw.hasPrefix("["),
+              raw.hasSuffix("]") else {
+            return nil
+        }
+
+        if let separator = raw.range(of: "][", options: .backwards) {
+            let id = raw[separator.upperBound..<raw.index(before: raw.endIndex)]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty {
+                return id
+            }
+            let collapsedID = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return collapsedID.isEmpty ? nil : collapsedID
+        }
+
+        let shortcutID = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return shortcutID.isEmpty ? nil : shortcutID
+    }
+
+    private static func markdownURL(from source: String) -> URL? {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let internalURL = MarkdownInternalLinkTarget.url(for: trimmed) {
+            return internalURL
+        }
+        if isEmailAddress(trimmed), !hasURLScheme(trimmed) {
+            return URL(string: "mailto:\(trimmed)")
+        }
+        if trimmed.lowercased().hasPrefix("www.") {
+            return URL(string: "https://\(trimmed)")
+        }
+        if hasURLScheme(trimmed) {
+            return URL(string: trimmed)
+        }
+        return URL(string: "https://\(trimmed)")
+    }
+
+    private static func hasURLScheme(_ source: String) -> Bool {
+        source.range(
+            of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private static func isEmailAddress(_ source: String) -> Bool {
+        source.range(
+            of: #"^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$"#,
+            options: [.caseInsensitive, .regularExpression]
+        ) != nil
+    }
+
     private static func markdownDestinationAndTitle(from raw: String) -> (source: String, title: String?)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -186,6 +371,25 @@ public extension MarkdownMarkupNode {
             || (first == "(" && last == ")")
         guard isQuoted else { return nil }
         return String(trimmed.dropFirst().dropLast())
+    }
+
+    private static func htmlAttributes(in raw: String) -> [String: String] {
+        let regex = try! NSRegularExpression(
+            pattern: #"\b([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#,
+            options: [.caseInsensitive]
+        )
+        let nsRaw = raw as NSString
+        let fullRange = NSRange(location: 0, length: nsRaw.length)
+        var attributes: [String: String] = [:]
+        for match in regex.matches(in: raw, options: [], range: fullRange) {
+            let nameRange = match.range(at: 1)
+            guard nameRange.location != NSNotFound else { continue }
+            let valueRange = [match.range(at: 2), match.range(at: 3), match.range(at: 4)]
+                .first { $0.location != NSNotFound }
+            guard let valueRange else { continue }
+            attributes[nsRaw.substring(with: nameRange).lowercased()] = nsRaw.substring(with: valueRange)
+        }
+        return attributes
     }
 
     private static func normalizedReferenceID(_ id: String) -> String {

@@ -20,6 +20,8 @@ extension NSAttributedString.Key {
     public static let markdownTableHeader = NSAttributedString.Key("MarkdownTableHeader")
     public static let markdownTableBorderColor = NSAttributedString.Key("MarkdownTableBorderColor")
     public static let markdownCodeBlock = NSAttributedString.Key("MarkdownCodeBlock")
+    public static let markdownSourcePreviewContainer = NSAttributedString.Key("MarkdownSourcePreviewContainer")
+    public static let markdownSourcePreviewLabel = NSAttributedString.Key("MarkdownSourcePreviewLabel")
 }
 
 public enum MarkdownTokenKind: Sendable, Equatable {
@@ -27,14 +29,27 @@ public enum MarkdownTokenKind: Sendable, Equatable {
     case boldItalic
     case bold
     case strikethrough
+    case underline
+    case highlight
+    case subscriptText
+    case superscriptText
+    case htmlEntity
+    case emojiShortcode
+    case htmlInline
+    case htmlBlock
     case image
+    case htmlMedia
     case link
     case wikiLink
     case heading
     case codeBlock
     case mermaidBlock
     case horizontalRule
+    case yamlFrontMatter
+    case tocMarker
+    case pageBreak
     case blockQuote
+    case callout
     case inlineCode
     case table
     case listItem
@@ -53,7 +68,14 @@ public extension MarkdownTokenKind {
     }
 
     var suppressesInlineParsing: Bool {
-        isFencedCodeBlock || self == .inlineCode || self == .horizontalRule
+        isFencedCodeBlock
+            || self == .inlineCode
+            || self == .horizontalRule
+            || self == .yamlFrontMatter
+            || self == .tocMarker
+            || self == .pageBreak
+            || self == .htmlBlock
+            || self == .blockLatex
     }
 }
 

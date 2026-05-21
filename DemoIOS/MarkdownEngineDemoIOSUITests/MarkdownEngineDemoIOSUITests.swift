@@ -21,6 +21,14 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         DemoFeature(identifier: "markdown-tag-horizontalRule", title: "Horizontal Rule"),
         DemoFeature(identifier: "markdown-tag-mermaid", title: "Mermaid")
     ]
+    private let typoraRepresentativeFixtures: [TyporaRepresentativeFixture] = [
+        TyporaRepresentativeFixture(identifier: "markdown-test", visibleProbe: "Typora Fixture: Markdown Test"),
+        TyporaRepresentativeFixture(identifier: "markdown-format-cjk", visibleProbe: "CJK probe"),
+        TyporaRepresentativeFixture(identifier: "markdown-reference", visibleProbe: "Footnote probe"),
+        TyporaRepresentativeFixture(identifier: "table-editing", visibleProbe: "cell4"),
+        TyporaRepresentativeFixture(identifier: "draw-diagrams", visibleProbe: "Typora Fixture: Draw Diagrams"),
+        TyporaRepresentativeFixture(identifier: "use-images", visibleProbe: "Image setup")
+    ]
     private let editStateCases: [EditStateCase] = [
         EditStateCase(identifier: "heading1", title: "Heading 1", renderedProbe: "Lifecycle H1 Heading", sourceProbe: "# Lifecycle H1 Heading", hiddenSourceProbe: "# "),
         EditStateCase(
@@ -149,6 +157,27 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         try runTableToolbarResizeScenario()
     }
 
+    func testLoadsRepresentativeTyporaFixtures() throws {
+        for fixture in typoraRepresentativeFixtures {
+            let app = launchDemo(extraArguments: ["--ui-testing-typora-fixture=\(fixture.identifier)"])
+
+            _ = try demoRoot(in: app)
+            let editor = editorElement(in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(fixture.identifier)")
+            XCTAssertTrue(
+                waitForStatus("Typora Fixture \(fixture.identifier)", in: app),
+                "Status did not report fixture load for \(fixture.identifier)"
+            )
+            XCTAssertTrue(
+                waitForEditorValue(containing: fixture.visibleProbe, in: editor, timeout: 4),
+                "Representative Typora fixture \(fixture.identifier) did not render expected text. Value: \(editorValue(editor))"
+            )
+            XCTAssertFalse(editorValue(editor).isEmpty, "Representative Typora fixture \(fixture.identifier) rendered empty text")
+
+            app.terminate()
+        }
+    }
+
     private func runTableToolbarResizeScenario() throws {
         let editCase = try XCTUnwrap(editStateCases.first { $0.identifier == "table" })
         let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=table"])
@@ -167,6 +196,22 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
             waitForEditorValue(notContaining: "|", in: editor, timeout: 1),
             "Table click exposed raw source instead of keeping rendered table state. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
         )
+        let toolbar = app.descendants(matching: .any)["markdown-table-toolbar"]
+        XCTAssertTrue(toolbar.waitForExistence(timeout: 3), "Table toolbar is missing")
+        XCTAssertFalse(
+            app.descendants(matching: .any)["markdown-table-toolbar-scroll-left"].exists,
+            "iOS table toolbar should not show a left scroll button"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["markdown-table-toolbar-scroll-right"].exists,
+            "iOS table toolbar should not show a right scroll button"
+        )
+
+        let sizeControls = app.descendants(matching: .any)["markdown-table-size-controls"]
+        XCTAssertTrue(sizeControls.waitForExistence(timeout: 3), "Size Controls toolbar button is missing")
+        sizeControls.tap()
+        let sizeToolbar = app.descendants(matching: .any)["markdown-table-size-toolbar"]
+        XCTAssertTrue(sizeToolbar.waitForExistence(timeout: 3), "Size toolbar row is missing")
 
         let addColumn = app.descendants(matching: .any)["markdown-table-add-column"]
         XCTAssertTrue(addColumn.waitForExistence(timeout: 3), "Add Column toolbar button is missing")
@@ -179,6 +224,34 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         XCTAssertTrue(
             waitForEditorValue(notContaining: "|", in: editor, timeout: 1),
             "Table resize exposed raw source instead of staying rendered. Value: \(editorValue(editor))"
+        )
+    }
+
+    private func runTableToolbarShowSourceScenario() throws {
+        let editCase = try XCTUnwrap(editStateCases.first { $0.identifier == "table" })
+        let app = launchDemo(extraArguments: ["--ui-testing-edit-state-case=table"])
+        defer { app.terminate() }
+
+        _ = try demoRoot(in: app)
+        let editor = editorElement(in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing")
+        XCTAssertTrue(
+            waitForFixtureLoaded(for: editCase, in: app, editor: editor, timeout: 3),
+            "Table fixture did not load. Value: \(editorValue(editor)); renderBoxes: \(renderBoxesDebug(in: app))"
+        )
+        clickRenderedBox(for: editCase, in: app, editor: editor)
+        XCTAssertTrue(
+            waitForEditorValue(notContaining: "|", in: editor, timeout: 1),
+            "Table tap exposed raw source before Show Source. Value: \(editorValue(editor))"
+        )
+
+        let showSource = app.descendants(matching: .any)["markdown-table-show-source"]
+        XCTAssertTrue(showSource.waitForExistence(timeout: 3), "Show Source toolbar button is missing")
+        showSource.tap()
+
+        XCTAssertTrue(
+            waitForEditorValue(containing: editCase.sourceProbe, in: editor, timeout: 3),
+            "Show Source did not expose table markdown. Value: \(editorValue(editor))"
         )
     }
 
@@ -694,12 +767,13 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
             72,
             "Table toolbar should stay compact instead of expanding to the editor height. Frame: \(toolbar.frame)"
         )
-        let scrollRight = app.buttons["markdown-table-toolbar-scroll-right"]
-        XCTAssertTrue(scrollRight.waitForExistence(timeout: 2), "Overflowing table toolbar should expose a right scroll button")
-        scrollRight.tap()
-        XCTAssertTrue(
-            app.buttons["markdown-table-toolbar-scroll-left"].waitForExistence(timeout: 2),
-            "Scrolled table toolbar should expose a left scroll button"
+        XCTAssertFalse(
+            app.descendants(matching: .any)["markdown-table-toolbar-scroll-left"].exists,
+            "iOS table toolbar should not show a left scroll button while focused"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["markdown-table-toolbar-scroll-right"].exists,
+            "iOS table toolbar should not show a right scroll button while focused"
         )
 
         var frames = [toolbar.frame]
@@ -732,6 +806,7 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
     func testOrderedListEditStateLifecycle() throws { try runEditStateLifecycle("orderedList") }
     func testTaskListEditStateLifecycle() throws { try runEditStateLifecycle("taskList") }
     func testTableEditStateLifecycle() throws { try runTableToolbarResizeScenario() }
+    func testTableToolbarShowSource() throws { try runTableToolbarShowSourceScenario() }
     func testImageEditStateLifecycle() throws { try runEditStateLifecycle("image") }
     func testHorizontalRuleEditStateLifecycle() throws { try runEditStateLifecycle("horizontalRule") }
     func testMermaidEditStateLifecycle() throws { try runEditStateLifecycle("mermaid") }
@@ -1709,6 +1784,11 @@ private struct EditorSelectionDebug {
 private struct DemoFeature {
     let identifier: String
     let title: String
+}
+
+private struct TyporaRepresentativeFixture {
+    let identifier: String
+    let visibleProbe: String
 }
 
 private struct EditStateCase {

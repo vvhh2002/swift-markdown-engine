@@ -9,6 +9,11 @@ private let markdownEditorUIKitLogger = Logger(
 )
 
 public final class NativeUITextView: UITextView {
+    private enum SourcePreviewContainerDrawPass {
+        case fill
+        case stroke
+    }
+
     static let caretCenteringDebugNotification = Notification.Name("MarkdownEngineCaretCenteringDebug")
     static let editorDebugNotification = Notification.Name("MarkdownEngineEditorDebug")
     static let keyboardDebugNotification = Notification.Name("MarkdownEngineKeyboardDebug")
@@ -140,11 +145,10 @@ public final class NativeUITextView: UITextView {
     public func markdownCompletions(forPartialWordRange range: NSRange) -> [String] {
         let nsText = textStorage.string as NSString
         let safeRange = CaretRevealPlanner.clampedRange(range, documentLength: nsText.length)
-        let context = MarkdownCompletionContext(
+        let context = MarkdownCompletionContext.make(
             text: textStorage.string,
             selectedRange: selectedRange,
-            partialWordRange: safeRange,
-            partialWord: nsText.substring(with: safeRange)
+            partialWordRange: safeRange
         )
         return markdownConfiguration.services.completions.completions(for: context)
     }
@@ -277,11 +281,13 @@ public final class NativeUITextView: UITextView {
 
     public override func draw(_ rect: CGRect) {
         drawCodeBlockBackgrounds(in: rect)
+        drawSourcePreviewContainers(in: rect, pass: .fill)
         drawTableBackgrounds(in: rect)
         super.draw(rect)
         drawHorizontalRules(in: rect)
         drawBlockQuoteBars(in: rect)
         drawTableBorders(in: rect)
+        drawSourcePreviewContainers(in: rect, pass: .stroke)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -899,6 +905,241 @@ public final class NativeUITextView: UITextView {
     private func tableStrokeWidth() -> CGFloat {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         return max(1.0 / scale, 0.5)
+    }
+
+    private func drawSourcePreviewContainers(in rect: CGRect, pass: SourcePreviewContainerDrawPass) {
+        guard textStorage.length > 0 else { return }
+
+        guard let characterRange = markdownLayoutBridge.visibleCharacterRange(in: rect),
+              characterRange.length > 0 else { return }
+
+        var drawnRanges = Set<String>()
+        textStorage.enumerateAttribute(.markdownSourcePreviewContainer, in: characterRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let visibleRange = NSIntersectionRange(characterRange, attrRange)
+            guard visibleRange.length > 0 else { return }
+            var effectiveRange = NSRange(location: NSNotFound, length: 0)
+            _ = textStorage.attribute(
+                .markdownSourcePreviewContainer,
+                at: visibleRange.location,
+                longestEffectiveRange: &effectiveRange,
+                in: NSRange(location: 0, length: textStorage.length)
+            )
+            let containerRange = effectiveRange.location != NSNotFound ? effectiveRange : attrRange
+            let key = "\(containerRange.location):\(containerRange.length)"
+            guard drawnRanges.insert(key).inserted else { return }
+            drawSourcePreviewContainer(characterRange: containerRange, dirtyRect: rect, pass: pass)
+        }
+    }
+
+    private func drawSourcePreviewContainer(
+        characterRange containerRange: NSRange,
+        dirtyRect: CGRect,
+        pass: SourcePreviewContainerDrawPass
+    ) {
+        let nsText = textStorage.string as NSString
+        guard containerRange.location >= 0,
+              NSMaxRange(containerRange) <= nsText.length,
+              let labelRange = sourcePreviewLabelRange(in: containerRange) else {
+            return
+        }
+        let label = nsText.substring(with: labelRange)
+        guard !label.isEmpty else { return }
+
+        let font = UIFont.monospacedSystemFont(
+            ofSize: max(10, baseMarkdownFont.pointSize * 0.82),
+            weight: .medium
+        )
+        let textColor = markdownConfiguration.theme.mutedText
+        let textAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor
+        ]
+        let textSize = (label as NSString).size(withAttributes: textAttributes)
+        let horizontalPadding: CGFloat = 18
+        let verticalPadding: CGFloat = 7
+        let tabWidth = ceil(max(128, textSize.width + horizontalPadding * 2))
+        let tabHeight = ceil(max(30, textSize.height + verticalPadding * 2))
+
+        let contentRect = markdownLayoutBridge.contentRect(for: labelRange)
+        let fallbackRect = markdownLayoutBridge.lineFragments(for: labelRange).first?.usedRect
+        guard let anchorRect = contentRect ?? fallbackRect else { return }
+
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let strokeWidth = max(1.0 / scale, 0.5)
+        func align(_ value: CGFloat) -> CGFloat {
+            (value * scale).rounded(.toNearestOrAwayFromZero) / scale
+        }
+
+        let tabRect = CGRect(
+            x: align(anchorRect.minX - horizontalPadding),
+            y: align(anchorRect.midY - tabHeight / 2),
+            width: tabWidth,
+            height: tabHeight
+        )
+        guard !tabRect.isEmpty, !tabRect.isNull else { return }
+
+        let visualRange = sourcePreviewVisualRange(containerRange: containerRange, labelRange: labelRange)
+        let contentRects = sourcePreviewContentRects(for: visualRange)
+        let maxContentY = contentRects.map(\.maxY).max() ?? tabRect.maxY
+        let maxContentX = contentRects.map(\.maxX).max() ?? tabRect.maxX
+        let containerRight = textContainerInset.left + textContainer.size.width - strokeWidth
+        let bodyTop = align(tabRect.maxY - strokeWidth)
+        let bodyRight = align(max(containerRight, maxContentX + horizontalPadding, tabRect.maxX + 96))
+        let bodyBottom = align(max(maxContentY + 10, bodyTop + 48))
+        let bodyRect = CGRect(
+            x: tabRect.minX,
+            y: bodyTop,
+            width: max(1, bodyRight - tabRect.minX),
+            height: max(1, bodyBottom - bodyTop)
+        )
+        let expandedDirtyRect = dirtyRect.insetBy(dx: -12, dy: -12)
+        guard tabRect.union(bodyRect).intersects(expandedDirtyRect) else { return }
+
+        markdownConfiguration.theme.codeBlockBackground.setFill()
+        textColor.withAlphaComponent(0.42).setStroke()
+        let path = sourcePreviewContainerPath(
+            tabRect: tabRect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2),
+            bodyRect: bodyRect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2),
+            radius: 9
+        )
+        path.lineWidth = strokeWidth
+        switch pass {
+        case .fill:
+            path.fill()
+        case .stroke:
+            path.stroke()
+            drawSourcePreviewLabel(
+                label,
+                in: tabRect,
+                textSize: textSize,
+                attributes: textAttributes
+            )
+        }
+    }
+
+    private func drawSourcePreviewLabel(
+        _ label: String,
+        in tabRect: CGRect,
+        textSize: CGSize,
+        attributes: [NSAttributedString.Key: Any]
+    ) {
+        let textRect = CGRect(
+            x: tabRect.midX - textSize.width / 2,
+            y: tabRect.midY - textSize.height / 2,
+            width: textSize.width + 1,
+            height: textSize.height + 1
+        )
+        (label as NSString).draw(in: textRect, withAttributes: attributes)
+    }
+
+    private func sourcePreviewLabelRange(in containerRange: NSRange) -> NSRange? {
+        guard containerRange.location >= 0,
+              NSMaxRange(containerRange) <= textStorage.length else {
+            return nil
+        }
+
+        var result: NSRange?
+        textStorage.enumerateAttribute(.markdownSourcePreviewLabel, in: containerRange, options: []) { value, attrRange, stop in
+            guard value != nil else { return }
+            result = attrRange
+            stop.pointee = true
+        }
+        return result
+    }
+
+    private func sourcePreviewVisualRange(containerRange: NSRange, labelRange: NSRange) -> NSRange {
+        let nsText = textStorage.string as NSString
+        var lowerBound = labelRange.location
+        var upperBound = NSMaxRange(containerRange)
+        let newline = unichar(10)
+
+        while lowerBound < upperBound,
+              nsText.character(at: lowerBound) == newline {
+            lowerBound += 1
+        }
+        while upperBound > lowerBound,
+              nsText.character(at: upperBound - 1) == newline {
+            upperBound -= 1
+        }
+
+        if upperBound <= lowerBound {
+            return labelRange
+        }
+        return NSRange(location: lowerBound, length: upperBound - lowerBound)
+    }
+
+    private func sourcePreviewContentRects(for range: NSRange) -> [CGRect] {
+        var rects = markdownLayoutBridge.lineFragments(for: range).map(\.usedRect)
+        rects.append(contentsOf: sourcePreviewAttachmentRects(for: range))
+        return rects
+    }
+
+    private func sourcePreviewAttachmentRects(for range: NSRange) -> [CGRect] {
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        let validRange = NSIntersectionRange(fullRange, range)
+        guard validRange.length > 0 else { return [] }
+
+        var rects: [CGRect] = []
+        textStorage.enumerateAttribute(.attachment, in: validRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self,
+                  let attachment = value as? NSTextAttachment,
+                  let lineRect = markdownLayoutBridge.lineFragments(for: attrRange).first?.usedRect else {
+                return
+            }
+            let bounds = attachment.bounds
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            rects.append(CGRect(
+                x: lineRect.minX + bounds.minX,
+                y: lineRect.minY,
+                width: bounds.width,
+                height: bounds.height
+            ))
+        }
+        return rects
+    }
+
+    private func sourcePreviewContainerPath(tabRect rawTabRect: CGRect, bodyRect rawBodyRect: CGRect, radius: CGFloat) -> UIBezierPath {
+        let tabRect = rawTabRect.standardized
+        let bodyRect = rawBodyRect.standardized
+        let tabRadius = min(radius, tabRect.width / 2, tabRect.height / 2)
+        let bodyRadius = min(radius, bodyRect.width / 2, bodyRect.height / 2)
+        let path = UIBezierPath()
+
+        path.move(to: CGPoint(x: tabRect.minX + tabRadius, y: tabRect.minY))
+        path.addLine(to: CGPoint(x: tabRect.maxX - tabRadius, y: tabRect.minY))
+        path.addCurve(
+            to: CGPoint(x: tabRect.maxX, y: tabRect.minY + tabRadius),
+            controlPoint1: CGPoint(x: tabRect.maxX - tabRadius * 0.45, y: tabRect.minY),
+            controlPoint2: CGPoint(x: tabRect.maxX, y: tabRect.minY + tabRadius * 0.45)
+        )
+        path.addLine(to: CGPoint(x: tabRect.maxX, y: bodyRect.minY))
+        path.addLine(to: CGPoint(x: bodyRect.maxX - bodyRadius, y: bodyRect.minY))
+        path.addCurve(
+            to: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRadius),
+            controlPoint1: CGPoint(x: bodyRect.maxX - bodyRadius * 0.45, y: bodyRect.minY),
+            controlPoint2: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRadius * 0.45)
+        )
+        path.addLine(to: CGPoint(x: bodyRect.maxX, y: bodyRect.maxY - bodyRadius))
+        path.addCurve(
+            to: CGPoint(x: bodyRect.maxX - bodyRadius, y: bodyRect.maxY),
+            controlPoint1: CGPoint(x: bodyRect.maxX, y: bodyRect.maxY - bodyRadius * 0.45),
+            controlPoint2: CGPoint(x: bodyRect.maxX - bodyRadius * 0.45, y: bodyRect.maxY)
+        )
+        path.addLine(to: CGPoint(x: bodyRect.minX + bodyRadius, y: bodyRect.maxY))
+        path.addCurve(
+            to: CGPoint(x: bodyRect.minX, y: bodyRect.maxY - bodyRadius),
+            controlPoint1: CGPoint(x: bodyRect.minX + bodyRadius * 0.45, y: bodyRect.maxY),
+            controlPoint2: CGPoint(x: bodyRect.minX, y: bodyRect.maxY - bodyRadius * 0.45)
+        )
+        path.addLine(to: CGPoint(x: bodyRect.minX, y: tabRect.minY + tabRadius))
+        path.addCurve(
+            to: CGPoint(x: tabRect.minX + tabRadius, y: tabRect.minY),
+            controlPoint1: CGPoint(x: tabRect.minX, y: tabRect.minY + tabRadius * 0.45),
+            controlPoint2: CGPoint(x: tabRect.minX + tabRadius * 0.45, y: tabRect.minY)
+        )
+        path.close()
+        return path
     }
 
     private func drawCodeBlockBackgrounds(in rect: CGRect) {

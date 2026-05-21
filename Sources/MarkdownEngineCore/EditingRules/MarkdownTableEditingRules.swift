@@ -9,6 +9,7 @@ import Foundation
 
 public enum MarkdownTableEditCommand: String, Sendable, Equatable, Hashable, CaseIterable {
     case insertTable
+    case showSource
     case insertRowAbove
     case insertRowBelow
     case deleteRow
@@ -148,6 +149,7 @@ public enum MarkdownTableEditingRules {
             .insertRowBelow,
             .insertColumnBefore,
             .insertColumnAfter,
+            .showSource,
             .resizeTable,
             .alignColumnNone,
             .alignColumnLeft,
@@ -199,6 +201,8 @@ public enum MarkdownTableEditingRules {
         switch command {
         case .insertTable:
             return insertTableEdit(for: text, selectedRange: selectedRange)
+        case .showSource:
+            return nil
         case .insertRowAbove:
             return insertRowAboveEdit(for: text, selectedRange: selectedRange)
         case .insertRowBelow:

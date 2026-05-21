@@ -16,32 +16,39 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
     )
 
     private let baseURL: URL?
+    private let pathResolver: any MarkdownImagePathResolver
     private let loadingMode: LoadingMode
     private let cacheLock = NSLock()
     private var cache: [String: CacheEntry] = [:]
     private var revision = 0
 
     public init(
-        baseURL: URL? = nil
+        baseURL: URL? = nil,
+        pathResolver: any MarkdownImagePathResolver = MarkdownDefaultImagePathResolver()
     ) {
         self.baseURL = baseURL
+        self.pathResolver = pathResolver
         self.loadingMode = .asynchronous(Self.defaultAsyncDataLoader)
     }
 
     public init(
         baseURL: URL? = nil,
+        pathResolver: any MarkdownImagePathResolver = MarkdownDefaultImagePathResolver(),
         asyncDataLoader: @escaping AsyncDataLoader
     ) {
         self.baseURL = baseURL
+        self.pathResolver = pathResolver
         self.loadingMode = .asynchronous(asyncDataLoader)
     }
 
     @available(*, deprecated, message: "Use init(baseURL:asyncDataLoader:) for remote URLs to avoid blocking the main thread.")
     public init(
         baseURL: URL? = nil,
+        pathResolver: any MarkdownImagePathResolver = MarkdownDefaultImagePathResolver(),
         dataLoader: @escaping DataLoader
     ) {
         self.baseURL = baseURL
+        self.pathResolver = pathResolver
         self.loadingMode = .synchronous(dataLoader)
     }
 
@@ -50,7 +57,13 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
     }
 
     public func image(for reference: MarkdownImageRequest) -> UIImage? {
-        image(forSource: reference.source)
+        if let resolved = pathResolver.resolveImagePath(MarkdownImagePathContext(
+            request: reference,
+            baseURL: baseURL
+        )) {
+            return image(forURL: resolved.url)
+        }
+        return image(forSource: reference.resolvedSource)
     }
 
     public func fingerprint() -> AnyHashable {
@@ -67,7 +80,10 @@ public final class URLLoadingEmbeddedImageProvider: EmbeddedImageProvider, @unch
         guard let url = Self.makeURL(from: source, baseURL: baseURL) else {
             return nil
         }
+        return image(forURL: url)
+    }
 
+    private func image(forURL url: URL) -> UIImage? {
         let cacheKey = url.absoluteString
         cacheLock.lock()
         if let cached = cache[cacheKey]?.image {

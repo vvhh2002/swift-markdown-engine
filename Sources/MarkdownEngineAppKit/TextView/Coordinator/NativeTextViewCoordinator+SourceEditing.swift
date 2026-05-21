@@ -31,7 +31,9 @@ extension NativeTextViewCoordinator {
             let displayRange = displayState?.displayRange(forStorageRange: edit.range) ?? edit.range
             let replacementDisplay = MarkdownDisplayService.makeDisplayState(
                 from: edit.replacement,
-                mode: configuration.editingMode
+                mode: configuration.editingMode,
+                configuration: configuration.coreConfiguration,
+                emojiResolver: configuration.services.emoji
             ).display
             if !textView.shouldChangeText(in: displayRange, replacementString: replacementDisplay) {
                 return true

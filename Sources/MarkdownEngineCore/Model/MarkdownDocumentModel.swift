@@ -37,7 +37,11 @@ public enum BlockKind: Sendable, Equatable {
     case document
     case paragraph
     case heading(level: Int)
+    case yamlFrontMatter
+    case tocMarker
+    case pageBreak
     case blockQuote(level: Int)
+    case callout(kind: MarkdownCalloutKind, level: Int)
     case thematicBreak
     case codeBlock(language: String?)
     case mermaidBlock
@@ -60,12 +64,21 @@ public enum InlineKind: Sendable, Equatable {
     case link
     case wikiLink
     case image
+    case htmlImage
     case imageEmbed
     case inlineCode
     case emphasis
     case strong
     case strongEmphasis
     case strikethrough
+    case underline
+    case highlight
+    case subscriptText
+    case superscriptText
+    case htmlInline(tagName: String)
+    case htmlEntity
+    case htmlMedia(kind: MarkdownHTMLMediaKind)
+    case emojiShortcode
     case footnoteReference(id: String)
     case latexInline
     case unsupported
@@ -74,6 +87,7 @@ public enum InlineKind: Sendable, Equatable {
 public enum RenderedBlockKind: Sendable, Equatable {
     case markdownImage(MarkdownImageRequest)
     case embeddedImage(EmbeddedImageRequest)
+    case htmlMedia(MarkdownHTMLMediaRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
 }
@@ -312,6 +326,23 @@ public struct MarkdownDocumentModel: Sendable, Equatable {
         MarkdownDocumentIdentityIndex(model: self)
     }
 
+    public var outline: MarkdownDocumentOutline {
+        MarkdownDocumentOutline(model: self)
+    }
+
+    public var frontMatter: MarkdownFrontMatter? {
+        guard let block = flattenedBlocks.first(where: { $0.kind == .yamlFrontMatter }),
+              let contentRange = block.contentRange,
+              contentRange.location >= 0,
+              NSMaxRange(contentRange) <= (source as NSString).length else {
+            return nil
+        }
+        return MarkdownFrontMatter.parse(
+            (source as NSString).substring(with: contentRange),
+            sourceRange: block.range
+        )
+    }
+
     public func block(for id: MarkdownBlockID) -> BlockNode? {
         flattenedBlocks.first { $0.id == id }
     }
@@ -514,7 +545,7 @@ private struct MarkdownDocumentModelBuilder {
         let nsText = source as NSString
         let candidates = node.children.filter { child in
             switch child.kind {
-            case .image, .imageEmbed:
+            case .image, .htmlImage, .imageEmbed, .htmlMedia:
                 return child.standaloneParagraphRange(in: nsText) != nil
             default:
                 return false
@@ -523,7 +554,7 @@ private struct MarkdownDocumentModelBuilder {
         guard candidates.count == 1, let candidate = candidates.first else { return nil }
 
         switch candidate.kind {
-        case .image:
+        case .image, .htmlImage:
             guard let request = candidate.markdownImageRequest(in: source, markup: markupRoot) else { return nil }
             return RenderedBlockRuntime(
                 kind: .markdownImage(request),
@@ -538,6 +569,14 @@ private struct MarkdownDocumentModelBuilder {
             }
             return RenderedBlockRuntime(
                 kind: .embeddedImage(request),
+                state: state,
+                sourceRange: node.range,
+                contentRange: candidate.contentRange
+            )
+        case .htmlMedia:
+            guard let request = candidate.htmlMediaRequest(in: source) else { return nil }
+            return RenderedBlockRuntime(
+                kind: .htmlMedia(request),
                 state: state,
                 sourceRange: node.range,
                 contentRange: candidate.contentRange
@@ -588,8 +627,16 @@ private extension BlockKind {
             self = .paragraph
         case .heading(let level):
             self = .heading(level: level)
+        case .yamlFrontMatter:
+            self = .yamlFrontMatter
+        case .tocMarker:
+            self = .tocMarker
+        case .pageBreak:
+            self = .pageBreak
         case .blockQuote(let level):
             self = .blockQuote(level: level)
+        case .callout(let kind, let level):
+            self = .callout(kind: kind, level: level)
         case .thematicBreak:
             self = .thematicBreak
         case .codeBlock(let language):
@@ -598,6 +645,8 @@ private extension BlockKind {
             self = .mermaidBlock
         case .latexBlock:
             self = .latexBlock
+        case .htmlBlock:
+            self = .htmlBlock
         case .orderedList(let startIndex, let indentLevel):
             self = .orderedList(startIndex: startIndex, indentLevel: indentLevel)
         case .unorderedList(let indentLevel):
@@ -623,8 +672,9 @@ private extension BlockKind {
             self = .footnoteDefinition(id: id)
         case .linkReferenceDefinition(let id):
             self = .linkReferenceDefinition(id: id)
-        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong,
-             .strongEmphasis, .strikethrough, .footnoteReference, .latexInline:
+        case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
+             .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
+             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .footnoteReference, .latexInline:
             return nil
         }
     }
@@ -639,6 +689,8 @@ private extension InlineKind {
             self = .wikiLink
         case .image:
             self = .image
+        case .htmlImage:
+            self = .htmlImage
         case .imageEmbed:
             self = .imageEmbed
         case .inlineCode:
@@ -651,12 +703,29 @@ private extension InlineKind {
             self = .strongEmphasis
         case .strikethrough:
             self = .strikethrough
+        case .underline:
+            self = .underline
+        case .highlight:
+            self = .highlight
+        case .subscriptText:
+            self = .subscriptText
+        case .superscriptText:
+            self = .superscriptText
+        case .htmlInline(let tagName):
+            self = .htmlInline(tagName: tagName)
+        case .htmlEntity:
+            self = .htmlEntity
+        case .htmlMedia(let kind):
+            self = .htmlMedia(kind: kind)
+        case .emojiShortcode:
+            self = .emojiShortcode
         case .footnoteReference(let id):
             self = .footnoteReference(id: id)
         case .latexInline:
             self = .latexInline
-        case .document, .paragraph, .heading, .blockQuote, .thematicBreak, .codeBlock,
-             .mermaidBlock, .orderedList, .unorderedList, .listItem, .table, .tableHead,
+        case .document, .paragraph, .heading, .yamlFrontMatter, .tocMarker, .pageBreak,
+             .blockQuote, .callout, .thematicBreak, .htmlBlock, .codeBlock, .mermaidBlock, .orderedList,
+             .unorderedList, .listItem, .table, .tableHead,
              .tableBody, .tableRow, .tableCell, .footnoteDefinition, .linkReferenceDefinition,
              .latexBlock:
             return nil

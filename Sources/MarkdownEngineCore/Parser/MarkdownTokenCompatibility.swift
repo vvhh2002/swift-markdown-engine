@@ -63,10 +63,20 @@ enum MarkdownTokenCompatibility {
         switch kind {
         case .heading:
             return .heading
+        case .yamlFrontMatter:
+            return .yamlFrontMatter
+        case .tocMarker:
+            return .tocMarker
+        case .pageBreak:
+            return .pageBreak
         case .blockQuote:
             return .blockQuote
+        case .callout:
+            return .callout
         case .thematicBreak:
             return .horizontalRule
+        case .htmlBlock:
+            return .htmlBlock
         case .codeBlock:
             return .codeBlock
         case .mermaidBlock:
@@ -81,6 +91,10 @@ enum MarkdownTokenCompatibility {
             return .wikiLink
         case .image:
             return .image
+        case .htmlImage:
+            return .image
+        case .htmlMedia:
+            return .htmlMedia
         case .imageEmbed:
             return .imageEmbed
         case .inlineCode:
@@ -93,6 +107,20 @@ enum MarkdownTokenCompatibility {
             return .boldItalic
         case .strikethrough:
             return .strikethrough
+        case .underline:
+            return .underline
+        case .highlight:
+            return .highlight
+        case .subscriptText:
+            return .subscriptText
+        case .superscriptText:
+            return .superscriptText
+        case .htmlInline:
+            return .htmlInline
+        case .htmlEntity:
+            return .htmlEntity
+        case .emojiShortcode:
+            return .emojiShortcode
         case .footnoteDefinition:
             return .footnoteDefinition
         case .footnoteReference:

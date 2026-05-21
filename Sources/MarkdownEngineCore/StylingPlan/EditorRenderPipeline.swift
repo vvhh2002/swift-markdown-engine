@@ -197,8 +197,8 @@ public enum EditorRenderPipeline {
         renderExtensions: [any EditorRenderExtension] = []
     ) -> EditorRenderPlan {
         let document = precomputedDocument
-            ?? precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(text)
+            ?? precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0, configuration: configuration) }
+            ?? MarkdownParsedDocument.parse(text, configuration: configuration)
         let displayState = identityDisplayState(
             text: text,
             document: document,
@@ -251,8 +251,8 @@ public enum EditorRenderPipeline {
     ) -> EditorRenderPlan {
         let sourceText = displayState.storage
         let document = precomputedDocument
-            ?? precomputedTokens.map { MarkdownParsedDocument.parse(sourceText, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(sourceText)
+            ?? precomputedTokens.map { MarkdownParsedDocument.parse(sourceText, tokens: $0, configuration: configuration) }
+            ?? MarkdownParsedDocument.parse(sourceText, configuration: configuration)
         let activeTokens = activeTokenIndices ?? displayState.activeTokenIndices
         let styledRanges = MarkdownStylePlanner.makePlan(
             displayState: displayState,

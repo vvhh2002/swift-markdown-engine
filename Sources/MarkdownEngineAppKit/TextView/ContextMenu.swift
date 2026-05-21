@@ -479,6 +479,9 @@ extension NativeTextViewWrapper.Coordinator {
         userInfo: [AnyHashable: Any]? = nil
     ) -> Bool {
         guard let tv = textView else { return false }
+        if command == .showSource {
+            return activateWYSIWYGTableSourceForEditing(in: tv)
+        }
         let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
             MarkdownTableEditingRules.edit(
                 for: text,

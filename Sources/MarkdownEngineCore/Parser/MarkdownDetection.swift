@@ -256,7 +256,8 @@ private extension MarkdownMarkupKind {
 
     var suppressesInlineParsing: Bool {
         switch self {
-        case .codeBlock, .mermaidBlock, .inlineCode, .thematicBreak:
+        case .codeBlock, .mermaidBlock, .latexBlock, .inlineCode, .thematicBreak, .htmlBlock,
+             .yamlFrontMatter, .tocMarker, .pageBreak:
             return true
         default:
             return false

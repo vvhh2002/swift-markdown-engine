@@ -97,6 +97,8 @@ public protocol MermaidDiagramRenderer: Sendable {
     func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult?
 }
 
+public typealias MarkdownDiagramRenderer = MermaidDiagramRenderer
+
 public struct UIKitMermaidRenderResult {
     public let image: UIImage
     public let size: CGSize
@@ -120,6 +122,8 @@ public struct MarkdownEditorServices {
     public var latex: any LatexRenderer
     public var diagrams: any MermaidDiagramRenderer
     public var completions: any MarkdownCompletionProvider
+    public var emoji: any EmojiShortcodeResolver
+    public var imagePaths: any MarkdownImagePathResolver
 
     public init(
         wikiLinks: any WikiLinkResolver = NoOpWikiLinkResolver(),
@@ -128,7 +132,9 @@ public struct MarkdownEditorServices {
         images: any EmbeddedImageProvider = NoOpEmbeddedImageProvider(),
         latex: any LatexRenderer = NoOpLatexRenderer(),
         diagrams: any MermaidDiagramRenderer = NoOpMermaidDiagramRenderer(),
-        completions: any MarkdownCompletionProvider = NoOpMarkdownCompletionProvider()
+        completions: any MarkdownCompletionProvider = NoOpMarkdownCompletionProvider(),
+        emoji: any EmojiShortcodeResolver = NoOpEmojiShortcodeResolver(),
+        imagePaths: any MarkdownImagePathResolver = MarkdownDefaultImagePathResolver()
     ) {
         self.wikiLinks = wikiLinks
         self.syntaxHighlighter = syntaxHighlighter
@@ -137,6 +143,8 @@ public struct MarkdownEditorServices {
         self.latex = latex
         self.diagrams = diagrams
         self.completions = completions
+        self.emoji = emoji
+        self.imagePaths = imagePaths
     }
 
     public static let `default` = MarkdownEditorServices()

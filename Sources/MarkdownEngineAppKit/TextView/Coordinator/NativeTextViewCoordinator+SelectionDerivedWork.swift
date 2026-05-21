@@ -298,6 +298,9 @@ extension NativeTextViewCoordinator {
         ) else {
             return nil
         }
+        if tableSourcePreviewIsVisible(for: context.tableRange, displayState: displayState) {
+            return nil
+        }
         let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
         let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: context.tableRange)
             ?? context.tableRange
@@ -312,6 +315,17 @@ extension NativeTextViewCoordinator {
             displayRange: displayRange,
             context: context
         )
+    }
+
+    private static func tableSourcePreviewIsVisible(
+        for tableRange: NSRange,
+        displayState: MarkdownDisplayState?
+    ) -> Bool {
+        guard let request = displayState?.sourcePreviewRequest(forSourceRange: tableRange),
+              case .table = request.kind else {
+            return false
+        }
+        return true
     }
 
     private func applyInlineSelectionState(
@@ -370,6 +384,7 @@ extension NativeTextViewCoordinator {
         to textView: NSTextView
     ) {
         guard let candidate else {
+            lastPublishedTableSelection = nil
             onTableSelectionChange?(nil)
             return
         }
@@ -377,6 +392,7 @@ extension NativeTextViewCoordinator {
             forCharacterRange: candidate.displayRange,
             using: layoutBridge
         ) else {
+            lastPublishedTableSelection = nil
             onTableSelectionChange?(nil)
             return
         }
@@ -385,13 +401,13 @@ extension NativeTextViewCoordinator {
         if let textContainer = textView.textContainer {
             boundingRect.size.width = textContainer.containerSize.width
         }
-        onTableSelectionChange?(
-            TableSelection(
-                id: candidate.id,
-                rect: boundingRect,
-                context: candidate.context
-            )
+        let selection = TableSelection(
+            id: candidate.id,
+            rect: boundingRect,
+            context: candidate.context
         )
+        lastPublishedTableSelection = selection
+        onTableSelectionChange?(selection)
     }
 
     private static func inlineTokenContext(

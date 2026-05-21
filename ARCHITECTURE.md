@@ -45,6 +45,9 @@ core source tree to enforce that boundary. Core APIs return semantic values:
   overlays, spelling suppression, and source-reveal logic.
 - `WikiLinkService` converts `[[Name|id]]` storage into `[[Name]]` display
   and back without touching text-storage classes.
+- `MarkdownDocumentModel`, `MarkdownDocumentOutline`, and
+  `MarkdownInternalLinkTarget` expose stable block/inline identity, heading
+  outline data, TOC marker ranges, and platform-neutral heading-anchor links.
 - `MarkdownStylePlanner` returns `[StyledRangePlan]`, where each plan says
   which `NSRange` should receive semantic styles such as `.font(.heading)`,
   `.link`, `.codeBlockBackground`, or `.imageAttachment(.taskCheckbox)`.

@@ -36,7 +36,15 @@ When we started building **[Nodes](https://nodes-web.com/#/)** a minimal, beauti
   copy buttons
 - **Mermaid fenced blocks** with embedder-supplied rendering and bundled
   placeholder renderers
-- **Tables** with shared editing rules and platform toolbar/menu hooks
+- **Tables** with shared editing rules, source reveal, and hierarchical
+  platform toolbar/menu hooks
+- **Source previews** for images, Mermaid, tables, raw HTML, and LaTeX while
+  source remains visible, with labeled previews above or below code-styled
+  source blocks
+- **Typora sample syntax coverage** — YAML front matter, Setext headings,
+  TOC/page-break markers, callouts, reference links, highlight/subscript/
+  superscript, safe raw HTML/HTML entities/media placeholders, source
+  previews, and heading outline links
 - **TextKit 2** layout for accurate, modern text rendering
 - **Model-first editing** with Core-owned transactions, undo/redo, display
   mapping, and IME composition state

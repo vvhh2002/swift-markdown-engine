@@ -96,7 +96,9 @@ extension NativeTextViewCoordinator {
                     storageState = MarkdownDisplayService.makeDisplayState(
                         from: storageState.storage,
                         mode: .wysiwyg,
-                        activeTokenIndices: sourceVisibleTokens
+                        activeTokenIndices: sourceVisibleTokens,
+                        configuration: configuration.coreConfiguration,
+                        emojiResolver: configuration.services.emoji
                     )
                 }
             }
@@ -289,6 +291,13 @@ extension NativeTextViewCoordinator {
             return
         }
         let currentEventType = NSApp.currentEvent?.type
+        if normalizeSourcePreviewSelectionIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
+            return
+        }
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.
         if configuration.editingMode != .wysiwyg,
            currentEventType != .keyDown,
@@ -655,6 +664,16 @@ extension NativeTextViewCoordinator {
             textView.setSelectedRange(NSRange(location: 0, length: displayLength))
             return true
         }
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            if handleSourcePreviewVerticalMovement(direction: .up, in: textView) {
+                return true
+            }
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            if handleSourcePreviewVerticalMovement(direction: .down, in: textView) {
+                return true
+            }
+        }
         if commandSelector == #selector(NSResponder.deleteBackward(_:))
             || commandSelector == #selector(NSResponder.deleteForward(_:)) {
             let displayLength = (textView.string as NSString).length
@@ -722,6 +741,82 @@ extension NativeTextViewCoordinator {
         return false
     }
 
+    private func handleSourcePreviewVerticalMovement(
+        direction: MarkdownSelectionNavigationDirection,
+        in textView: NSTextView
+    ) -> Bool {
+        guard let currentState = displayState,
+              currentState.containsSourcePreviews,
+              currentState.display == textView.string,
+              let bridge = layoutBridge,
+              !textView.hasMarkedText() else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let currentSelection = clampedCommandRange(textView.selectedRange(), inLength: displayLength)
+        guard currentSelection.length == 0 else { return false }
+
+        textView.layoutSubtreeIfNeeded()
+        let baseFont = (textView as? NativeTextView)?.baseFont
+            ?? textView.font
+            ?? NSFont.systemFont(ofSize: fontSize)
+        let lineAdvance = max(layoutBridgeDefaultLineHeight(for: baseFont, using: bridge), 1)
+        guard let navigation = MarkdownTextSelectionNavigator.verticalMovement(
+            from: currentSelection,
+            direction: direction,
+            lineAdvance: lineAdvance,
+            documentLength: displayLength,
+            layoutBridge: bridge
+        ) else {
+            return false
+        }
+
+        let targetSelection = clampedCommandRange(navigation.selection, inLength: displayLength)
+        let adjustedSelection = currentState.displaySelectionAvoidingSourcePreview(
+            targetSelection,
+            direction: direction
+        )
+        let currentIsInPreview = currentState.sourcePreviewSegment(
+            containingDisplayLocation: currentSelection.location
+        ) != nil
+        guard adjustedSelection != targetSelection || currentIsInPreview else {
+            return false
+        }
+
+        textView.setSelectedRange(clampedCommandRange(adjustedSelection, inLength: displayLength))
+        previousCaretLocation = textView.selectedRange().location
+        return true
+    }
+
+    private func normalizeSourcePreviewSelectionIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard eventType == .keyDown,
+              let currentState = displayState,
+              currentState.containsSourcePreviews,
+              currentState.display == textView.string,
+              currentState.sourcePreviewSegment(containingDisplayLocation: selection.location) != nil else {
+            return false
+        }
+
+        let direction: MarkdownSelectionNavigationDirection = {
+            guard let previousCaretLocation else { return .down }
+            return selection.location < previousCaretLocation ? .up : .down
+        }()
+        let displayLength = (textView.string as NSString).length
+        let adjustedSelection = clampedCommandRange(
+            currentState.displaySelectionAvoidingSourcePreview(selection, direction: direction),
+            inLength: displayLength
+        )
+        guard adjustedSelection != selection else { return false }
+        textView.setSelectedRange(adjustedSelection)
+        previousCaretLocation = adjustedSelection.location
+        return true
+    }
+
     private func clampedCommandRange(_ range: NSRange, inLength length: Int) -> NSRange {
         let location = min(max(range.location, 0), length)
         let maxLength = max(0, length - location)
@@ -735,6 +830,14 @@ extension NativeTextViewCoordinator {
             return true
         }
 
+        if let destination = internalHeadingDestination(from: link),
+           displayState?.outline.item(forInternalLinkDestination: destination) != nil {
+            DispatchQueue.main.async {
+                self.onLinkClick?(destination)
+            }
+            return true
+        }
+
         guard let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) else {
             return false
         }
@@ -745,6 +848,21 @@ extension NativeTextViewCoordinator {
             self.onLinkClick?(target)
         }
         return true
+    }
+
+    private func internalHeadingDestination(from link: Any) -> String? {
+        if let url = link as? URL {
+            return MarkdownInternalLinkTarget.destination(from: url)
+        }
+        if let url = link as? NSURL {
+            return MarkdownInternalLinkTarget.destination(from: url as URL)
+        }
+        if let string = link as? String {
+            return MarkdownInternalLinkTarget.url(for: string).flatMap {
+                MarkdownInternalLinkTarget.destination(from: $0)
+            }
+        }
+        return nil
     }
 
     private func focusClickedLinkForEditing(in textView: NSTextView, at charIndex: Int) {

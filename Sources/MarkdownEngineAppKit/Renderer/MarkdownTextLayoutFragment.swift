@@ -10,6 +10,7 @@
 
 import AppKit
 import MarkdownEngineCore
+import MarkdownEngineTextKit2Support
 
 // MARK: - Custom attribute keys for rendering overlays
 
@@ -21,6 +22,17 @@ extension NSAttributedString.Key {
 }
 
 final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
+    private static let sourcePreviewLabelFontSize: CGFloat = 13
+
+    private enum SourcePreviewContainerDrawPass {
+        case fill
+        case stroke
+    }
+
+    private struct SourcePreviewLineRect {
+        let range: NSRange
+        let rect: CGRect
+    }
 
     // MARK: - FB15131180
 
@@ -34,11 +46,40 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground || hasHorizontalRule || hasMarkdownTable {
-            let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
+        if hasCodeBlockBackground || hasHorizontalRule || hasMarkdownTable || hasSourcePreviewContainer {
             // Extend left to container edge for block backgrounds and quote bars.
             bounds.origin.x = -layoutFragmentFrame.origin.x
             bounds.size.width = containerWidth
+        }
+        if hasSourcePreviewContainer {
+            let horizontalPadding: CGFloat = 32
+            let previewSurface = CGRect(
+                x: -layoutFragmentFrame.origin.x - horizontalPadding,
+                y: bounds.minY - 12,
+                width: containerWidth + horizontalPadding * 2,
+                height: bounds.height + 24
+            )
+            bounds = bounds.union(previewSurface)
+            if let range = fragmentNSRange {
+                let containerRanges = sourcePreviewContainerRanges(intersecting: range)
+                for containerRange in containerRanges {
+                    guard let labelRange = sourcePreviewLabelRange(in: containerRange),
+                          NSIntersectionRange(labelRange, range).length > 0 else {
+                        continue
+                    }
+                    let visualRange = sourcePreviewVisualRange(
+                        containerRange: containerRange,
+                        labelRange: labelRange
+                    )
+                    for rect in sourcePreviewContentRects(forDocumentRange: visualRange, point: .zero) {
+                        bounds = bounds.union(rect.insetBy(dx: -horizontalPadding, dy: -24))
+                    }
+                }
+                for rect in sourcePreviewAttachmentRects(forDocumentRange: range, point: .zero) {
+                    bounds = bounds.union(rect.insetBy(dx: -horizontalPadding, dy: -24))
+                }
+            }
         }
         // Extend bounds to cover block images that render below the text line
         // (visibleSource mode uses paragraphSpacing to create space for the image).
@@ -53,6 +94,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         // 1. Code-block backgrounds (behind text)
         drawCodeBlockBackground(at: point, in: context)
+        drawSourcePreviewContainers(at: point, in: context, pass: .fill)
         drawTableBackgrounds(at: point, in: context)
 
         // 2. LaTeX images and horizontal rules (behind text)
@@ -62,7 +104,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 3. Normal text
         super.draw(at: point, in: context)
 
-        // 4. Table borders and task checkboxes (on top of text)
+        // 4. Preview/table borders and task checkboxes (on top of text)
+        drawSourcePreviewContainers(at: point, in: context, pass: .stroke)
         drawTableBorders(at: point, in: context)
         drawTaskCheckboxes(at: point, in: context)
     }
@@ -117,6 +160,59 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return nil
     }
 
+    private func drawPositionAcrossLayout(
+        forDocumentCharAt docIndex: Int,
+        point: CGPoint
+    ) -> (x: CGFloat, baselineY: CGFloat, lineHeight: CGFloat)? {
+        guard let textLayoutManager,
+              let textContentManager = textLayoutManager.textContentManager,
+              let textRange = NSTextRange(
+                markdownNSRange: NSRange(location: docIndex, length: 1),
+                in: textContentManager
+              ) else {
+            return drawPosition(forDocumentCharAt: docIndex, point: point)
+        }
+
+        textLayoutManager.ensureLayout(for: textRange)
+        var result: (x: CGFloat, baselineY: CGFloat, lineHeight: CGFloat)?
+        textLayoutManager.markdownEnumerateTextLayoutFragments(
+            in: textRange,
+            options: [.ensuresLayout]
+        ) { [weak self] layoutFragment in
+            guard let self,
+                  let fragmentRange = NSRange(
+                    markdownTextRange: layoutFragment.rangeInElement,
+                    in: textContentManager
+                  ) else {
+                return true
+            }
+            let localIndex = docIndex - fragmentRange.location
+            guard localIndex >= 0 else { return true }
+
+            for lineFragment in layoutFragment.textLineFragments {
+                let lineRange = lineFragment.characterRange
+                guard localIndex >= lineRange.location,
+                      localIndex < lineRange.location + lineRange.length else {
+                    continue
+                }
+                let charPos = lineFragment.locationForCharacter(at: localIndex)
+                let bounds = lineFragment.typographicBounds
+                let fragmentOffset = sourcePreviewFragmentOffset(
+                    for: layoutFragment,
+                    point: point
+                )
+                result = (
+                    x: fragmentOffset.x + bounds.origin.x + charPos.x,
+                    baselineY: fragmentOffset.y + bounds.origin.y + charPos.y,
+                    lineHeight: bounds.height
+                )
+                return false
+            }
+            return true
+        }
+        return result ?? drawPosition(forDocumentCharAt: docIndex, point: point)
+    }
+
     /// Typographic bounds of the line fragment containing `localIndex`
     /// (index relative to the fragment, not the document).
     private func lineBounds(forLocalIndex localIndex: Int, point: CGPoint) -> CGRect? {
@@ -133,35 +229,513 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return nil
     }
 
+    // MARK: - Source Preview Containers
+
+    private var hasSourcePreviewContainer: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        var found = false
+        ts.enumerateAttribute(.markdownSourcePreviewContainer, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    private func drawSourcePreviewContainers(
+        at point: CGPoint,
+        in context: CGContext,
+        pass: SourcePreviewContainerDrawPass
+    ) {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
+        var drawnRanges = Set<String>()
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
+        NSGraphicsContext.current = nsContext
+
+        ts.enumerateAttribute(.markdownSourcePreviewContainer, in: range, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0 else { return }
+            var effectiveRange = NSRange(location: NSNotFound, length: 0)
+            _ = ts.attribute(
+                .markdownSourcePreviewContainer,
+                at: intersection.location,
+                longestEffectiveRange: &effectiveRange,
+                in: NSRange(location: 0, length: ts.length)
+            )
+            let containerRange = effectiveRange.location != NSNotFound ? effectiveRange : attrRange
+            let key = "\(containerRange.location):\(containerRange.length)"
+            guard drawnRanges.insert(key).inserted else { return }
+            drawSourcePreviewContainer(containerRange: containerRange, point: point, pass: pass)
+        }
+    }
+
+    private func sourcePreviewContainerRanges(intersecting range: NSRange) -> [NSRange] {
+        guard let ts = textStorage, range.length > 0 else { return [] }
+        var ranges: [NSRange] = []
+        var seen = Set<String>()
+        ts.enumerateAttribute(.markdownSourcePreviewContainer, in: range, options: []) { value, attrRange, _ in
+            guard value != nil else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0 else { return }
+            var effectiveRange = NSRange(location: NSNotFound, length: 0)
+            _ = ts.attribute(
+                .markdownSourcePreviewContainer,
+                at: intersection.location,
+                longestEffectiveRange: &effectiveRange,
+                in: NSRange(location: 0, length: ts.length)
+            )
+            let containerRange = effectiveRange.location != NSNotFound ? effectiveRange : attrRange
+            let key = "\(containerRange.location):\(containerRange.length)"
+            guard seen.insert(key).inserted else { return }
+            ranges.append(containerRange)
+        }
+        return ranges
+    }
+
+    private func drawSourcePreviewContainer(
+        containerRange: NSRange,
+        point: CGPoint,
+        pass: SourcePreviewContainerDrawPass
+    ) {
+        guard let ts = textStorage,
+              let fragmentRange = fragmentNSRange,
+              let labelRange = sourcePreviewLabelRange(in: containerRange) else {
+            return
+        }
+        let fragmentContainsLabel = NSIntersectionRange(labelRange, fragmentRange).length > 0
+        guard let pos = fragmentContainsLabel
+            ? drawPosition(forDocumentCharAt: labelRange.location, point: point)
+            : drawPositionAcrossLayout(forDocumentCharAt: labelRange.location, point: point) else {
+            return
+        }
+
+        let nsText = ts.string as NSString
+        guard NSMaxRange(labelRange) <= nsText.length else { return }
+        let label = nsText.substring(with: labelRange)
+        guard !label.isEmpty else { return }
+
+        let textView = textLayoutManager?.textContainer?.textView as? NativeTextView
+        let font = NSFont.systemFont(ofSize: Self.sourcePreviewLabelFontSize, weight: .semibold)
+        let textColor = textView?.configuration.theme.mutedText ?? .secondaryLabelColor
+        let textAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor
+        ]
+        let textSize = (label as NSString).size(withAttributes: textAttributes)
+        let horizontalPadding: CGFloat = 18
+        let verticalPadding: CGFloat = 7
+        let tabWidth = ceil(max(128, textSize.width + horizontalPadding * 2))
+        let tabHeight = ceil(max(30, textSize.height + verticalPadding * 2))
+
+        let localIndex = labelRange.location - fragmentRange.location
+        let centerY = lineBounds(forLocalIndex: localIndex, point: point)?.midY
+            ?? (pos.baselineY - font.ascender / 2)
+        let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let strokeWidth = max(1.0 / scale, 0.5)
+        func align(_ value: CGFloat) -> CGFloat {
+            (value * scale).rounded(.toNearestOrAwayFromZero) / scale
+        }
+
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        let containerLeft = point.x - layoutFragmentFrame.origin.x + strokeWidth
+        let containerRight = point.x - layoutFragmentFrame.origin.x + containerWidth - strokeWidth
+        let tabX = align(max(containerLeft, pos.x - horizontalPadding))
+        let tabRect = CGRect(
+            x: tabX,
+            y: align(centerY - tabHeight / 2),
+            width: tabWidth,
+            height: tabHeight
+        )
+        guard !tabRect.isEmpty, !tabRect.isNull else { return }
+
+        let visualRange = sourcePreviewVisualRange(containerRange: containerRange, labelRange: labelRange)
+        let contentRects = sourcePreviewContentRects(forDocumentRange: visualRange, point: point)
+        let maxContentY = contentRects.map(\.maxY).max() ?? tabRect.maxY
+        let maxContentX = contentRects.map(\.maxX).max() ?? tabRect.maxX
+        let bodyTop = align(tabRect.maxY - strokeWidth)
+        let bodyRight = align(max(containerRight, maxContentX + horizontalPadding, tabRect.maxX + 96))
+        let bodyBottom = align(max(maxContentY + 10, bodyTop + 48))
+        let bodyRect = CGRect(
+            x: tabRect.minX,
+            y: bodyTop,
+            width: max(1, bodyRight - tabRect.minX),
+            height: max(1, bodyBottom - bodyTop)
+        )
+        guard !bodyRect.isEmpty, !bodyRect.isNull else { return }
+
+        let fillColor = codeBlockBackgroundColor()
+        fillColor.setFill()
+        textColor.withAlphaComponent(0.42).setStroke()
+        let path = sourcePreviewContainerPath(
+            tabRect: tabRect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2),
+            bodyRect: bodyRect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2),
+            radius: 9
+        )
+        path.lineWidth = strokeWidth
+        switch pass {
+        case .fill:
+            guard let fillClipRect = sourcePreviewFillClipRect(
+                containerRange: containerRange,
+                tabRect: tabRect,
+                bodyRect: bodyRect,
+                point: point
+            ) else {
+                return
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: fillClipRect).addClip()
+            path.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        case .stroke:
+            guard fragmentContainsLabel else { return }
+            path.stroke()
+            drawSourcePreviewLabel(
+                label,
+                in: tabRect,
+                textSize: textSize,
+                attributes: textAttributes
+            )
+        }
+    }
+
+    private func sourcePreviewFillClipRect(
+        containerRange: NSRange,
+        tabRect: CGRect,
+        bodyRect: CGRect,
+        point: CGPoint
+    ) -> CGRect? {
+        guard let fragmentRange = fragmentNSRange else { return nil }
+        let fragmentContainerRange = NSIntersectionRange(fragmentRange, containerRange)
+        guard fragmentContainerRange.length > 0 else { return nil }
+
+        var rects = lineBounds(forDocumentRange: fragmentContainerRange, point: point)
+        rects.append(contentsOf: sourcePreviewAttachmentRects(
+            forDocumentRange: fragmentContainerRange,
+            point: point
+        ))
+        guard var clipRect = rects.first else { return nil }
+        for rect in rects.dropFirst() {
+            clipRect = clipRect.union(rect)
+        }
+
+        let verticalPadding: CGFloat = 10
+        clipRect = CGRect(
+            x: min(tabRect.minX, bodyRect.minX) - 1,
+            y: clipRect.minY - verticalPadding,
+            width: max(tabRect.maxX, bodyRect.maxX) - min(tabRect.minX, bodyRect.minX) + 2,
+            height: clipRect.height + verticalPadding * 2
+        )
+        if let labelRange = sourcePreviewLabelRange(in: containerRange),
+           NSIntersectionRange(fragmentContainerRange, labelRange).length > 0 {
+            let tabBand = CGRect(
+                x: tabRect.minX - 1,
+                y: tabRect.minY - 1,
+                width: max(tabRect.width, bodyRect.width) + 2,
+                height: max(tabRect.height + 12, 1)
+            )
+            clipRect = clipRect.union(tabBand)
+        }
+
+        let containerRect = tabRect.union(bodyRect).insetBy(dx: -1, dy: -1)
+        let clipped = clipRect.intersection(containerRect)
+        return clipped.isNull || clipped.isEmpty ? nil : clipped
+    }
+
+    private func drawSourcePreviewLabel(
+        _ label: String,
+        in tabRect: CGRect,
+        textSize: CGSize,
+        attributes: [NSAttributedString.Key: Any]
+    ) {
+        let textRect = CGRect(
+            x: tabRect.midX - textSize.width / 2,
+            y: tabRect.midY - textSize.height / 2,
+            width: textSize.width + 1,
+            height: textSize.height + 1
+        )
+        (label as NSString).draw(in: textRect, withAttributes: attributes)
+    }
+
+    private func sourcePreviewLabelRange(in containerRange: NSRange) -> NSRange? {
+        guard let ts = textStorage,
+              containerRange.location >= 0,
+              NSMaxRange(containerRange) <= ts.length else {
+            return nil
+        }
+
+        var result: NSRange?
+        ts.enumerateAttribute(.markdownSourcePreviewLabel, in: containerRange, options: []) { value, attrRange, stop in
+            guard value != nil else { return }
+            result = attrRange
+            stop.pointee = true
+        }
+        return result
+    }
+
+    private func sourcePreviewVisualRange(containerRange: NSRange, labelRange: NSRange) -> NSRange {
+        guard let ts = textStorage else { return labelRange }
+        let nsText = ts.string as NSString
+        var lowerBound = labelRange.location
+        var upperBound = NSMaxRange(containerRange)
+        let newline = unichar(10)
+
+        while lowerBound < upperBound,
+              nsText.character(at: lowerBound) == newline {
+            lowerBound += 1
+        }
+        while upperBound > lowerBound,
+              nsText.character(at: upperBound - 1) == newline {
+            upperBound -= 1
+        }
+
+        if upperBound <= lowerBound {
+            return labelRange
+        }
+        return NSRange(location: lowerBound, length: upperBound - lowerBound)
+    }
+
+    private func lineBounds(forDocumentRange documentRange: NSRange, point: CGPoint) -> [CGRect] {
+        guard let fragmentRange = fragmentNSRange else { return [] }
+        let intersection = NSIntersectionRange(fragmentRange, documentRange)
+        guard intersection.length > 0 else { return [] }
+        let localRange = NSRange(
+            location: intersection.location - fragmentRange.location,
+            length: intersection.length
+        )
+
+        return textLineFragments.compactMap { lineFragment -> CGRect? in
+            guard NSIntersectionRange(localRange, lineFragment.characterRange).length > 0 else { return nil }
+            let bounds = lineFragment.typographicBounds
+            return CGRect(
+                x: point.x + lineFragment.glyphOrigin.x + bounds.origin.x,
+                y: point.y + bounds.origin.y,
+                width: max(bounds.width, 1),
+                height: max(bounds.height, 1)
+            )
+        }
+    }
+
+    private func sourcePreviewContentRects(forDocumentRange documentRange: NSRange, point: CGPoint) -> [CGRect] {
+        let lineRects = sourcePreviewLineRectsAcrossLayout(forDocumentRange: documentRange, point: point)
+        var rects = lineRects.map(\.rect)
+        rects.append(contentsOf: sourcePreviewAttachmentRects(
+            forDocumentRange: documentRange,
+            lineRects: lineRects
+        ))
+        if rects.isEmpty {
+            rects = lineBounds(forDocumentRange: documentRange, point: point)
+            rects.append(contentsOf: sourcePreviewAttachmentRects(forDocumentRange: documentRange, point: point))
+        }
+        return rects
+    }
+
+    private func sourcePreviewAttachmentRects(forDocumentRange documentRange: NSRange, point: CGPoint) -> [CGRect] {
+        let lineRects = sourcePreviewLineRectsAcrossLayout(forDocumentRange: documentRange, point: point)
+        let globalRects = sourcePreviewAttachmentRects(forDocumentRange: documentRange, lineRects: lineRects)
+        if !globalRects.isEmpty {
+            return globalRects
+        }
+        guard let ts = textStorage,
+              let fragmentRange = fragmentNSRange else {
+            return []
+        }
+        let intersection = NSIntersectionRange(fragmentRange, documentRange)
+        guard intersection.length > 0 else { return [] }
+
+        var rects: [CGRect] = []
+        ts.enumerateAttribute(.attachment, in: intersection, options: []) { [weak self] value, attrRange, _ in
+            guard let self,
+                  let attachment = value as? NSTextAttachment,
+                  let lineRect = lineBounds(forDocumentRange: attrRange, point: point).first else {
+                return
+            }
+            let bounds = attachment.bounds
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            rects.append(CGRect(
+                x: lineRect.minX + bounds.minX,
+                y: lineRect.minY,
+                width: bounds.width,
+                height: bounds.height
+            ))
+        }
+        return rects
+    }
+
+    private func sourcePreviewLineRectsAcrossLayout(
+        forDocumentRange documentRange: NSRange,
+        point: CGPoint
+    ) -> [SourcePreviewLineRect] {
+        guard let textLayoutManager,
+              let textContentManager = textLayoutManager.textContentManager,
+              documentRange.location != NSNotFound,
+              documentRange.length > 0,
+              let textRange = NSTextRange(markdownNSRange: documentRange, in: textContentManager) else {
+            return lineBounds(forDocumentRange: documentRange, point: point).map {
+                SourcePreviewLineRect(range: documentRange, rect: $0)
+            }
+        }
+
+        textLayoutManager.ensureLayout(for: textRange)
+        var rects: [SourcePreviewLineRect] = []
+        let documentEnd = NSMaxRange(documentRange)
+        textLayoutManager.markdownEnumerateTextLayoutFragments(
+            in: textRange,
+            options: [.ensuresLayout]
+        ) { [weak self] layoutFragment in
+            guard let self,
+                  let fragmentRange = NSRange(
+                    markdownTextRange: layoutFragment.rangeInElement,
+                    in: textContentManager
+                  ) else {
+                return true
+            }
+            if fragmentRange.location >= documentEnd {
+                return false
+            }
+
+            let fragmentOffset = sourcePreviewFragmentOffset(for: layoutFragment, point: point)
+            for lineFragment in layoutFragment.textLineFragments {
+                let absoluteLineRange: NSRange
+                if let lineTextRange = lineFragment.markdownTextRange(in: layoutFragment),
+                   let lineRange = NSRange(markdownTextRange: lineTextRange, in: textContentManager) {
+                    absoluteLineRange = lineRange
+                } else {
+                    absoluteLineRange = NSRange(
+                        location: fragmentRange.location + lineFragment.characterRange.location,
+                        length: lineFragment.characterRange.length
+                    )
+                }
+                guard NSIntersectionRange(absoluteLineRange, documentRange).length > 0 else { continue }
+                let bounds = lineFragment.typographicBounds
+                rects.append(SourcePreviewLineRect(
+                    range: absoluteLineRange,
+                    rect: CGRect(
+                        x: fragmentOffset.x + lineFragment.glyphOrigin.x + bounds.origin.x,
+                        y: fragmentOffset.y + bounds.origin.y,
+                        width: max(bounds.width, 1),
+                        height: max(bounds.height, 1)
+                    )
+                ))
+            }
+
+            return NSMaxRange(fragmentRange) < documentEnd
+        }
+
+        return rects
+    }
+
+    private func sourcePreviewAttachmentRects(
+        forDocumentRange documentRange: NSRange,
+        lineRects: [SourcePreviewLineRect]
+    ) -> [CGRect] {
+        guard let ts = textStorage,
+              documentRange.location != NSNotFound,
+              documentRange.length > 0,
+              NSMaxRange(documentRange) <= ts.length else {
+            return []
+        }
+
+        var rects: [CGRect] = []
+        ts.enumerateAttribute(.attachment, in: documentRange, options: []) { value, attrRange, _ in
+            guard let attachment = value as? NSTextAttachment else { return }
+            let clippedRange = NSIntersectionRange(attrRange, documentRange)
+            guard clippedRange.length > 0,
+                  let lineRect = lineRects.first(where: {
+                    NSIntersectionRange($0.range, clippedRange).length > 0
+                  })?.rect else {
+                return
+            }
+            let bounds = attachment.bounds
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            rects.append(CGRect(
+                x: lineRect.minX + bounds.minX,
+                y: lineRect.minY,
+                width: bounds.width,
+                height: bounds.height
+            ))
+        }
+        return rects
+    }
+
+    private func sourcePreviewFragmentOffset(
+        for layoutFragment: NSTextLayoutFragment,
+        point: CGPoint
+    ) -> CGPoint {
+        CGPoint(
+            x: point.x + layoutFragment.layoutFragmentFrame.origin.x - layoutFragmentFrame.origin.x,
+            y: point.y + layoutFragment.layoutFragmentFrame.origin.y - layoutFragmentFrame.origin.y
+        )
+    }
+
+    private func sourcePreviewContainerPath(tabRect rawTabRect: CGRect, bodyRect rawBodyRect: CGRect, radius: CGFloat) -> NSBezierPath {
+        let tabRect = rawTabRect.standardized
+        let bodyRect = rawBodyRect.standardized
+        let tabRadius = min(radius, tabRect.width / 2, tabRect.height / 2)
+        let bodyRadius = min(radius, bodyRect.width / 2, bodyRect.height / 2)
+        let path = NSBezierPath()
+
+        path.move(to: CGPoint(x: tabRect.minX + tabRadius, y: tabRect.minY))
+        path.line(to: CGPoint(x: tabRect.maxX - tabRadius, y: tabRect.minY))
+        path.curve(
+            to: CGPoint(x: tabRect.maxX, y: tabRect.minY + tabRadius),
+            controlPoint1: CGPoint(x: tabRect.maxX - tabRadius * 0.45, y: tabRect.minY),
+            controlPoint2: CGPoint(x: tabRect.maxX, y: tabRect.minY + tabRadius * 0.45)
+        )
+        path.line(to: CGPoint(x: tabRect.maxX, y: bodyRect.minY))
+        path.line(to: CGPoint(x: bodyRect.maxX - bodyRadius, y: bodyRect.minY))
+        path.curve(
+            to: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRadius),
+            controlPoint1: CGPoint(x: bodyRect.maxX - bodyRadius * 0.45, y: bodyRect.minY),
+            controlPoint2: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRadius * 0.45)
+        )
+        path.line(to: CGPoint(x: bodyRect.maxX, y: bodyRect.maxY - bodyRadius))
+        path.curve(
+            to: CGPoint(x: bodyRect.maxX - bodyRadius, y: bodyRect.maxY),
+            controlPoint1: CGPoint(x: bodyRect.maxX, y: bodyRect.maxY - bodyRadius * 0.45),
+            controlPoint2: CGPoint(x: bodyRect.maxX - bodyRadius * 0.45, y: bodyRect.maxY)
+        )
+        path.line(to: CGPoint(x: bodyRect.minX + bodyRadius, y: bodyRect.maxY))
+        path.curve(
+            to: CGPoint(x: bodyRect.minX, y: bodyRect.maxY - bodyRadius),
+            controlPoint1: CGPoint(x: bodyRect.minX + bodyRadius * 0.45, y: bodyRect.maxY),
+            controlPoint2: CGPoint(x: bodyRect.minX, y: bodyRect.maxY - bodyRadius * 0.45)
+        )
+        path.line(to: CGPoint(x: bodyRect.minX, y: tabRect.minY + tabRadius))
+        path.curve(
+            to: CGPoint(x: tabRect.minX + tabRadius, y: tabRect.minY),
+            controlPoint1: CGPoint(x: tabRect.minX, y: tabRect.minY + tabRadius * 0.45),
+            controlPoint2: CGPoint(x: tabRect.minX + tabRadius * 0.45, y: tabRect.minY)
+        )
+        path.close()
+        return path
+    }
+
     // MARK: - Code Block Background
 
     private var hasCodeBlockBackground: Bool {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
-        return ts.attribute(.markdownCodeBlock, at: range.location, effectiveRange: nil) != nil
+        var found = false
+        ts.enumerateAttribute(.markdownCodeBlock, in: range, options: []) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
     }
 
     private func drawCodeBlockBackground(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        guard ts.attribute(.markdownCodeBlock, at: range.location, effectiveRange: nil) != nil else { return }
-        let color = (ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor)
-            ?? codeBlockBackgroundColor()
-
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
-
-        var effectiveHeight = layoutFragmentFrame.height
-        if textLineFragments.count > 1,
-           let lastLF = textLineFragments.last,
-           lastLF.characterRange.length == 0 {
-            effectiveHeight -= lastLF.typographicBounds.height
-        }
-
         let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        let rawY = point.y
-        let rawMaxY = point.y + effectiveHeight
-        let snappedY = floor(rawY * scale) / scale
-        let snappedMaxY = ceil(rawMaxY * scale) / scale
 
         // Draw full-width background, clipping out any active selection rects
         // so the system's blue selection highlight remains visible inside code blocks.
@@ -170,25 +744,52 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
         NSGraphicsContext.current = nsContext
 
-        let bgRect = CGRect(
-            x: point.x - layoutFragmentFrame.origin.x,
-            y: snappedY,
-            width: containerWidth,
-            height: snappedMaxY - snappedY
-        )
+        var drawnLineStarts = Set<Int>()
+        ts.enumerateAttribute(.markdownCodeBlock, in: range, options: []) { [weak self] value, attrRange, _ in
+            guard let self, value != nil else { return }
+            let intersection = NSIntersectionRange(range, attrRange)
+            guard intersection.length > 0 else { return }
+            let color = (ts.attribute(.backgroundColor, at: intersection.location, effectiveRange: nil) as? NSColor)
+                ?? codeBlockBackgroundColor()
+            let localRange = NSRange(location: intersection.location - range.location, length: intersection.length)
 
-        let selectionRects = selectionRectsInDrawCoordinates(drawPoint: point, snappedY: snappedY, snappedMaxY: snappedMaxY)
-        color.setFill()
-        if selectionRects.isEmpty {
-            NSBezierPath(rect: bgRect).fill()
-        } else {
-            let path = NSBezierPath()
-            path.windingRule = .evenOdd
-            path.appendRect(bgRect)
-            for r in selectionRects {
-                path.appendRect(r.intersection(bgRect))
+            for lineFragment in textLineFragments {
+                guard NSIntersectionRange(localRange, lineFragment.characterRange).length > 0,
+                      drawnLineStarts.insert(lineFragment.characterRange.location).inserted else {
+                    continue
+                }
+
+                let bounds = lineFragment.typographicBounds
+                let rawY = point.y + bounds.minY
+                let rawMaxY = point.y + bounds.maxY
+                let snappedY = floor(rawY * scale) / scale
+                let snappedMaxY = ceil(rawMaxY * scale) / scale
+                let bgRect = CGRect(
+                    x: point.x - layoutFragmentFrame.origin.x,
+                    y: snappedY,
+                    width: containerWidth,
+                    height: snappedMaxY - snappedY
+                )
+                guard bgRect.width > 0, bgRect.height > 0 else { continue }
+
+                let selectionRects = selectionRectsInDrawCoordinates(
+                    drawPoint: point,
+                    snappedY: snappedY,
+                    snappedMaxY: snappedMaxY
+                )
+                color.setFill()
+                if selectionRects.isEmpty {
+                    NSBezierPath(rect: bgRect).fill()
+                } else {
+                    let path = NSBezierPath()
+                    path.windingRule = .evenOdd
+                    path.appendRect(bgRect)
+                    for r in selectionRects {
+                        path.appendRect(r.intersection(bgRect))
+                    }
+                    path.fill()
+                }
             }
-            path.fill()
         }
     }
 

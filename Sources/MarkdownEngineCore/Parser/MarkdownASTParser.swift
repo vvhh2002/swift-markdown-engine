@@ -39,17 +39,75 @@ enum MarkdownASTParser {
     private static let markdownLinkRegex = try! NSRegularExpression(
         pattern: "\\[([^\\]\\r\\n]+)\\]\\(([^\\)\\r\\n]+)\\)"
     )
+    private static let markdownLinkReferenceRegex = try! NSRegularExpression(
+        pattern: #"\[([^\]\r\n]+)\]\[([^\]\r\n]*)\]"#
+    )
+    private static let markdownShortcutReferenceRegex = try! NSRegularExpression(
+        pattern: #"\[([^\]\r\n]+)\]"#
+    )
+    private static let autolinkRegex = try! NSRegularExpression(
+        pattern: #"<((?:https?://|ftp://)[^\s<>]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})>"#,
+        options: [.caseInsensitive]
+    )
+    private static let bareURLRegex = try! NSRegularExpression(
+        pattern: #"(?i)(?:https?://|www\.)[^\s<>\[\]()]+(?:\([^\s<>\[\]]+\)|[^\s<>\[\]().,;:!?])?"#
+    )
+    private static let bareEmailRegex = try! NSRegularExpression(
+        pattern: #"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#
+    )
+    private static let htmlTagRegex = try! NSRegularExpression(
+        pattern: #"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>\r\n]*)?>"#
+    )
+    private static let htmlPairedMediaTagRegex = try! NSRegularExpression(
+        pattern: #"<(video|iframe)\b([^>\r\n]*)>[\s\S]*?</\1>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlSingleMediaTagRegex = try! NSRegularExpression(
+        pattern: #"<(img|video|iframe)\b([^>\r\n]*?)(?:/\s*)?>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlAttributeRegex = try! NSRegularExpression(
+        pattern: #"\b([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlPairedInlineTagRegex = try! NSRegularExpression(
+        pattern: #"<([A-Za-z][A-Za-z0-9-]*)(?:\s[^>\r\n]*)?>([^\r\n]*?)</\1>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlSingleInlineTagRegex = try! NSRegularExpression(
+        pattern: #"</?([A-Za-z][A-Za-z0-9-]*)(?:\s[^>\r\n]*)?/?>"#,
+        options: [.caseInsensitive]
+    )
     private static let headingRegex = try! NSRegularExpression(
         pattern: "^\\s*(#{1,6}) +(.*)$",
+        options: [.anchorsMatchLines]
+    )
+    private static let yamlMetadataLineRegex = try! NSRegularExpression(
+        pattern: #"^[A-Za-z][A-Za-z0-9_-]*[ \t]*:"#
+    )
+    private static let setextHeadingUnderlineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]{0,3}(=+|-+)[ \t]*$"#,
         options: [.anchorsMatchLines]
     )
     private static let horizontalRuleRegex = try! NSRegularExpression(
         pattern: #"^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$"#,
         options: [.anchorsMatchLines]
     )
+    private static let tocMarkerRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*\[(?:toc|TOC|TOCM)\][ \t]*$"#,
+        options: [.anchorsMatchLines]
+    )
+    private static let pageBreakRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*\[={3,}\][ \t]*$"#,
+        options: [.anchorsMatchLines]
+    )
     private static let blockQuoteRegex = try! NSRegularExpression(
         pattern: #"^([ \t]{0,3})((?:>[ \t]?)+)([^\r\n]*)"#,
         options: [.anchorsMatchLines]
+    )
+    private static let calloutMarkerRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*"#,
+        options: [.caseInsensitive]
     )
     private static let taskListRegex = try! NSRegularExpression(
         pattern: #"^([ \t]*)([-+*•]|\d+\.)([ \t]+)(\[[ xX]\])(?=[ \t])"#,
@@ -80,17 +138,50 @@ enum MarkdownASTParser {
     private static let blockLatexRegex = try! NSRegularExpression(
         pattern: #"(?s)(?<!\$)\$\$(.+?)\$\$"#
     )
+    private static let bracketBlockLatexRegex = try! NSRegularExpression(
+        pattern: #"\\\[([\s\S]+?)\\\]"#
+    )
+    private static let inlineDoubleDollarLatexRegex = try! NSRegularExpression(
+        pattern: #"(?<!\$)\$\$([^$\r\n]+?)\$\$(?!\$)"#
+    )
     private static let inlineLatexRegex = try! NSRegularExpression(
         pattern: "(?<!\\$)\\$(?!\\$)([^$\\n]+?)\\$(?!\\$)"
+    )
+    private static let parenInlineLatexRegex = try! NSRegularExpression(
+        pattern: #"\\\(([^\r\n]+?)\\\)"#
     )
     private static let strikethroughRegex = try! NSRegularExpression(
         pattern: #"~~([^\r\n]+?)~~"#
     )
+    private static let typoraHighlightRegex = try! NSRegularExpression(
+        pattern: #"(?<!\=)==([^\r\n]+?)==(?!\=)"#
+    )
+    private static let typoraSubscriptRegex = try! NSRegularExpression(
+        pattern: #"(?<!~)~([^~\r\n]+?)~(?!~)"#
+    )
+    private static let typoraSuperscriptRegex = try! NSRegularExpression(
+        pattern: #"(?<!\^)\^([^\^\r\n]+?)\^(?!\^)"#
+    )
+    private static let htmlInlineStyleRegex = try! NSRegularExpression(
+        pattern: #"<(u|sub|sup|s|del|mark)\b[^>\r\n]*>([^<\r\n]+?)</\1>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlEntityRegex = try! NSRegularExpression(
+        pattern: #"&(?:amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9A-Fa-f]{1,6});"#,
+        options: [.caseInsensitive]
+    )
+    private static let emojiShortcodeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_+\-]):([A-Za-z][A-Za-z0-9_+\-]{0,63}):(?![A-Za-z0-9_+\-])"#
+    )
 
-    static func parse(_ text: String) -> MarkdownMarkupNode {
+    static func parse(
+        _ text: String,
+        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+    ) -> MarkdownMarkupNode {
         let nsText = text as NSString
         let sourceMap = MarkdownSourceMap(text: text)
         let fullRange = NSRange(location: 0, length: nsText.length)
+        let lines = sourceLines(in: nsText)
 
         let fencedCodeNodes = fencedCodeBlockNodes(in: text, sourceMap: sourceMap)
         let indentedCodeNodes = indentedCodeBlockNodes(
@@ -99,13 +190,28 @@ enum MarkdownASTParser {
             sourceMap: sourceMap
         )
         let codeNodes = (fencedCodeNodes + indentedCodeNodes).sorted(by: sourceOrder)
-        let blockLatexNodes = blockLatexNodes(in: text, excluding: codeNodes, sourceMap: sourceMap)
-        let suppressedBlocks = codeNodes + blockLatexNodes
-        let inlineNodes = inlineNodes(in: text, excluding: suppressedBlocks, sourceMap: sourceMap)
+        let yamlFrontMatterNodes = yamlFrontMatterNodes(
+            lines: lines,
+            excluding: codeNodes,
+            sourceMap: sourceMap
+        )
+        let blockLatexNodes = blockLatexNodes(
+            in: text,
+            excluding: codeNodes + yamlFrontMatterNodes,
+            sourceMap: sourceMap
+        )
+        let suppressedBlocks = codeNodes + yamlFrontMatterNodes + blockLatexNodes
+        let inlineNodes = inlineNodes(
+            in: text,
+            excluding: suppressedBlocks,
+            sourceMap: sourceMap,
+            typoraExtensions: typoraExtensions
+        )
         let blockNodes = structuralBlockNodes(
             in: text,
-            lines: sourceLines(in: nsText),
+            lines: lines,
             codeNodes: codeNodes,
+            yamlFrontMatterNodes: yamlFrontMatterNodes,
             blockLatexNodes: blockLatexNodes,
             inlineNodes: inlineNodes,
             sourceMap: sourceMap
@@ -133,12 +239,13 @@ enum MarkdownASTParser {
         in text: String,
         lines: [SourceLine],
         codeNodes: [MarkdownMarkupNode],
+        yamlFrontMatterNodes: [MarkdownMarkupNode],
         blockLatexNodes: [MarkdownMarkupNode],
         inlineNodes: [MarkdownMarkupNode],
         sourceMap: MarkdownSourceMap
     ) -> [MarkdownMarkupNode] {
-        let excludedNodes = codeNodes + blockLatexNodes
-        var nodes = codeNodes + blockLatexNodes
+        let excludedNodes = codeNodes + yamlFrontMatterNodes + blockLatexNodes
+        var nodes = excludedNodes
         nodes.append(contentsOf: tableNodes(
             in: text,
             lines: lines,
@@ -167,20 +274,75 @@ enum MarkdownASTParser {
             index += 1
         }
 
+        index = 0
+        while index + 1 < lines.count {
+            if rangeOverlaps(lines[index].contentRange, nodes.map(\.range))
+                || rangeOverlaps(lines[index + 1].contentRange, nodes.map(\.range)) {
+                index += 1
+                continue
+            }
+            if let heading = setextHeadingNode(
+                from: lines[index],
+                underline: lines[index + 1],
+                inlineNodes: inlineNodes,
+                sourceMap: sourceMap
+            ) {
+                nodes.append(heading)
+                index += 2
+                continue
+            }
+            index += 1
+        }
+
+        nodes.append(contentsOf: htmlBlockNodes(
+            lines: lines,
+            excludedNodes: nodes,
+            inlineNodes: inlineNodes,
+            sourceMap: sourceMap
+        ))
+
+        var activeCalloutKind: MarkdownCalloutKind?
         for line in lines {
-            if rangeOverlaps(line.contentRange, nodes.map(\.range)) { continue }
+            if rangeOverlaps(line.contentRange, nodes.map(\.range)) {
+                activeCalloutKind = nil
+                continue
+            }
             if let heading = headingNode(from: line, in: text, inlineNodes: inlineNodes, sourceMap: sourceMap) {
+                activeCalloutKind = nil
                 nodes.append(heading)
                 continue
             }
+            if let tocMarker = tocMarkerNode(from: line, sourceMap: sourceMap) {
+                activeCalloutKind = nil
+                nodes.append(tocMarker)
+                continue
+            }
+            if let pageBreak = pageBreakNode(from: line, sourceMap: sourceMap) {
+                activeCalloutKind = nil
+                nodes.append(pageBreak)
+                continue
+            }
             if let thematicBreak = thematicBreakNode(from: line, in: text, sourceMap: sourceMap) {
+                activeCalloutKind = nil
                 nodes.append(thematicBreak)
                 continue
             }
-            if let blockQuote = blockQuoteNode(from: line, in: text, inlineNodes: inlineNodes, sourceMap: sourceMap) {
+            if let blockQuote = blockQuoteNode(
+                from: line,
+                in: text,
+                inlineNodes: inlineNodes,
+                continuingCalloutKind: activeCalloutKind,
+                sourceMap: sourceMap
+            ) {
+                if case .callout(let kind, _) = blockQuote.kind {
+                    activeCalloutKind = kind
+                } else {
+                    activeCalloutKind = nil
+                }
                 nodes.append(blockQuote)
                 continue
             }
+            activeCalloutKind = nil
             if let footnote = footnoteDefinitionNode(from: line, in: text, sourceMap: sourceMap) {
                 nodes.append(footnote)
                 continue
@@ -191,6 +353,123 @@ enum MarkdownASTParser {
         }
 
         return nodes.sorted(by: sourceOrder)
+    }
+
+    private static func htmlBlockNodes(
+        lines: [SourceLine],
+        excludedNodes: [MarkdownMarkupNode],
+        inlineNodes: [MarkdownMarkupNode],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        var nodes: [MarkdownMarkupNode] = []
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            guard !rangeOverlaps(line.contentRange, excludedNodes.map(\.range) + nodes.map(\.range)),
+                  isHTMLBlockStart(line.text) else {
+                index += 1
+                continue
+            }
+
+            var endIndex = index
+            var cursor = index + 1
+            while cursor < lines.count {
+                let candidate = lines[cursor]
+                guard !rangeOverlaps(candidate.contentRange, excludedNodes.map(\.range) + nodes.map(\.range)),
+                      !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    break
+                }
+                endIndex = cursor
+                cursor += 1
+            }
+
+            let start = lines[index].contentRange.location
+            let end = NSMaxRange(lines[endIndex].contentRange)
+            let range = NSRange(location: start, length: max(0, end - start))
+            nodes.append(makeNode(
+                kind: .htmlBlock,
+                range: range,
+                contentRange: range,
+                children: inlineChildNodes(containedIn: range, from: inlineNodes),
+                sourceMap: sourceMap
+            ))
+            index = endIndex + 1
+        }
+        return nodes
+    }
+
+    private static func isHTMLBlockStart(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<") else { return false }
+        if trimmed.lowercased().hasPrefix("<!doctype") || trimmed.hasPrefix("<!--") {
+            return true
+        }
+        guard let tagName = htmlTagName(atStartOf: trimmed) else { return false }
+        return htmlBlockTagNames.contains(tagName)
+    }
+
+    private static let htmlBlockTagNames: Set<String> = [
+        "address", "article", "aside", "base", "basefont", "blockquote", "body",
+        "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir",
+        "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+        "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
+        "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem",
+        "nav", "noframes", "ol", "optgroup", "option", "p", "param", "section",
+        "source", "style", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
+        "title", "tr", "track", "ul", "script", "pre", "video", "img"
+    ]
+
+    private static func htmlTagName(atStartOf text: String) -> String? {
+        var value = text
+        if value.hasPrefix("</") {
+            value.removeFirst(2)
+        } else if value.hasPrefix("<") {
+            value.removeFirst()
+        }
+        let name = value.prefix { character in
+            character.isLetter || character.isNumber || character == "-"
+        }
+        return name.isEmpty ? nil : name.lowercased()
+    }
+
+    private static func yamlFrontMatterNodes(
+        lines: [SourceLine],
+        excluding excludedNodes: [MarkdownMarkupNode],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        guard lines.count >= 2,
+              let first = lines.first,
+              !rangeOverlaps(first.contentRange, excludedNodes.map(\.range)),
+              first.text.trimmingCharacters(in: .whitespacesAndNewlines) == "---" else {
+            return []
+        }
+
+        for closingIndex in lines.indices.dropFirst() {
+            let line = lines[closingIndex]
+            guard !rangeOverlaps(line.contentRange, excludedNodes.map(\.range)) else { break }
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed == "---" || trimmed == "..." else { continue }
+
+            let contentStart = NSMaxRange(first.fullRange)
+            let contentLength = max(0, line.contentRange.location - contentStart)
+            let metadataLines = lines[lines.index(after: lines.startIndex)..<closingIndex]
+            guard metadataLines.contains(where: isYAMLMetadataLine) else {
+                return []
+            }
+            let range = NSRange(
+                location: first.contentRange.location,
+                length: NSMaxRange(line.fullRange) - first.contentRange.location
+            )
+            return [makeNode(
+                kind: .yamlFrontMatter,
+                range: range,
+                contentRange: NSRange(location: contentStart, length: contentLength),
+                markerRanges: [first.contentRange, line.contentRange],
+                sourceMap: sourceMap
+            )]
+        }
+
+        return []
     }
 
     private static func fencedCodeBlockNodes(
@@ -209,9 +488,14 @@ enum MarkdownASTParser {
             let openingMarker = NSRange(location: range.location, length: openingLength)
             let language = nsText.substring(with: match.range(at: 1))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let kind: MarkdownMarkupKind = isMermaidLanguage(language)
-                ? .mermaidBlock
-                : .codeBlock(language: language.isEmpty ? nil : language)
+            let kind: MarkdownMarkupKind
+            if isMermaidLanguage(language) {
+                kind = .mermaidBlock
+            } else if isLatexFenceLanguage(language) {
+                kind = .latexBlock
+            } else {
+                kind = .codeBlock(language: language.isEmpty ? nil : language)
+            }
             return makeNode(
                 kind: kind,
                 range: range,
@@ -326,9 +610,45 @@ enum MarkdownASTParser {
     ) -> [MarkdownMarkupNode] {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
-        return blockLatexRegex.matches(in: text, options: [], range: fullRange).compactMap { match in
+        let inlineCodeRanges = inlineCodeRegex
+            .matches(in: text, options: [], range: fullRange)
+            .map { $0.range(at: 0) }
+        let excludedRanges = codeNodes.map(\.range) + inlineCodeRanges
+        return (
+            latexBlockNodes(
+                in: text,
+                regex: blockLatexRegex,
+                fullRange: fullRange,
+                excluding: excludedRanges,
+                requiresLineBoundaries: true,
+                sourceMap: sourceMap
+            )
+            + latexBlockNodes(
+                in: text,
+                regex: bracketBlockLatexRegex,
+                fullRange: fullRange,
+                excluding: excludedRanges,
+                requiresLineBoundaries: false,
+                sourceMap: sourceMap
+            )
+        ).sorted(by: sourceOrder)
+    }
+
+    private static func latexBlockNodes(
+        in text: String,
+        regex: NSRegularExpression,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        requiresLineBoundaries: Bool,
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        let nsText = text as NSString
+        return regex.matches(in: text, options: [], range: fullRange).compactMap { match -> MarkdownMarkupNode? in
             let full = match.range(at: 0)
-            guard !rangeOverlaps(full, codeNodes.map(\.range)) else { return nil }
+            guard !rangeOverlaps(full, excludedRanges),
+                  !requiresLineBoundaries || isBlockLatexLineBounded(full, in: nsText) else {
+                return nil
+            }
             let content = match.range(at: 1)
             return makeNode(
                 kind: .latexBlock,
@@ -341,6 +661,34 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             )
         }
+    }
+
+    private static func isBlockLatexLineBounded(_ range: NSRange, in text: NSString) -> Bool {
+        guard range.length >= 4,
+              NSMaxRange(range) <= text.length else {
+            return false
+        }
+        let openingLineRange = text.lineRange(for: NSRange(location: range.location, length: 0))
+        let beforeOpening = NSRange(
+            location: openingLineRange.location,
+            length: range.location - openingLineRange.location
+        )
+        guard text.substring(with: beforeOpening)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty else {
+            return false
+        }
+
+        let closingLocation = NSMaxRange(range) - 2
+        let closingLineRange = text.lineRange(for: NSRange(location: closingLocation, length: 0))
+        let afterClosingLocation = NSMaxRange(range)
+        let afterClosing = NSRange(
+            location: afterClosingLocation,
+            length: max(0, NSMaxRange(closingLineRange) - afterClosingLocation)
+        )
+        return text.substring(with: afterClosing)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
     }
 
     private static func headingNode(
@@ -372,6 +720,84 @@ enum MarkdownASTParser {
         )
     }
 
+    private static func setextHeadingNode(
+        from line: SourceLine,
+        underline: SourceLine,
+        inlineNodes: [MarkdownMarkupNode],
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        let headingText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let headingLineRange = NSRange(location: 0, length: (line.text as NSString).length)
+        guard !headingText.isEmpty,
+              !headingText.hasPrefix("#"),
+              horizontalRuleRegex.firstMatch(in: line.text, options: [], range: headingLineRange) == nil,
+              firstMatch(setextHeadingUnderlineRegex, in: underline.text, range: NSRange(
+                  location: 0,
+                  length: (underline.text as NSString).length
+              )) != nil else {
+            return nil
+        }
+
+        let trimmedUnderline = underline.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedUnderline.allSatisfy({ $0 == "=" }) || trimmedUnderline.allSatisfy({ $0 == "-" }) else {
+            return nil
+        }
+
+        let level = trimmedUnderline.first == "=" ? 1 : 2
+        let range = NSRange(
+            location: line.contentRange.location,
+            length: NSMaxRange(underline.fullRange) - line.contentRange.location
+        )
+        return makeNode(
+            kind: .heading(level: level),
+            range: range,
+            contentRange: line.contentRange,
+            markerRanges: [underline.fullRange],
+            children: inlineChildNodes(containedIn: line.contentRange, from: inlineNodes),
+            sourceMap: sourceMap
+        )
+    }
+
+    private static func tocMarkerNode(
+        from line: SourceLine,
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        guard line.contentRange.length > 0,
+              firstMatch(tocMarkerRegex, in: line.text, range: NSRange(
+                  location: 0,
+                  length: (line.text as NSString).length
+              )) != nil else {
+            return nil
+        }
+        return makeNode(
+            kind: .tocMarker,
+            range: line.contentRange,
+            contentRange: line.contentRange,
+            markerRanges: [line.contentRange],
+            sourceMap: sourceMap
+        )
+    }
+
+    private static func pageBreakNode(
+        from line: SourceLine,
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        guard line.contentRange.length > 0,
+              firstMatch(pageBreakRegex, in: line.text, range: NSRange(
+                  location: 0,
+                  length: (line.text as NSString).length
+              )) != nil else {
+            return nil
+        }
+        return makeNode(
+            kind: .pageBreak,
+            range: line.contentRange,
+            contentRange: NSRange(location: line.contentRange.location, length: 0),
+            markerRanges: [line.contentRange],
+            sourceMap: sourceMap
+        )
+    }
+
     private static func thematicBreakNode(
         from line: SourceLine,
         in text: String,
@@ -394,6 +820,7 @@ enum MarkdownASTParser {
         from line: SourceLine,
         in text: String,
         inlineNodes: [MarkdownMarkupNode],
+        continuingCalloutKind: MarkdownCalloutKind? = nil,
         sourceMap: MarkdownSourceMap
     ) -> MarkdownMarkupNode? {
         guard let match = firstMatch(blockQuoteRegex, in: text, range: line.contentRange) else { return nil }
@@ -404,6 +831,26 @@ enum MarkdownASTParser {
         let level = (text as NSString).substring(with: marker).reduce(0) { partial, character in
             character == ">" ? partial + 1 : partial
         }
+        if let callout = calloutMarker(in: content, text: text) {
+            return makeNode(
+                kind: .callout(kind: callout.kind, level: max(level, 1)),
+                range: full,
+                contentRange: callout.contentRange,
+                markerRanges: [marker, callout.markerRange],
+                children: inlineChildNodes(containedIn: callout.contentRange, from: inlineNodes),
+                sourceMap: sourceMap
+            )
+        }
+        if let continuingCalloutKind {
+            return makeNode(
+                kind: .callout(kind: continuingCalloutKind, level: max(level, 1)),
+                range: full,
+                contentRange: content,
+                markerRanges: [marker],
+                children: inlineChildNodes(containedIn: content, from: inlineNodes),
+                sourceMap: sourceMap
+            )
+        }
         return makeNode(
             kind: .blockQuote(level: max(level, 1)),
             range: full,
@@ -411,6 +858,34 @@ enum MarkdownASTParser {
             markerRanges: [marker],
             children: inlineChildNodes(containedIn: content, from: inlineNodes),
             sourceMap: sourceMap
+        )
+    }
+
+    private static func calloutMarker(
+        in contentRange: NSRange,
+        text: String
+    ) -> (kind: MarkdownCalloutKind, markerRange: NSRange, contentRange: NSRange)? {
+        guard contentRange.length > 0 else { return nil }
+        let nsText = text as NSString
+        let localText = nsText.substring(with: contentRange)
+        guard let match = calloutMarkerRegex.firstMatch(
+            in: localText,
+            range: NSRange(location: 0, length: (localText as NSString).length)
+        ) else {
+            return nil
+        }
+        let labelRange = match.range(at: 1)
+        guard labelRange.location != NSNotFound,
+              let kind = MarkdownCalloutKind(rawLabel: (localText as NSString).substring(with: labelRange)) else {
+            return nil
+        }
+
+        let markerRange = NSRange(location: contentRange.location, length: match.range.length)
+        let bodyStart = NSMaxRange(markerRange)
+        return (
+            kind: kind,
+            markerRange: markerRange,
+            contentRange: NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
         )
     }
 
@@ -673,11 +1148,31 @@ enum MarkdownASTParser {
     private static func inlineNodes(
         in text: String,
         excluding blockNodes: [MarkdownMarkupNode],
-        sourceMap: MarkdownSourceMap
+        sourceMap: MarkdownSourceMap,
+        typoraExtensions: MarkdownTyporaExtensionOptions
     ) -> [MarkdownMarkupNode] {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         let excludedRanges = blockNodes.map(\.range)
+        let inlineCodeRanges = inlineCodeRegex
+            .matches(in: text, options: [], range: fullRange)
+            .map { $0.range(at: 0) }
+        let htmlTagRanges = htmlTagRegex
+            .matches(in: text, options: [], range: fullRange)
+            .map { $0.range(at: 0) }
+        let referenceDefinitionMatches = linkReferenceDefinitionRegex.matches(
+            in: text,
+            options: [],
+            range: fullRange
+        )
+        let referenceDefinitionRanges = referenceDefinitionMatches.map { $0.range(at: 0) }
+        let referenceIDs = Set(referenceDefinitionMatches.compactMap { match -> String? in
+            let idRange = match.range(at: 1)
+            guard idRange.location != NSNotFound else { return nil }
+            let id = nsText.substring(with: idRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !id.hasPrefix("^") else { return nil }
+            return normalizedReferenceID(id)
+        })
         var nodes: [MarkdownMarkupNode] = []
 
         nodes.append(contentsOf: emphasisNodes(in: text, sourceMap: sourceMap))
@@ -699,10 +1194,89 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             )
         })
+        if typoraExtensions.highlight {
+            nodes.append(contentsOf: typoraInlineExtensionNodes(
+                kind: .highlight,
+                regex: typoraHighlightRegex,
+                openingMarkerLength: 2,
+                closingMarkerLength: 2,
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            ))
+        }
+        if typoraExtensions.subscriptText {
+            nodes.append(contentsOf: typoraInlineExtensionNodes(
+                kind: .subscriptText,
+                regex: typoraSubscriptRegex,
+                openingMarkerLength: 1,
+                closingMarkerLength: 1,
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            ))
+        }
+        if typoraExtensions.superscriptText {
+            nodes.append(contentsOf: typoraInlineExtensionNodes(
+                kind: .superscriptText,
+                regex: typoraSuperscriptRegex,
+                openingMarkerLength: 1,
+                closingMarkerLength: 1,
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            ))
+        }
+        if typoraExtensions.rawHtmlStyling {
+            let htmlInlineStyleNodes = htmlInlineStyleNodes(
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            )
+            nodes.append(contentsOf: htmlInlineStyleNodes)
+            nodes.append(contentsOf: htmlEntityNodes(
+                in: text,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            ))
+            let htmlMediaNodes = htmlMediaNodes(
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges,
+                sourceMap: sourceMap
+            )
+            nodes.append(contentsOf: htmlMediaNodes)
+            nodes.append(contentsOf: htmlInlineNodes(
+                in: text,
+                nsText: nsText,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges + htmlInlineStyleNodes.map(\.range) + htmlMediaNodes.map(\.range),
+                sourceMap: sourceMap
+            ))
+        }
+        if typoraExtensions.emojiShortcodes {
+            nodes.append(contentsOf: emojiShortcodeNodes(
+                in: text,
+                fullRange: fullRange,
+                excluding: excludedRanges + inlineCodeRanges + htmlTagRanges,
+                sourceMap: sourceMap
+            ))
+        }
 
         var imageEmbedRanges: [NSRange] = []
         for match in imageEmbedRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
+            guard !rangeOverlaps(full, htmlTagRanges) else { continue }
             imageEmbedRanges.append(full)
             nodes.append(makeNode(
                 kind: .imageEmbed,
@@ -721,7 +1295,11 @@ enum MarkdownASTParser {
             let full = match.range(at: 0)
             let alt = match.range(at: 1)
             let destination = match.range(at: 2)
-            guard full.length > 0, destination.location != NSNotFound else { continue }
+            guard full.length > 0,
+                  destination.location != NSNotFound,
+                  !rangeOverlaps(full, htmlTagRanges) else {
+                continue
+            }
             nodes.append(makeNode(
                 kind: .image,
                 range: full,
@@ -742,7 +1320,7 @@ enum MarkdownASTParser {
             let label = match.range(at: 2)
             guard full.length > 0,
                   label.location != NSNotFound,
-                  !rangeOverlaps(full, markdownImageRanges) else {
+                  !rangeOverlaps(full, markdownImageRanges + htmlTagRanges) else {
                 continue
             }
             nodes.append(makeNode(
@@ -760,9 +1338,10 @@ enum MarkdownASTParser {
             markdownImageRanges.append(full)
         }
 
+        var wikiLinkRanges: [NSRange] = []
         for match in wikiLinkRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
-            guard !rangeOverlaps(full, imageEmbedRanges) else { continue }
+            guard !rangeOverlaps(full, imageEmbedRanges + htmlTagRanges) else { continue }
             nodes.append(makeNode(
                 kind: .wikiLink,
                 range: full,
@@ -773,11 +1352,17 @@ enum MarkdownASTParser {
                 ],
                 sourceMap: sourceMap
             ))
+            wikiLinkRanges.append(full)
         }
 
+        var markdownLinkRanges: [NSRange] = []
         for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range
-            guard !rangeOverlaps(full, markdownImageRanges) else { continue }
+            guard !rangeOverlaps(
+                full,
+                markdownImageRanges + imageEmbedRanges + wikiLinkRanges + inlineCodeRanges + referenceDefinitionRanges
+                    + htmlTagRanges
+            ) else { continue }
             let textRange = match.range(at: 1)
             let urlRange = match.range(at: 2)
             nodes.append(makeNode(
@@ -792,6 +1377,139 @@ enum MarkdownASTParser {
                 ],
                 sourceMap: sourceMap
             ))
+            markdownLinkRanges.append(full)
+        }
+
+        for match in markdownLinkReferenceRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let textRange = match.range(at: 1)
+            let labelRange = match.range(at: 2)
+            guard full.length > 0,
+                  textRange.location != NSNotFound,
+                  labelRange.location != NSNotFound,
+                  !hasEscapedOrImagePrefix(full, in: nsText),
+                  !rangeOverlaps(
+                      full,
+                      markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
+                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
+                  ) else {
+                continue
+            }
+            let rawLabel = labelRange.length > 0
+                ? nsText.substring(with: labelRange)
+                : nsText.substring(with: textRange)
+            let normalizedID = normalizedReferenceID(rawLabel)
+            guard referenceIDs.contains(normalizedID) else { continue }
+            nodes.append(makeNode(
+                kind: .link,
+                range: full,
+                contentRange: textRange,
+                markerRanges: [
+                    NSRange(location: full.location, length: 1),
+                    NSRange(location: NSMaxRange(textRange), length: 1),
+                    NSRange(location: labelRange.location - 1, length: 1),
+                    NSRange(location: NSMaxRange(labelRange), length: 1)
+                ],
+                sourceMap: sourceMap
+            ))
+            markdownLinkRanges.append(full)
+        }
+
+        for match in autolinkRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let contentRange = match.range(at: 1)
+            guard full.length > 0,
+                  contentRange.location != NSNotFound,
+                  !rangeOverlaps(
+                      full,
+                      markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
+                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
+                  ) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .link,
+                range: full,
+                contentRange: contentRange,
+                markerRanges: [
+                    NSRange(location: full.location, length: 1),
+                    NSRange(location: NSMaxRange(full) - 1, length: 1)
+                ],
+                sourceMap: sourceMap
+            ))
+            markdownLinkRanges.append(full)
+        }
+
+        for match in bareURLRegex.matches(in: text, options: [], range: fullRange) {
+            let full = trimmedBareURLRange(match.range(at: 0), in: nsText)
+            guard full.length > 0,
+                  isBareLinkBoundary(full, in: nsText),
+                  !rangeOverlaps(
+                      full,
+                      markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
+                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
+                  ) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .link,
+                range: full,
+                contentRange: full,
+                sourceMap: sourceMap
+            ))
+            markdownLinkRanges.append(full)
+        }
+
+        for match in bareEmailRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            guard full.length > 0,
+                  isBareLinkBoundary(full, in: nsText),
+                  !rangeOverlaps(
+                      full,
+                      markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
+                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
+                  ) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .link,
+                range: full,
+                contentRange: full,
+                sourceMap: sourceMap
+            ))
+            markdownLinkRanges.append(full)
+        }
+
+        for match in markdownShortcutReferenceRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let contentRange = match.range(at: 1)
+            guard full.length > 0,
+                  contentRange.location != NSNotFound,
+                  isShortcutReferenceCandidate(full, in: nsText),
+                  !rangeOverlaps(
+                      full,
+                      markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
+                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
+                  ) else {
+                continue
+            }
+            let label = nsText.substring(with: contentRange)
+            guard !label.hasPrefix("^"),
+                  !label.contains("["),
+                  referenceIDs.contains(normalizedReferenceID(label)) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .link,
+                range: full,
+                contentRange: contentRange,
+                markerRanges: [
+                    NSRange(location: full.location, length: 1),
+                    NSRange(location: NSMaxRange(full) - 1, length: 1)
+                ],
+                sourceMap: sourceMap
+            ))
+            markdownLinkRanges.append(full)
         }
 
         for match in inlineCodeRegex.matches(in: text, options: [], range: fullRange) {
@@ -808,10 +1526,29 @@ enum MarkdownASTParser {
             ))
         }
 
+        for match in inlineDoubleDollarLatexRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let content = match.range(at: 1)
+            guard !rangeOverlaps(full, excludedRanges + inlineCodeRanges),
+                  isInlineMathContent(nsText.substring(with: content)) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .latexInline,
+                range: full,
+                contentRange: content,
+                markerRanges: [
+                    NSRange(location: full.location, length: 2),
+                    NSRange(location: NSMaxRange(full) - 2, length: 2)
+                ],
+                sourceMap: sourceMap
+            ))
+        }
+
         for match in inlineLatexRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
             let content = match.range(at: 1)
-            guard !rangeOverlaps(full, excludedRanges),
+            guard !rangeOverlaps(full, excludedRanges + inlineCodeRanges),
                   isInlineMathContent(nsText.substring(with: content)) else {
                 continue
             }
@@ -822,6 +1559,24 @@ enum MarkdownASTParser {
                 markerRanges: [
                     NSRange(location: full.location, length: 1),
                     NSRange(location: NSMaxRange(full) - 1, length: 1)
+                ],
+                sourceMap: sourceMap
+            ))
+        }
+        for match in parenInlineLatexRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let content = match.range(at: 1)
+            guard !rangeOverlaps(full, excludedRanges + inlineCodeRanges),
+                  isInlineMathContent(nsText.substring(with: content)) else {
+                continue
+            }
+            nodes.append(makeNode(
+                kind: .latexInline,
+                range: full,
+                contentRange: content,
+                markerRanges: [
+                    NSRange(location: full.location, length: 2),
+                    NSRange(location: NSMaxRange(full) - 2, length: 2)
                 ],
                 sourceMap: sourceMap
             ))
@@ -844,6 +1599,305 @@ enum MarkdownASTParser {
         return nodes
             .filter { !rangeOverlaps($0.range, excludedRanges) || $0.kind == .inlineCode }
             .sorted(by: sourceOrder)
+    }
+
+    private static func typoraInlineExtensionNodes(
+        kind: MarkdownMarkupKind,
+        regex: NSRegularExpression,
+        openingMarkerLength: Int,
+        closingMarkerLength: Int,
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        regex.matches(in: text, options: [], range: fullRange).compactMap { match in
+            let full = match.range(at: 0)
+            let content = match.range(at: 1)
+            guard full.length > openingMarkerLength + closingMarkerLength,
+                  content.location != NSNotFound,
+                  isTyporaInlineExtensionContent(nsText.substring(with: content)),
+                  !rangeOverlaps(full, excludedRanges) else {
+                return nil
+            }
+            return makeNode(
+                kind: kind,
+                range: full,
+                contentRange: content,
+                markerRanges: [
+                    NSRange(location: full.location, length: openingMarkerLength),
+                    NSRange(location: NSMaxRange(full) - closingMarkerLength, length: closingMarkerLength)
+                ],
+                sourceMap: sourceMap
+            )
+        }
+    }
+
+    private static func htmlInlineStyleNodes(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        htmlInlineStyleRegex.matches(in: text, options: [], range: fullRange).compactMap { match in
+            let full = match.range(at: 0)
+            let tagRange = match.range(at: 1)
+            let content = match.range(at: 2)
+            guard full.length > 0,
+                  tagRange.location != NSNotFound,
+                  content.location != NSNotFound,
+                  isTyporaInlineExtensionContent(nsText.substring(with: content)),
+                  !rangeOverlaps(full, excludedRanges) else {
+                return nil
+            }
+
+            let tagName = nsText.substring(with: tagRange).lowercased()
+            guard let kind = htmlInlineStyleKind(for: tagName) else { return nil }
+            let openingTag = NSRange(
+                location: full.location,
+                length: content.location - full.location
+            )
+            let closingTag = NSRange(
+                location: NSMaxRange(content),
+                length: NSMaxRange(full) - NSMaxRange(content)
+            )
+            return makeNode(
+                kind: kind,
+                range: full,
+                contentRange: content,
+                markerRanges: [openingTag, closingTag],
+                sourceMap: sourceMap
+            )
+        }
+    }
+
+    private static func htmlInlineStyleKind(for tagName: String) -> MarkdownMarkupKind? {
+        switch tagName {
+        case "u":
+            return .underline
+        case "sub":
+            return .subscriptText
+        case "sup":
+            return .superscriptText
+        case "s", "del":
+            return .strikethrough
+        case "mark":
+            return .highlight
+        default:
+            return nil
+        }
+    }
+
+    private static func htmlInlineNodes(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        var coveredRanges: [NSRange] = []
+        var nodes: [MarkdownMarkupNode] = []
+
+        for match in htmlPairedInlineTagRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let tagRange = match.range(at: 1)
+            let content = match.range(at: 2)
+            guard full.length > 0,
+                  tagRange.location != NSNotFound,
+                  content.location != NSNotFound,
+                  !rangeOverlaps(full, excludedRanges) else {
+                continue
+            }
+            let tagName = nsText.substring(with: tagRange).lowercased()
+            guard isRawHTMLInlineTag(tagName), !htmlBlockTagNames.contains(tagName) else { continue }
+            let openingTag = NSRange(location: full.location, length: content.location - full.location)
+            let closingTag = NSRange(location: NSMaxRange(content), length: NSMaxRange(full) - NSMaxRange(content))
+            coveredRanges.append(full)
+            nodes.append(makeNode(
+                kind: .htmlInline(tagName: tagName),
+                range: full,
+                contentRange: content,
+                markerRanges: [openingTag, closingTag],
+                sourceMap: sourceMap
+            ))
+        }
+
+        for match in htmlSingleInlineTagRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            let tagRange = match.range(at: 1)
+            guard full.length > 0,
+                  tagRange.location != NSNotFound,
+                  !rangeOverlaps(full, excludedRanges + coveredRanges) else {
+                continue
+            }
+            let tagName = nsText.substring(with: tagRange).lowercased()
+            guard isRawHTMLInlineTag(tagName), !htmlBlockTagNames.contains(tagName) else { continue }
+            coveredRanges.append(full)
+            nodes.append(makeNode(
+                kind: .htmlInline(tagName: tagName),
+                range: full,
+                contentRange: NSRange(location: NSMaxRange(full), length: 0),
+                markerRanges: [full],
+                sourceMap: sourceMap
+            ))
+        }
+
+        return nodes.sorted(by: sourceOrder)
+    }
+
+    private static func isRawHTMLInlineTag(_ tagName: String) -> Bool {
+        !["script", "style", "iframe", "video", "img"].contains(tagName)
+    }
+
+    private static func htmlMediaNodes(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        var mediaRanges: [NSRange] = []
+        var nodes: [MarkdownMarkupNode] = []
+
+        for match in htmlPairedMediaTagRegex.matches(in: text, options: [], range: fullRange) {
+            guard let node = htmlMediaNode(from: match, nsText: nsText, excluding: excludedRanges, sourceMap: sourceMap) else {
+                continue
+            }
+            mediaRanges.append(node.range)
+            nodes.append(node)
+        }
+
+        for match in htmlSingleMediaTagRegex.matches(in: text, options: [], range: fullRange) {
+            let full = match.range(at: 0)
+            guard !rangeOverlaps(full, mediaRanges),
+                  let node = htmlMediaNode(from: match, nsText: nsText, excluding: excludedRanges, sourceMap: sourceMap) else {
+                continue
+            }
+            nodes.append(node)
+        }
+
+        return nodes.sorted(by: sourceOrder)
+    }
+
+    private static func htmlMediaNode(
+        from match: NSTextCheckingResult,
+        nsText: NSString,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> MarkdownMarkupNode? {
+        let full = match.range(at: 0)
+        let tagRange = match.range(at: 1)
+        let attributesRange = match.range(at: 2)
+        guard full.length > 0,
+              tagRange.location != NSNotFound,
+              attributesRange.location != NSNotFound,
+              !rangeOverlaps(full, excludedRanges) else {
+            return nil
+        }
+        let tag = nsText.substring(with: tagRange).lowercased()
+        let attributes = htmlAttributes(in: attributesRange, nsText: nsText)
+        guard let source = attributes["src"], !source.value.isEmpty else { return nil }
+
+        if tag == "img" {
+            return makeNode(
+                kind: .htmlImage,
+                range: full,
+                contentRange: source.range,
+                markerRanges: [full],
+                sourceMap: sourceMap
+            )
+        }
+
+        guard let kind = MarkdownHTMLMediaKind(rawValue: tag) else { return nil }
+        return makeNode(
+            kind: .htmlMedia(kind: kind),
+            range: full,
+            contentRange: source.range,
+            markerRanges: [full],
+            sourceMap: sourceMap
+        )
+    }
+
+    private static func htmlAttributes(
+        in attributesRange: NSRange,
+        nsText: NSString
+    ) -> [String: (value: String, range: NSRange)] {
+        guard attributesRange.location != NSNotFound,
+              attributesRange.length >= 0,
+              NSMaxRange(attributesRange) <= nsText.length else {
+            return [:]
+        }
+        let rawAttributes = nsText.substring(with: attributesRange)
+        let localRange = NSRange(location: 0, length: (rawAttributes as NSString).length)
+        var result: [String: (value: String, range: NSRange)] = [:]
+        for match in htmlAttributeRegex.matches(in: rawAttributes, options: [], range: localRange) {
+            let nameRange = match.range(at: 1)
+            guard nameRange.location != NSNotFound else { continue }
+            let name = (rawAttributes as NSString).substring(with: nameRange).lowercased()
+            let valueRange = [match.range(at: 2), match.range(at: 3), match.range(at: 4)]
+                .first { $0.location != NSNotFound }
+            guard let valueRange else { continue }
+            result[name] = (
+                value: (rawAttributes as NSString).substring(with: valueRange),
+                range: NSRange(location: attributesRange.location + valueRange.location, length: valueRange.length)
+            )
+        }
+        return result
+    }
+
+    private static func htmlEntityNodes(
+        in text: String,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        htmlEntityRegex.matches(in: text, options: [], range: fullRange).compactMap { match in
+            let full = match.range(at: 0)
+            guard full.length > 0,
+                  !rangeOverlaps(full, excludedRanges) else {
+                return nil
+            }
+            return makeNode(
+                kind: .htmlEntity,
+                range: full,
+                contentRange: full,
+                sourceMap: sourceMap
+            )
+        }
+    }
+
+    private static func emojiShortcodeNodes(
+        in text: String,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange],
+        sourceMap: MarkdownSourceMap
+    ) -> [MarkdownMarkupNode] {
+        emojiShortcodeRegex.matches(in: text, options: [], range: fullRange).compactMap { match in
+            let full = match.range(at: 0)
+            let content = match.range(at: 1)
+            guard full.length > 0,
+                  content.location != NSNotFound,
+                  !rangeOverlaps(full, excludedRanges) else {
+                return nil
+            }
+            return makeNode(
+                kind: .emojiShortcode,
+                range: full,
+                contentRange: content,
+                markerRanges: [
+                    NSRange(location: full.location, length: 1),
+                    NSRange(location: NSMaxRange(full) - 1, length: 1)
+                ],
+                sourceMap: sourceMap
+            )
+        }
+    }
+
+    private static func isTyporaInlineExtensionContent(_ content: String) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed == content
     }
 
     private static func paragraphNodes(
@@ -1014,6 +2068,13 @@ enum MarkdownASTParser {
         return cells.contains { !$0.isEmpty }
     }
 
+    private static func isYAMLMetadataLine(_ line: SourceLine) -> Bool {
+        let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let range = NSRange(location: 0, length: (trimmed as NSString).length)
+        return yamlMetadataLineRegex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
+
     private static func isPotentialTableBody(_ line: String) -> Bool {
         guard let cells = splitTableCells(line), !cells.isEmpty else { return false }
         return true
@@ -1079,7 +2140,15 @@ enum MarkdownASTParser {
         let normalized = language
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return normalized == "mermaid" || normalized == "mmd"
+        return ["mermaid", "mmd", "flow", "sequence", "seq"].contains(normalized)
+    }
+
+    private static func isLatexFenceLanguage(_ language: String?) -> Bool {
+        guard let language else { return false }
+        let normalized = language
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return ["math", "katex", "latex"].contains(normalized)
     }
 
     private static func isInlineMathContent(_ content: String) -> Bool {
@@ -1120,6 +2189,81 @@ enum MarkdownASTParser {
 
     private static func rangeOverlaps(_ range: NSRange, _ ranges: [NSRange]) -> Bool {
         ranges.contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
+    private static func normalizedReferenceID(_ id: String) -> String {
+        id.split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    private static func hasEscapedOrImagePrefix(_ range: NSRange, in nsText: NSString) -> Bool {
+        guard range.location > 0 else { return false }
+        let previous = nsText.character(at: range.location - 1)
+        return previous == 33 || previous == 92
+    }
+
+    private static func isShortcutReferenceCandidate(_ range: NSRange, in nsText: NSString) -> Bool {
+        if range.location > 0 {
+            let previous = nsText.character(at: range.location - 1)
+            if previous == 33 || previous == 91 || previous == 92 || previous == 93 {
+                return false
+            }
+        }
+
+        let end = NSMaxRange(range)
+        if end < nsText.length {
+            let next = nsText.character(at: end)
+            if next == 40 || next == 91 {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func trimmedBareURLRange(_ range: NSRange, in nsText: NSString) -> NSRange {
+        guard range.location != NSNotFound, range.length > 0 else { return range }
+        var end = NSMaxRange(range)
+        while end > range.location {
+            let value = nsText.character(at: end - 1)
+            if value == 33 || value == 44 || value == 46 || value == 58 || value == 59 || value == 63 {
+                end -= 1
+            } else {
+                break
+            }
+        }
+        return NSRange(location: range.location, length: end - range.location)
+    }
+
+    private static func isBareLinkBoundary(_ range: NSRange, in nsText: NSString) -> Bool {
+        guard range.location != NSNotFound, range.length > 0 else { return false }
+        if range.location > 0 {
+            let previous = nsText.character(at: range.location - 1)
+            if isBareLinkAdjacentCharacter(previous) || previous == 46 || previous == 47 {
+                return false
+            }
+        }
+
+        let end = NSMaxRange(range)
+        if end < nsText.length {
+            let next = nsText.character(at: end)
+            if isBareLinkAdjacentCharacter(next) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func isBareLinkAdjacentCharacter(_ value: unichar) -> Bool {
+        let ascii = Int(value)
+        return (48...57).contains(ascii)
+            || (65...90).contains(ascii)
+            || (97...122).contains(ascii)
+            || value == 45
+            || value == 64
+            || value == 95
     }
 
     private static func contentRangeExcludingLineEnding(_ lineRange: NSRange, in nsText: NSString) -> NSRange {

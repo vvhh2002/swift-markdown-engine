@@ -16,11 +16,12 @@ public struct MarkdownTableToolbar: View {
     public let onCommand: (MarkdownTableEditCommand) -> Void
     public let onResize: (_ columnCount: Int, _ bodyRowCount: Int) -> Void
 
-    @State private var scrollTarget: ToolbarScrollTarget = .counts
+    @State private var expandedGroup: ToolbarGroup?
     @State private var contentWidth: CGFloat = 0
-    @State private var viewportWidth: CGFloat = 0
     private static let contentHeight: CGFloat = 34
     private static let dividerHeight: CGFloat = 24
+    private static let minimumViewportWidth: CGFloat = 96
+    private static let fallbackViewportWidth: CGFloat = 260
 
     public init(
         selection: TableSelection,
@@ -45,86 +46,109 @@ public struct MarkdownTableToolbar: View {
     }
 
     private var toolbarContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let expandedGroup {
+                toolbarGroupContent(expandedGroup)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(expandedGroup.identifier)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            primaryToolbar
+        }
+        .frame(height: toolbarHeight, alignment: .center)
+        .fixedSize(horizontal: true, vertical: true)
+        .animation(.easeInOut(duration: 0.16), value: expandedGroup)
+    }
+
+    private var primaryToolbar: some View {
         HStack(spacing: 6) {
-            countControls
-                .id(ToolbarScrollTarget.counts)
+            commandButton(
+                "chevron.left.forwardslash.chevron.right",
+                "Show Source",
+                .showSource,
+                identifier: "markdown-table-show-source"
+            )
             toolbarDivider
+            groupButton("tablecells", "Size Controls", .size, "markdown-table-size-controls")
+            groupButton("rectangle.split.3x1", "Row Operations", .rows, "markdown-table-row-operations")
+            groupButton("rectangle.split.1x2", "Column Operations", .columns, "markdown-table-column-operations")
+            groupButton("text.alignleft", "Alignment Operations", .alignment, "markdown-table-alignment-operations")
+        }
+        .frame(height: Self.contentHeight, alignment: .center)
+    }
+
+    @ViewBuilder
+    private func toolbarGroupContent(_ group: ToolbarGroup) -> some View {
+        HStack(spacing: 6) {
+            switch group {
+            case .size:
+                countControls
+            case .rows:
+                rowControls
+            case .columns:
+                columnControls
+            case .alignment:
+                alignmentControls
+            }
+        }
+        .frame(height: Self.contentHeight, alignment: .center)
+        .fixedSize(horizontal: true, vertical: true)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var rowControls: some View {
+        HStack(spacing: 6) {
             commandButton("plus.rectangle.on.rectangle", "Insert Row Above", .insertRowAbove)
             commandButton("plus.rectangle", "Insert Row Below", .insertRowBelow)
             commandButton("minus.rectangle", "Delete Row", .deleteRow)
             commandButton("arrow.up", "Move Row Up", .moveRowUp)
             commandButton("arrow.down", "Move Row Down", .moveRowDown)
-                .id(ToolbarScrollTarget.rows)
-            toolbarDivider
+        }
+    }
+
+    private var columnControls: some View {
+        HStack(spacing: 6) {
             commandButton("plus.square.on.square", "Insert Column Before", .insertColumnBefore)
             commandButton("plus.square", "Insert Column After", .insertColumnAfter)
             commandButton("minus.square", "Delete Column", .deleteColumn)
             commandButton("arrow.left", "Move Column Left", .moveColumnLeft)
             commandButton("arrow.right", "Move Column Right", .moveColumnRight)
-                .id(ToolbarScrollTarget.columns)
-            toolbarDivider
+        }
+    }
+
+    private var alignmentControls: some View {
+        HStack(spacing: 6) {
             alignmentButton("text.alignleft", "Align Left", .left, .alignColumnLeft)
             alignmentButton("text.aligncenter", "Align Center", .center, .alignColumnCenter)
             alignmentButton("text.alignright", "Align Right", .right, .alignColumnRight)
             alignmentButton("text.justify.leading", "No Alignment", .none, .alignColumnNone)
-                .id(ToolbarScrollTarget.alignment)
         }
-        .frame(height: Self.contentHeight, alignment: .center)
-        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var toolbarHeight: CGFloat {
+        expandedGroup == nil ? Self.contentHeight : Self.contentHeight * 2 + 6
     }
 
     private var maximumToolbarWidth: CGFloat? {
         availableWidth.map { max(144, $0) }
     }
 
-    private var shouldShowScrollButtons: Bool {
-        maximumToolbarWidth != nil
-    }
-
-    private func toolbarOverflows(contentWidth: CGFloat, viewportWidth: CGFloat) -> Bool {
-        guard let maximumToolbarWidth else { return false }
-        let effectiveViewportWidth = viewportWidth > 0 ? viewportWidth : maximumToolbarWidth
-        return contentWidth > effectiveViewportWidth + 1
-            || contentWidth > maximumToolbarWidth + 1
+    private func viewportFrameWidth(maximumWidth: CGFloat) -> CGFloat {
+        let availableWidth = max(Self.minimumViewportWidth, maximumWidth)
+        let measuredWidth = contentWidth > 0 ? contentWidth : Self.fallbackViewportWidth
+        return min(availableWidth, max(Self.minimumViewportWidth, measuredWidth))
     }
 
     private func constrainedToolbar(maximumWidth: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            HStack(spacing: 4) {
-                if shouldShowScrollButtons {
-                    scrollButton("chevron.left", "Scroll Table Toolbar Left", "markdown-table-toolbar-scroll-left") {
-                        moveScrollTarget(by: -1, proxy: proxy)
-                    }
-                    .disabled(scrollTarget == ToolbarScrollTarget.allCases.first)
+        ScrollView(.horizontal, showsIndicators: false) {
+            toolbarContent
+                .background(WidthReaderPreference())
+                .onPreferenceChange(TableToolbarContentWidthKey.self) { width in
+                    contentWidth = width
                 }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    toolbarContent
-                        .background(WidthReaderPreference())
-                        .onPreferenceChange(TableToolbarContentWidthKey.self) { width in
-                            contentWidth = width
-                            resetScrollTargetIfNeeded(proxy: proxy, contentWidth: width, viewportWidth: viewportWidth)
-                        }
-                }
-                .frame(maxWidth: max(96, maximumWidth - (shouldShowScrollButtons ? 64 : 0)))
-                .frame(height: Self.contentHeight, alignment: .center)
-                .background(ViewportWidthReaderPreference())
-                .onPreferenceChange(TableToolbarViewportWidthKey.self) { width in
-                    viewportWidth = width
-                    resetScrollTargetIfNeeded(proxy: proxy, contentWidth: contentWidth, viewportWidth: width)
-                }
-
-                if shouldShowScrollButtons {
-                    scrollButton("chevron.right", "Scroll Table Toolbar Right", "markdown-table-toolbar-scroll-right") {
-                        moveScrollTarget(by: 1, proxy: proxy)
-                    }
-                    .disabled(scrollTarget == ToolbarScrollTarget.allCases.last)
-                }
-            }
-            .frame(maxWidth: maximumWidth, alignment: .leading)
-            .frame(height: Self.contentHeight, alignment: .center)
         }
-        .frame(height: Self.contentHeight, alignment: .center)
+        .frame(width: viewportFrameWidth(maximumWidth: maximumWidth), alignment: .leading)
+        .frame(height: toolbarHeight, alignment: .center)
     }
 
     private func toolbarSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -142,30 +166,6 @@ public struct MarkdownTableToolbar: View {
     private var toolbarDivider: some View {
         Divider()
             .frame(height: Self.dividerHeight)
-    }
-
-    private func moveScrollTarget(by delta: Int, proxy: ScrollViewProxy) {
-        let targets = ToolbarScrollTarget.allCases
-        guard let currentIndex = targets.firstIndex(of: scrollTarget) else { return }
-        let nextIndex = min(max(currentIndex + delta, targets.startIndex), targets.index(before: targets.endIndex))
-        let nextTarget = targets[nextIndex]
-        scrollTarget = nextTarget
-        withAnimation(.easeInOut(duration: 0.18)) {
-            proxy.scrollTo(nextTarget, anchor: delta < 0 ? .leading : .trailing)
-        }
-    }
-
-    private func resetScrollTargetIfNeeded(
-        proxy: ScrollViewProxy,
-        contentWidth: CGFloat,
-        viewportWidth: CGFloat
-    ) {
-        guard !toolbarOverflows(contentWidth: contentWidth, viewportWidth: viewportWidth),
-              scrollTarget != .counts else {
-            return
-        }
-        scrollTarget = .counts
-        proxy.scrollTo(ToolbarScrollTarget.counts, anchor: .leading)
     }
 
     private var countControls: some View {
@@ -233,36 +233,44 @@ public struct MarkdownTableToolbar: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func scrollButton(
-        _ systemName: String,
-        _ label: String,
-        _ identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.caption.weight(.semibold))
-                .frame(width: 24, height: 24)
-                .accessibilityLabel(label)
-        }
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier(identifier)
-    }
-
     private func commandButton(
         _ systemName: String,
         _ label: String,
-        _ command: MarkdownTableEditCommand
+        _ command: MarkdownTableEditCommand,
+        identifier: String? = nil
     ) -> some View {
         Button {
             onCommand(command)
+            if command == .showSource {
+                expandedGroup = nil
+            }
         } label: {
             Image(systemName: systemName)
                 .accessibilityLabel(label)
         }
         .buttonStyle(.borderless)
         .disabled(!selection.availability.canApply(command))
-        .accessibilityIdentifier("markdown-table-\(command.rawValue)")
+        .accessibilityIdentifier(identifier ?? "markdown-table-\(command.rawValue)")
+    }
+
+    private func groupButton(
+        _ systemName: String,
+        _ label: String,
+        _ group: ToolbarGroup,
+        _ identifier: String
+    ) -> some View {
+        Button {
+            expandedGroup = expandedGroup == group ? nil : group
+        } label: {
+            Image(systemName: systemName)
+                .accessibilityLabel(label)
+                .padding(3)
+                .background(expandedGroup == group ? Color.accentColor.opacity(0.18) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
+        .buttonStyle(.borderless)
+        .disabled(!groupIsEnabled(group))
+        .accessibilityIdentifier(identifier)
     }
 
     private func alignmentButton(
@@ -284,13 +292,50 @@ public struct MarkdownTableToolbar: View {
         .disabled(!selection.availability.canApply(command))
         .accessibilityIdentifier("markdown-table-\(command.rawValue)")
     }
+
+    private func groupIsEnabled(_ group: ToolbarGroup) -> Bool {
+        switch group {
+        case .size:
+            return selection.availability.canApply(.resizeTable)
+        case .rows:
+            return selection.availability.canApply(.insertRowAbove)
+                || selection.availability.canApply(.insertRowBelow)
+                || selection.availability.canApply(.deleteRow)
+                || selection.availability.canApply(.moveRowUp)
+                || selection.availability.canApply(.moveRowDown)
+        case .columns:
+            return selection.availability.canApply(.insertColumnBefore)
+                || selection.availability.canApply(.insertColumnAfter)
+                || selection.availability.canApply(.deleteColumn)
+                || selection.availability.canApply(.moveColumnLeft)
+                || selection.availability.canApply(.moveColumnRight)
+        case .alignment:
+            return selection.availability.canApply(.alignColumnNone)
+                || selection.availability.canApply(.alignColumnLeft)
+                || selection.availability.canApply(.alignColumnCenter)
+                || selection.availability.canApply(.alignColumnRight)
+        }
+    }
 }
 
-private enum ToolbarScrollTarget: Int, CaseIterable, Hashable {
-    case counts
+private enum ToolbarGroup: Hashable {
+    case size
     case rows
     case columns
     case alignment
+
+    var identifier: String {
+        switch self {
+        case .size:
+            return "markdown-table-size-toolbar"
+        case .rows:
+            return "markdown-table-row-toolbar"
+        case .columns:
+            return "markdown-table-column-toolbar"
+        case .alignment:
+            return "markdown-table-alignment-toolbar"
+        }
+    }
 }
 
 private struct WidthReaderPreference: View {
@@ -301,23 +346,7 @@ private struct WidthReaderPreference: View {
     }
 }
 
-private struct ViewportWidthReaderPreference: View {
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear.preference(key: TableToolbarViewportWidthKey.self, value: proxy.size.width)
-        }
-    }
-}
-
 private struct TableToolbarContentWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct TableToolbarViewportWidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

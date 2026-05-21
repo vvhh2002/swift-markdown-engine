@@ -71,6 +71,10 @@ public enum MarkdownStyleApplierUIKit {
                 }
             case .codeBlockBackground:
                 attrs[.backgroundColor] = configuration.theme.codeBlockBackground
+            case .sourcePreviewContainer:
+                attrs[.markdownSourcePreviewContainer] = true
+            case .sourcePreviewContent:
+                applySourcePreviewContentIndent(to: &attrs)
             case .font(let role):
                 attrs[.font] = font(for: role, baseFont: baseFont, codeFont: codeFont, configuration: configuration)
                 if role == .hiddenMarker {
@@ -85,9 +89,20 @@ public enum MarkdownStyleApplierUIKit {
                     attrs[.blockQuoteLevel] = max(level, 1)
                     attrs[.blockQuoteBarColor] = configuration.theme.mutedText
                 }
+                if case .callout(_, let level) = role {
+                    attrs[.blockQuoteLevel] = max(level, 1)
+                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                }
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
                     attrs[.taskCheckbox] = checked
+                }
+                if case .sourcePreviewLabel(let label) = role {
+                    attrs[.markdownSourcePreviewLabel] = label
+                    attrs[.font] = UIFont.systemFont(ofSize: 0.1)
+                    attrs[.foregroundColor] = UIColor.clear
+                    attrs[.backgroundColor] = UIColor.clear
+                    attrs[.paragraphStyle] = sourcePreviewLabelParagraphStyle(baseFont: baseFont)
                 }
             case .table(let role):
                 attrs[.markdownTable] = true
@@ -126,6 +141,18 @@ public enum MarkdownStyleApplierUIKit {
             case .strikethrough:
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 attrs[.strikethroughColor] = configuration.theme.strikethroughColor
+            case .underline:
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            case .highlight:
+                attrs[.backgroundColor] = UIColor.systemYellow.withAlphaComponent(0.35)
+            case .abbreviation:
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+            case .subscriptText:
+                attrs[.baselineOffset] = -baseFont.pointSize * 0.22
+                attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
+            case .superscriptText:
+                attrs[.baselineOffset] = baseFont.pointSize * 0.34
+                attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
             case .spellingSuppressed:
                 break
             case .syntaxToken(let kind):
@@ -167,8 +194,16 @@ public enum MarkdownStyleApplierUIKit {
         for style in styles {
             guard case .imageAttachment(let role) = style else { continue }
             switch role {
-            case .taskCheckbox:
+            case .taskCheckbox, .htmlMedia, .sourcePreviewLabel:
                 continue
+            case .sourcePreview(let request):
+                applySourcePreviewAttachmentIfNeeded(
+                    request,
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    configuration: configuration
+                )
             case .embeddedImage(let reference):
                 guard let image = configuration.services.images.image(for: reference) else { continue }
                 applyImageAttachment(
@@ -177,7 +212,8 @@ public enum MarkdownStyleApplierUIKit {
                     range: range,
                     to: attributedString,
                     baseFont: baseFont,
-                    configuration: configuration
+                    configuration: configuration,
+                    hidesRemainingCharacters: true
                 )
             case .markdownImage(let request):
                 guard let image = configuration.services.images.image(for: request) else { continue }
@@ -187,7 +223,8 @@ public enum MarkdownStyleApplierUIKit {
                     range: range,
                     to: attributedString,
                     baseFont: baseFont,
-                    configuration: configuration
+                    configuration: configuration,
+                    hidesRemainingCharacters: true
                 )
             case .mermaidDiagram(let request):
                 guard let result = configuration.services.diagrams.render(
@@ -200,7 +237,8 @@ public enum MarkdownStyleApplierUIKit {
                     range: range,
                     to: attributedString,
                     baseFont: baseFont,
-                    paragraphSpacing: configuration.core.codeBlock.paragraphSpacing
+                    paragraphSpacing: configuration.core.codeBlock.paragraphSpacing,
+                    hidesRemainingCharacters: true
                 )
             case .latexInline, .latexBlock:
                 let isBlock = role == .latexBlock
@@ -222,9 +260,80 @@ public enum MarkdownStyleApplierUIKit {
                     range: range,
                     to: attributedString,
                     baseFont: baseFont,
-                    paragraphSpacing: isBlock ? configuration.core.blockLatex.paragraphSpacing : nil
+                    paragraphSpacing: isBlock ? configuration.core.blockLatex.paragraphSpacing : nil,
+                    hidesRemainingCharacters: true
                 )
             }
+        }
+    }
+
+    private static func applySourcePreviewAttachmentIfNeeded(
+        _ request: MarkdownSourcePreviewRequest,
+        range: NSRange,
+        to attributedString: NSMutableAttributedString,
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) {
+        switch request.kind {
+        case .markdownImage(let imageRequest):
+            guard let image = configuration.services.images.image(for: imageRequest) else { return }
+            applyImageAttachment(
+                image,
+                requestedWidth: nil,
+                range: range,
+                to: attributedString,
+                baseFont: baseFont,
+                configuration: configuration,
+                hidesRemainingCharacters: false
+            )
+        case .embeddedImage(let reference):
+            guard let image = configuration.services.images.image(for: reference) else { return }
+            applyImageAttachment(
+                image,
+                requestedWidth: reference.requestedWidth,
+                range: range,
+                to: attributedString,
+                baseFont: baseFont,
+                configuration: configuration,
+                hidesRemainingCharacters: false
+            )
+        case .mermaidDiagram(let diagram):
+            guard let result = configuration.services.diagrams.render(
+                diagram: diagram,
+                theme: configuration.theme
+            ) else { return }
+            applyImageAttachment(
+                result.image,
+                bounds: CGRect(origin: .zero, size: result.size),
+                range: range,
+                to: attributedString,
+                baseFont: baseFont,
+                paragraphSpacing: configuration.core.codeBlock.paragraphSpacing,
+                hidesRemainingCharacters: false
+            )
+        case .latexBlock(let source), .latexInline(let source):
+            guard !source.isEmpty,
+                  let result = configuration.services.latex.render(
+                    latex: source,
+                    fontSize: baseFont.pointSize,
+                    theme: configuration.theme
+                  ) else { return }
+            applyImageAttachment(
+                result.image,
+                bounds: CGRect(
+                    x: 0,
+                    y: result.baselineOffset,
+                    width: result.size.width,
+                    height: result.size.height
+                ),
+                range: range,
+                to: attributedString,
+                baseFont: baseFont,
+                paragraphSpacing: nil,
+                hidesRemainingCharacters: false
+            )
+        case .htmlMedia, .table, .htmlBlock, .htmlInline:
+            return
         }
     }
 
@@ -234,7 +343,8 @@ public enum MarkdownStyleApplierUIKit {
         range: NSRange,
         to attributedString: NSMutableAttributedString,
         baseFont: UIFont,
-        configuration: MarkdownEditorConfiguration
+        configuration: MarkdownEditorConfiguration,
+        hidesRemainingCharacters: Bool
     ) {
         let originalSize = image.size
         guard originalSize.width > 0, originalSize.height > 0 else { return }
@@ -253,7 +363,8 @@ public enum MarkdownStyleApplierUIKit {
             range: range,
             to: attributedString,
             baseFont: baseFont,
-            paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing
+            paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing,
+            hidesRemainingCharacters: hidesRemainingCharacters
         )
     }
 
@@ -263,7 +374,8 @@ public enum MarkdownStyleApplierUIKit {
         range: NSRange,
         to attributedString: NSMutableAttributedString,
         baseFont: UIFont,
-        paragraphSpacing: CGFloat?
+        paragraphSpacing: CGFloat?,
+        hidesRemainingCharacters: Bool
     ) {
         let attachment = NSTextAttachment()
         attachment.image = image
@@ -275,7 +387,7 @@ public enum MarkdownStyleApplierUIKit {
             .foregroundColor: UIColor.clear
         ], range: firstCharacterRange)
 
-        if range.length > 1 {
+        if hidesRemainingCharacters, range.length > 1 {
             attributedString.addAttributes([
                 .foregroundColor: UIColor.clear,
                 .font: UIFont.systemFont(ofSize: 0.1)
@@ -283,7 +395,9 @@ public enum MarkdownStyleApplierUIKit {
         }
 
         if let paragraphSpacing {
-            let style = NSMutableParagraphStyle()
+            let style = (attributedString.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle
+                ?? NSMutableParagraphStyle()
             style.minimumLineHeight = max(ceil(baseFont.lineHeight), bounds.height)
             style.maximumLineHeight = max(ceil(baseFont.lineHeight), bounds.height)
             style.paragraphSpacingBefore = paragraphSpacing
@@ -371,7 +485,7 @@ public enum MarkdownStyleApplierUIKit {
             style.tailIndent = -configuration.core.codeBlock.horizontalIndent
             style.minimumLineHeight = lineHeight
             style.maximumLineHeight = lineHeight
-        case .blockQuote(let level):
+        case .blockQuote(let level), .callout(_, let level):
             let indent = CGFloat(max(level, 1)) * configuration.core.blockQuote.indentPerLevel
             let lineHeight = configuration.core.paragraph.resolvedLineHeight(
                 baseLineHeight: baseLineHeight,
@@ -407,6 +521,23 @@ public enum MarkdownStyleApplierUIKit {
         guard indentLevel > 0 else { return 0 }
         let visibleIndent = String(repeating: "  ", count: indentLevel) as NSString
         return visibleIndent.size(withAttributes: [.font: baseFont]).width
+    }
+
+    private static func applySourcePreviewContentIndent(to attrs: inout [NSAttributedString.Key: Any]) {
+        let style = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+            ?? NSMutableParagraphStyle()
+        let indent: CGFloat = 24
+        style.firstLineHeadIndent += indent
+        style.headIndent += indent
+        attrs[.paragraphStyle] = style
+    }
+
+    private static func sourcePreviewLabelParagraphStyle(baseFont: UIFont) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        let lineHeight = max(ceil(baseFont.lineHeight), 30)
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        return style
     }
 
     private static func horizontalRuleParagraphStyle(

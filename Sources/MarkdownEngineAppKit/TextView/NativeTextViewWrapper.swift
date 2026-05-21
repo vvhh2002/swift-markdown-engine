@@ -156,7 +156,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isRichText = true
         let initialState = MarkdownDisplayService.makeDisplayState(
             from: text,
-            mode: configuration.editingMode
+            mode: configuration.editingMode,
+            configuration: configuration.coreConfiguration,
+            emojiResolver: configuration.services.emoji
         )
         AppKitRenderAdapter.applyDisplayText(initialState.display, to: textView)
         textView.delegate = context.coordinator
@@ -420,6 +422,8 @@ private func tableActionName(for command: MarkdownTableEditCommand) -> String {
     switch command {
     case .insertTable:
         return "Insert Table"
+    case .showSource:
+        return "Show Table Source"
     case .insertRowAbove, .insertRowBelow:
         return "Insert Table Row"
     case .deleteRow:

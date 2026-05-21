@@ -394,10 +394,20 @@ public enum MarkdownElementOverlayCoordinator {
         switch kind {
         case .heading(let level):
             return "heading\(level)"
+        case .yamlFrontMatter:
+            return "yamlFrontMatter"
+        case .tocMarker:
+            return "tocMarker"
+        case .pageBreak:
+            return "pageBreak"
         case .blockQuote:
             return "blockQuote"
+        case .callout(let kind, _):
+            return "callout.\(kind.rawValue)"
         case .thematicBreak:
             return "horizontalRule"
+        case .htmlBlock:
+            return "htmlBlock"
         case .codeBlock:
             return "codeBlock"
         case .mermaidBlock:
@@ -413,6 +423,8 @@ public enum MarkdownElementOverlayCoordinator {
             return "wikiLink"
         case .image:
             return "image"
+        case .htmlImage:
+            return "htmlImage"
         case .imageEmbed:
             return "imageEmbed"
         case .inlineCode:
@@ -425,6 +437,22 @@ public enum MarkdownElementOverlayCoordinator {
             return "boldItalic"
         case .strikethrough:
             return "strikethrough"
+        case .underline:
+            return "underline"
+        case .highlight:
+            return "highlight"
+        case .subscriptText:
+            return "subscript"
+        case .superscriptText:
+            return "superscript"
+        case .htmlInline(let tagName):
+            return "htmlInline.\(tagName)"
+        case .htmlEntity:
+            return "htmlEntity"
+        case .htmlMedia(let kind):
+            return "htmlMedia.\(kind.rawValue)"
+        case .emojiShortcode:
+            return "emojiShortcode"
         case .latexBlock:
             return "latexBlock"
         case .latexInline:

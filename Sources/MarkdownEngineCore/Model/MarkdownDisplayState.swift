@@ -17,21 +17,25 @@ public enum MarkdownEditingMode: Sendable, Equatable {
     case wysiwyg
 }
 
-/// Atomic display objects that occupy one character in the editable display
-/// string but map back to a larger Markdown source range.
+/// Atomic display objects that occupy a fixed display span but map back to a
+/// larger Markdown source range.
 public enum MarkdownDisplayAtomRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(EmbeddedImageRequest)
     case markdownImage(MarkdownImageRequest)
+    case htmlMedia(MarkdownHTMLMediaRequest)
+    case tableOfContents(MarkdownTOCRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
     case horizontalRule
+    case emoji(MarkdownEmojiCandidate)
 }
 
 public enum MarkdownDisplaySegmentKind: Sendable, Equatable {
     case text
     case atom(MarkdownDisplayAtomRole)
+    case sourcePreview(MarkdownSourcePreviewRequest)
 }
 
 /// A visible display range and the Markdown storage range that produced it.
@@ -68,6 +72,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     public let segments: [MarkdownDisplaySegment]
     public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
     public let activeTokenIndices: Set<Int>
+    public let sourceRevealTokenIndices: Set<Int>
     public let documentModel: MarkdownDocumentModel
 
     public init(
@@ -77,6 +82,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         segments: [MarkdownDisplaySegment],
         wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:],
         activeTokenIndices: Set<Int> = [],
+        sourceRevealTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel? = nil
     ) {
         self.mode = mode
@@ -85,7 +91,12 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         self.segments = segments
         self.wikiLinkMetadata = wikiLinkMetadata
         self.activeTokenIndices = activeTokenIndices
+        self.sourceRevealTokenIndices = sourceRevealTokenIndices
         self.documentModel = documentModel ?? MarkdownDocumentModel.build(from: storage)
+    }
+
+    public var outline: MarkdownDocumentOutline {
+        MarkdownDocumentOutline(model: documentModel, displayState: self)
     }
 
     public func storageLocation(forDisplayLocation location: Int, edge: MarkdownRangeEdge) -> Int {
@@ -115,7 +126,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                 case .text:
                     let offset = clamped - displayStart
                     return segment.storageRange.location + min(offset, segment.storageRange.length)
-                case .atom:
+                case .atom, .sourcePreview:
                     if clamped == displayStart {
                         return edge == .start ? segment.storageRange.location : NSMaxRange(segment.storageRange)
                     }
@@ -152,7 +163,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                     location: segment.storageRange.location + offset,
                     length: min(displayRange.length, segment.storageRange.length - offset)
                 )
-            case .atom:
+            case .atom, .sourcePreview:
                 return segment.storageRange
             }
         }
@@ -183,7 +194,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                 case .text:
                     let offset = clamped - storageStart
                     return segment.displayRange.location + min(offset, segment.displayRange.length)
-                case .atom:
+                case .atom, .sourcePreview:
                     if clamped == storageStart {
                         return edge == .start ? segment.displayRange.location : NSMaxRange(segment.displayRange)
                     }
@@ -218,6 +229,8 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                 ))
             case .atom:
                 ranges.append(segment.displayRange)
+            case .sourcePreview:
+                continue
             }
         }
 
@@ -273,6 +286,69 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         let storageLocation = storageLocation(forDisplayLocation: clamped, edge: .start)
         return documentModel.block(containingStorageLocation: storageLocation)?.id
     }
+
+    public var containsSourcePreviews: Bool {
+        segments.contains { segment in
+            if case .sourcePreview = segment.kind { return true }
+            return false
+        }
+    }
+
+    public var sourcePreviewRequests: [MarkdownSourcePreviewRequest] {
+        segments.compactMap { segment in
+            if case .sourcePreview(let request) = segment.kind { return request }
+            return nil
+        }
+    }
+
+    public func sourcePreviewSegment(containingDisplayLocation location: Int) -> MarkdownDisplaySegment? {
+        let displayLength = (display as NSString).length
+        let clamped = max(0, min(location, displayLength))
+        return segments.first { segment in
+            guard case .sourcePreview = segment.kind else { return false }
+            let lowerBound = segment.displayRange.location
+            let upperBound = NSMaxRange(segment.displayRange)
+            return clamped >= lowerBound && clamped < upperBound
+        }
+    }
+
+    public func displaySelectionAvoidingSourcePreview(
+        _ selection: NSRange,
+        direction: MarkdownSelectionNavigationDirection
+    ) -> NSRange {
+        let displayLength = (display as NSString).length
+        guard selection.location != NSNotFound,
+              selection.length == 0,
+              displayLength >= 0 else {
+            return selection
+        }
+
+        var location = max(0, min(selection.location, displayLength))
+        var remainingSteps = max(segments.count, 1)
+        while remainingSteps > 0,
+              let segment = sourcePreviewSegment(containingDisplayLocation: location) {
+            let nextLocation: Int
+            switch direction {
+            case .down:
+                nextLocation = NSMaxRange(segment.displayRange)
+            case .up:
+                nextLocation = segment.displayRange.location > 0
+                    ? segment.displayRange.location - 1
+                    : NSMaxRange(segment.displayRange)
+            }
+
+            let clampedNext = max(0, min(nextLocation, displayLength))
+            guard clampedNext != location else { break }
+            location = clampedNext
+            remainingSteps -= 1
+        }
+
+        return NSRange(location: location, length: 0)
+    }
+
+    public func sourcePreviewRequest(forSourceRange sourceRange: NSRange) -> MarkdownSourcePreviewRequest? {
+        sourcePreviewRequests.first { $0.sourceRange == sourceRange }
+    }
 }
 
 public enum MarkdownDisplayService {
@@ -285,6 +361,19 @@ public enum MarkdownDisplayService {
         let storageRange: NSRange
         let replacement: String?
         let kind: MarkdownDisplaySegmentKind?
+        let consumesStorage: Bool
+
+        init(
+            storageRange: NSRange,
+            replacement: String?,
+            kind: MarkdownDisplaySegmentKind?,
+            consumesStorage: Bool = true
+        ) {
+            self.storageRange = storageRange
+            self.replacement = replacement
+            self.kind = kind
+            self.consumesStorage = consumesStorage
+        }
     }
 
     private struct DisplayOperationCollector: MarkdownMarkupVisitor {
@@ -292,8 +381,13 @@ public enum MarkdownDisplayService {
         let sourceText: String
         let nsStorage: NSString
         let markupRoot: MarkdownMarkupNode
+        let outline: MarkdownDocumentOutline
         let listMarkerReplacements: [String: String]
         let activeTokenIndices: Set<Int>
+        let sourceRevealTokenIndices: Set<Int>
+        let emojiResolver: (any EmojiShortcodeResolver)?
+        let documentURL: URL?
+        let sourcePreviews: MarkdownSourcePreviewOptions
         var operations: [DisplayOperation] = []
 
         mutating func defaultVisit(_ node: MarkdownMarkupNode) {
@@ -308,7 +402,46 @@ public enum MarkdownDisplayService {
             defaultVisit(node)
         }
 
+        mutating func visitYamlFrontMatter(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg,
+                  !isActiveSourceRevealBlock(node) else { return }
+            operations.append(DisplayOperation(storageRange: node.range, replacement: "", kind: nil))
+        }
+
+        mutating func visitTocMarker(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg,
+                  !isActiveSourceRevealBlock(node) else { return }
+            var kind: MarkdownDisplaySegmentKind = .text
+            if let marker = outline.tocMarkers.first(where: { $0.storageRange == node.range }) {
+                kind = .atom(.tableOfContents(MarkdownTOCRequest(
+                    items: outline.items,
+                    marker: marker
+                )))
+            }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: MarkdownTOCRequest.placeholderText,
+                kind: kind
+            ))
+        }
+
+        mutating func visitPageBreak(_ node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg,
+                  !isActiveSourceRevealBlock(node) else { return }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.horizontalRule)
+            ))
+        }
+
         mutating func visitBlockQuote(_ node: MarkdownMarkupNode) {
+            guard !isActiveSourceRevealBlock(node) else { return }
+            appendMarkerHiding(for: node)
+            defaultVisit(node)
+        }
+
+        mutating func visitCallout(_ node: MarkdownMarkupNode) {
             guard !isActiveSourceRevealBlock(node) else { return }
             appendMarkerHiding(for: node)
             defaultVisit(node)
@@ -324,6 +457,12 @@ public enum MarkdownDisplayService {
             ))
         }
 
+        mutating func visitHTMLBlock(_ node: MarkdownMarkupNode) {
+            appendSourcePreviewIfNeeded(for: node)
+            guard !isActiveSourceRevealBlock(node) else { return }
+            defaultVisit(node)
+        }
+
         mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
             if !isActiveSourceRevealBlock(node) {
                 appendMarkerHiding(for: node)
@@ -332,6 +471,7 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
+            appendSourcePreviewIfNeeded(for: node)
             guard mode == .wysiwyg else { return }
             guard !isActiveSourceRevealBlock(node) else { return }
             guard let request = node.mermaidDiagramRequest(in: sourceText) else { return }
@@ -381,6 +521,7 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitTable(_ node: MarkdownMarkupNode) {
+            appendSourcePreviewIfNeeded(for: node)
             guard mode == .wysiwyg else {
                 defaultVisit(node)
                 return
@@ -392,6 +533,7 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitInline(_ node: MarkdownMarkupNode) {
+            appendSourcePreviewIfNeeded(for: node)
             switch mode {
             case .source:
                 if node.kind == .wikiLink,
@@ -409,10 +551,12 @@ public enum MarkdownDisplayService {
                 }
 
                 switch node.kind {
-                case .image:
+                case .image, .htmlImage:
                     appendMarkdownImage(for: node)
                 case .imageEmbed:
                     appendImageEmbed(for: node)
+                case .htmlMedia:
+                    appendHTMLMedia(for: node)
                 case .latexBlock:
                     operations.append(DisplayOperation(
                         storageRange: node.range,
@@ -425,10 +569,21 @@ public enum MarkdownDisplayService {
                         replacement: objectReplacementCharacter,
                         kind: .atom(.latexInline)
                     ))
+                case .htmlInline(let tagName) where tagName == "br":
+                    operations.append(DisplayOperation(
+                        storageRange: node.range,
+                        replacement: "\n",
+                        kind: .text
+                    ))
                 case .link, .wikiLink, .footnoteReference:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: node))
-                case .emphasis, .strong, .strongEmphasis, .strikethrough, .inlineCode:
+                case .emphasis, .strong, .strongEmphasis, .strikethrough, .underline, .highlight,
+                     .subscriptText, .superscriptText, .inlineCode, .htmlInline:
                     appendMarkerHiding(for: node)
+                case .htmlEntity:
+                    appendHTMLEntity(for: node)
+                case .emojiShortcode:
+                    appendEmojiShortcode(for: node)
                 case .linkReferenceDefinition:
                     operations.append(DisplayOperation(storageRange: node.range, replacement: "", kind: nil))
                 default:
@@ -444,7 +599,20 @@ public enum MarkdownDisplayService {
             operations.append(DisplayOperation(
                 storageRange: node.range,
                 replacement: objectReplacementCharacter,
-                kind: .atom(.markdownImage(request))
+                kind: .atom(.markdownImage(request.withDocumentURL(documentURL)))
+            ))
+        }
+
+        private mutating func appendEmojiShortcode(for node: MarkdownMarkupNode) {
+            guard let shortcode = node.emojiShortcode(in: sourceText),
+                  let candidate = emojiResolver?.emoji(for: shortcode),
+                  !candidate.replacement.isEmpty else {
+                return
+            }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: candidate.replacement,
+                kind: .atom(.emoji(candidate))
             ))
         }
 
@@ -460,6 +628,274 @@ public enum MarkdownDisplayService {
             ))
         }
 
+        private mutating func appendHTMLMedia(for node: MarkdownMarkupNode) {
+            guard let request = node.htmlMediaRequest(in: sourceText) else { return }
+            operations.append(DisplayOperation(
+                storageRange: node.range,
+                replacement: objectReplacementCharacter,
+                kind: .atom(.htmlMedia(request))
+            ))
+        }
+
+        private mutating func appendSourcePreviewIfNeeded(for node: MarkdownMarkupNode) {
+            guard sourcePreviews.isEnabled,
+                  sourcePreviewShouldBeVisible(for: node),
+                  let request = sourcePreviewRequest(for: node),
+                  let replacement = sourcePreviewReplacement(for: request, node: node),
+                  !replacement.isEmpty else {
+                return
+            }
+            let insertionLocation: Int
+            let positionedReplacement: String
+            switch sourcePreviews.placement {
+            case .aboveSource:
+                insertionLocation = node.range.location
+                positionedReplacement = replacement
+            case .belowSource:
+                insertionLocation = NSMaxRange(node.range)
+                positionedReplacement = sourcePreviewBelowSourceReplacement(replacement, for: node)
+            }
+            operations.append(DisplayOperation(
+                storageRange: NSRange(location: insertionLocation, length: 0),
+                replacement: positionedReplacement,
+                kind: .sourcePreview(request),
+                consumesStorage: false
+            ))
+        }
+
+        private func sourcePreviewShouldBeVisible(for node: MarkdownMarkupNode) -> Bool {
+            switch mode {
+            case .source:
+                return true
+            case .wysiwyg:
+                if node.isSourceRevealBlockWhenActive || sourceRevealTokenIndices.contains(node.tokenIndex ?? -1) {
+                    return isActiveSourceRevealBlock(node)
+                }
+                return isActiveSourceRevealInline(node)
+            }
+        }
+
+        private func sourcePreviewRequest(for node: MarkdownMarkupNode) -> MarkdownSourcePreviewRequest? {
+            let sourceRange = node.range
+            let contentRange = node.contentRange
+            let id = "source-preview:\(sourceRange.location):\(sourceRange.length)"
+
+            switch node.kind {
+            case .table(let columns):
+                guard sourcePreviews.tables else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .table(columns: columns),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "Table source preview"
+                )
+            case .mermaidBlock:
+                guard sourcePreviews.diagrams,
+                      let request = node.mermaidDiagramRequest(in: sourceText) else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .mermaidDiagram(request),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "Mermaid source preview"
+                )
+            case .htmlBlock:
+                guard sourcePreviews.html else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .htmlBlock,
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "HTML source preview"
+                )
+            case .image, .htmlImage:
+                guard sourcePreviews.images,
+                      let request = node.markdownImageRequest(in: sourceText, markup: markupRoot) else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .markdownImage(request.withDocumentURL(documentURL)),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "Image source preview"
+                )
+            case .imageEmbed:
+                guard sourcePreviews.images,
+                      let contentRange,
+                      let reference = EmbeddedImageRequest(content: nsStorage.substring(with: contentRange)) else {
+                    return nil
+                }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .embeddedImage(reference),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "Image source preview"
+                )
+            case .htmlMedia:
+                guard sourcePreviews.html,
+                      let request = node.htmlMediaRequest(in: sourceText) else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .htmlMedia(request),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "HTML media source preview"
+                )
+            case .latexBlock:
+                guard sourcePreviews.latex else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .latexBlock(source: latexPreviewSource(for: node, isBlock: true)),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "LaTeX source preview"
+                )
+            case .latexInline:
+                guard sourcePreviews.latex else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .latexInline(source: latexPreviewSource(for: node, isBlock: false)),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "LaTeX source preview"
+                )
+            case .htmlInline(let tagName):
+                guard sourcePreviews.html else { return nil }
+                return MarkdownSourcePreviewRequest(
+                    id: id,
+                    kind: .htmlInline(tagName: tagName),
+                    sourceRange: sourceRange,
+                    contentRange: contentRange,
+                    placement: sourcePreviews.placement,
+                    label: sourcePreviews.label,
+                    accessibilityLabel: "HTML source preview"
+                )
+            default:
+                return nil
+            }
+        }
+
+        private func sourcePreviewReplacement(
+            for request: MarkdownSourcePreviewRequest,
+            node: MarkdownMarkupNode
+        ) -> String? {
+            let body: String?
+            switch request.kind {
+            case .markdownImage, .embeddedImage, .mermaidDiagram, .latexBlock, .latexInline:
+                body = objectReplacementCharacter
+            case .htmlMedia(let media):
+                body = "\(media.kind.rawValue.uppercased()) preview: \(media.source)"
+            case .table:
+                let preview = tablePreviewText(for: node)
+                body = preview.isEmpty ? nil : preview
+            case .htmlBlock, .htmlInline:
+                let preview = htmlPreviewText(for: node)
+                body = preview.isEmpty ? nil : preview
+            }
+            guard let body, !body.isEmpty else { return nil }
+            return labeledSourcePreviewReplacement(body: body, label: request.label)
+        }
+
+        private func labeledSourcePreviewReplacement(body: String, label: String) -> String {
+            var replacement = ""
+            if !label.isEmpty {
+                replacement += label
+                replacement += "\n"
+            }
+            replacement += body
+            if !replacement.hasSuffix("\n") {
+                replacement += "\n"
+            }
+            replacement += "\n"
+            return replacement
+        }
+
+        private func sourcePreviewBelowSourceReplacement(_ replacement: String, for node: MarkdownMarkupNode) -> String {
+            let end = NSMaxRange(node.range)
+            guard end > 0,
+                  end <= nsStorage.length else {
+                return replacement
+            }
+            let previousCharacter = nsStorage.substring(with: NSRange(location: end - 1, length: 1))
+            return previousCharacter == "\n" ? "\n" + replacement : "\n\n" + replacement
+        }
+
+        private func tablePreviewText(for table: MarkdownMarkupNode) -> String {
+            let rows = table.descendants()
+                .filter {
+                    if case .tableRow = $0.kind { return true }
+                    return false
+                }
+                .sorted { $0.range.location < $1.range.location }
+            return rows.map { row in
+                let cells = row.children
+                    .filter {
+                        if case .tableCell = $0.kind { return true }
+                        return false
+                    }
+                    .sorted { $0.range.location < $1.range.location }
+                let cellTexts = cells.map { cell -> String in
+                    guard let contentRange = cell.contentRange,
+                          isValid(contentRange, in: nsStorage) else {
+                        return emptyTableCellPlaceholder
+                    }
+                    let text = nsStorage.substring(with: contentRange)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    return text.isEmpty ? emptyTableCellPlaceholder : text
+                }
+                return "\t" + cellTexts.joined(separator: "\t")
+            }.joined(separator: "\n")
+        }
+
+        private func htmlPreviewText(for node: MarkdownMarkupNode) -> String {
+            let range = node.contentRange ?? node.range
+            guard isValid(range, in: nsStorage) else { return "" }
+            let raw = nsStorage.substring(with: range)
+            let withLineBreaks = raw.replacingOccurrences(
+                of: #"(?i)<br\s*/?>"#,
+                with: "\n",
+                options: .regularExpression
+            )
+            let withoutTags = withLineBreaks.replacingOccurrences(
+                of: #"<[^>]+>"#,
+                with: "",
+                options: .regularExpression
+            )
+            let collapsed = withoutTags
+                .split(whereSeparator: { $0.isNewline })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            return collapsed.isEmpty ? "HTML preview" : collapsed
+        }
+
+        private func latexPreviewSource(for node: MarkdownMarkupNode, isBlock: Bool) -> String {
+            let range = node.contentRange ?? node.range
+            guard isValid(range, in: nsStorage) else { return "" }
+            let raw = nsStorage.substring(with: range)
+            if isBlock {
+                return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         private mutating func appendMarkerHiding(for node: MarkdownMarkupNode) {
             guard mode == .wysiwyg else { return }
             for markerRange in node.markerRanges {
@@ -467,10 +903,21 @@ public enum MarkdownDisplayService {
             }
         }
 
+        private mutating func appendHTMLEntity(for node: MarkdownMarkupNode) {
+            guard mode == .wysiwyg,
+                  let decoded = node.htmlEntityDecodedText(in: sourceText) else {
+                return
+            }
+            operations.append(DisplayOperation(storageRange: node.range, replacement: decoded, kind: .text))
+        }
+
         private func isActiveSourceRevealBlock(_ node: MarkdownMarkupNode) -> Bool {
             guard mode == .wysiwyg,
                   let tokenIndex = node.tokenIndex else {
                 return false
+            }
+            if sourceRevealTokenIndices.contains(tokenIndex) {
+                return true
             }
             return activeTokenIndices.contains(tokenIndex)
                 && node.isSourceRevealBlockWhenActive
@@ -490,12 +937,17 @@ public enum MarkdownDisplayService {
     public static func makeDisplayState(
         from storageText: String,
         mode: MarkdownEditingMode = .source,
-        activeTokenIndices: Set<Int> = []
+        activeTokenIndices: Set<Int> = [],
+        sourceRevealTokenIndices: Set<Int> = [],
+        configuration: MarkdownCoreConfiguration = .default,
+        emojiResolver: (any EmojiShortcodeResolver)? = nil,
+        documentURL: URL? = nil
     ) -> MarkdownDisplayState {
-        let document = MarkdownParsedDocument.parse(storageText)
+        let document = MarkdownParsedDocument.parse(storageText, configuration: configuration)
+        let expandedTokenIndices = activeTokenIndices.union(sourceRevealTokenIndices)
         let expandedBlockIDs = Set(document.markup.descendants(includingSelf: true).compactMap { node -> MarkdownBlockID? in
             guard let tokenIndex = node.tokenIndex,
-                  activeTokenIndices.contains(tokenIndex) else {
+                  expandedTokenIndices.contains(tokenIndex) else {
                 return nil
             }
             return MarkdownBlockID(node.range)
@@ -510,7 +962,11 @@ public enum MarkdownDisplayService {
             mode: mode,
             markup: document.markup,
             activeTokenIndices: activeTokenIndices,
-            documentModel: documentModel
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
+            configuration: configuration,
+            documentModel: documentModel,
+            emojiResolver: emojiResolver,
+            documentURL: documentURL
         )
         let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
         return MarkdownDisplayState(
@@ -520,13 +976,17 @@ public enum MarkdownDisplayService {
             segments: state.segments,
             wikiLinkMetadata: metadata,
             activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
             documentModel: documentModel
         )
     }
 
     public static func makeStorageState(
         from editedDisplayText: String,
-        previousState: MarkdownDisplayState
+        previousState: MarkdownDisplayState,
+        configuration: MarkdownCoreConfiguration = .default,
+        emojiResolver: (any EmojiShortcodeResolver)? = nil,
+        documentURL: URL? = nil
     ) -> MarkdownDisplayState {
         guard editedDisplayText != previousState.display else { return previousState }
 
@@ -563,7 +1023,11 @@ public enum MarkdownDisplayService {
         return makeDisplayState(
             from: newStorage,
             mode: previousState.mode,
-            activeTokenIndices: previousState.activeTokenIndices
+            activeTokenIndices: previousState.activeTokenIndices,
+            sourceRevealTokenIndices: previousState.sourceRevealTokenIndices,
+            configuration: configuration,
+            emojiResolver: emojiResolver,
+            documentURL: documentURL
         )
     }
 
@@ -585,7 +1049,7 @@ public enum MarkdownDisplayService {
             if displayReplacement == checkedTaskCharacter { return "[x]" }
             if displayReplacement == uncheckedTaskCharacter { return "[ ]" }
             return displayReplacement
-        case .text, .atom:
+        case .text, .atom, .sourcePreview:
             return displayReplacement
         }
     }
@@ -608,17 +1072,27 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode,
         markup: MarkdownMarkupNode,
         activeTokenIndices: Set<Int>,
-        documentModel: MarkdownDocumentModel
+        sourceRevealTokenIndices: Set<Int>,
+        configuration: MarkdownCoreConfiguration,
+        documentModel: MarkdownDocumentModel,
+        emojiResolver: (any EmojiShortcodeResolver)?,
+        documentURL: URL?
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
+        let outline = MarkdownDocumentOutline(model: documentModel)
         var collector = DisplayOperationCollector(
             mode: mode,
             sourceText: storageText,
             nsStorage: nsStorage,
             markupRoot: markup,
+            outline: outline,
             listMarkerReplacements: listMarkerReplacements,
-            activeTokenIndices: activeTokenIndices
+            activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
+            emojiResolver: emojiResolver,
+            documentURL: documentURL,
+            sourcePreviews: configuration.sourcePreviews
         )
         collector.visit(markup)
         let operations = collector.operations
@@ -628,6 +1102,7 @@ public enum MarkdownDisplayService {
             to: storageText,
             mode: mode,
             activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
             documentModel: documentModel
         )
     }
@@ -744,6 +1219,7 @@ public enum MarkdownDisplayService {
         to storageText: String,
         mode: MarkdownEditingMode,
         activeTokenIndices: Set<Int> = [],
+        sourceRevealTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
@@ -753,6 +1229,9 @@ public enum MarkdownDisplayService {
             .sorted { lhs, rhs in
                 if lhs.storageRange.location != rhs.storageRange.location {
                     return lhs.storageRange.location < rhs.storageRange.location
+                }
+                if lhs.consumesStorage != rhs.consumesStorage {
+                    return !lhs.consumesStorage
                 }
                 if lhs.storageRange.length == 0 || rhs.storageRange.length == 0 {
                     return lhs.storageRange.length < rhs.storageRange.length
@@ -790,6 +1269,7 @@ public enum MarkdownDisplayService {
                     location: cursor,
                     length: operation.storageRange.location - cursor
                 ))
+                cursor = operation.storageRange.location
             }
 
             if let replacement = operation.replacement, !replacement.isEmpty {
@@ -806,7 +1286,9 @@ public enum MarkdownDisplayService {
                 ))
                 displayLocation += replacementLength
             }
-            cursor = NSMaxRange(operation.storageRange)
+            if operation.consumesStorage {
+                cursor = NSMaxRange(operation.storageRange)
+            }
         }
 
         if cursor < storageLength {
@@ -819,6 +1301,7 @@ public enum MarkdownDisplayService {
             display: display,
             segments: segments,
             activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
             documentModel: documentModel
         )
     }

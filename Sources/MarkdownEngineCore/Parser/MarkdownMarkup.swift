@@ -159,12 +159,33 @@ public struct MarkdownSourceMap: Sendable, Equatable {
     }
 }
 
+public enum MarkdownCalloutKind: String, Sendable, Equatable, CaseIterable {
+    case note
+    case tip
+    case important
+    case warning
+    case caution
+
+    public init?(rawLabel: String) {
+        self.init(rawValue: rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    public var label: String {
+        rawValue.uppercased()
+    }
+}
+
 public enum MarkdownMarkupKind: Sendable, Equatable {
     case document
     case paragraph
     case heading(level: Int)
+    case yamlFrontMatter
+    case tocMarker
+    case pageBreak
     case blockQuote(level: Int)
+    case callout(kind: MarkdownCalloutKind, level: Int)
     case thematicBreak
+    case htmlBlock
     case codeBlock(language: String?)
     case mermaidBlock
     case orderedList(startIndex: Int, indentLevel: Int)
@@ -178,12 +199,21 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
     case link
     case wikiLink
     case image
+    case htmlImage
     case imageEmbed
     case inlineCode
     case emphasis
     case strong
     case strongEmphasis
     case strikethrough
+    case underline
+    case highlight
+    case subscriptText
+    case superscriptText
+    case htmlInline(tagName: String)
+    case htmlEntity
+    case htmlMedia(kind: MarkdownHTMLMediaKind)
+    case emojiShortcode
     case footnoteDefinition(id: String)
     case footnoteReference(id: String)
     case linkReferenceDefinition(id: String)
@@ -194,7 +224,8 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
 public extension MarkdownMarkupKind {
     var isSourceRevealBlockWhenActive: Bool {
         switch self {
-        case .heading, .blockQuote, .thematicBreak, .codeBlock, .mermaidBlock, .listItem:
+        case .heading, .yamlFrontMatter, .tocMarker, .pageBreak, .blockQuote, .callout, .thematicBreak,
+             .htmlBlock, .codeBlock, .mermaidBlock, .listItem:
             return true
         default:
             return false
@@ -203,7 +234,9 @@ public extension MarkdownMarkupKind {
 
     var isSourceRevealInlineWhenActive: Bool {
         switch self {
-        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong, .strongEmphasis, .strikethrough:
+        case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
+             .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
+             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode:
             return true
         default:
             return false
@@ -284,8 +317,13 @@ public protocol MarkdownMarkupVisitor {
     mutating func visitDocument(_ node: MarkdownMarkupNode) -> Result
     mutating func visitParagraph(_ node: MarkdownMarkupNode) -> Result
     mutating func visitHeading(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitYamlFrontMatter(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitTocMarker(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitPageBreak(_ node: MarkdownMarkupNode) -> Result
     mutating func visitBlockQuote(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitCallout(_ node: MarkdownMarkupNode) -> Result
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) -> Result
+    mutating func visitHTMLBlock(_ node: MarkdownMarkupNode) -> Result
     mutating func visitCodeBlock(_ node: MarkdownMarkupNode) -> Result
     mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) -> Result
     mutating func visitOrderedList(_ node: MarkdownMarkupNode) -> Result
@@ -308,10 +346,20 @@ public extension MarkdownMarkupVisitor {
             return visitParagraph(node)
         case .heading:
             return visitHeading(node)
+        case .yamlFrontMatter:
+            return visitYamlFrontMatter(node)
+        case .tocMarker:
+            return visitTocMarker(node)
+        case .pageBreak:
+            return visitPageBreak(node)
         case .blockQuote:
             return visitBlockQuote(node)
+        case .callout:
+            return visitCallout(node)
         case .thematicBreak:
             return visitThematicBreak(node)
+        case .htmlBlock:
+            return visitHTMLBlock(node)
         case .codeBlock:
             return visitCodeBlock(node)
         case .mermaidBlock:
@@ -332,8 +380,10 @@ public extension MarkdownMarkupVisitor {
             return visitTableRow(node)
         case .tableCell:
             return visitTableCell(node)
-        case .link, .wikiLink, .image, .imageEmbed, .inlineCode, .emphasis, .strong, .strongEmphasis,
-             .strikethrough, .footnoteDefinition, .footnoteReference, .linkReferenceDefinition, .latexBlock, .latexInline:
+        case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
+             .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
+             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .footnoteDefinition, .footnoteReference,
+             .linkReferenceDefinition, .latexBlock, .latexInline:
             return visitInline(node)
         }
     }
@@ -341,8 +391,13 @@ public extension MarkdownMarkupVisitor {
     mutating func visitDocument(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitParagraph(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitHeading(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitYamlFrontMatter(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitTocMarker(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitPageBreak(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitBlockQuote(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitCallout(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
+    mutating func visitHTMLBlock(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitCodeBlock(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
     mutating func visitOrderedList(_ node: MarkdownMarkupNode) -> Result { defaultVisit(node) }
@@ -357,7 +412,22 @@ public extension MarkdownMarkupVisitor {
 }
 
 public enum MarkdownMarkupParser {
-    public static func parse(_ text: String, tokens precomputedTokens: [MarkdownToken]? = nil) -> MarkdownMarkupNode {
-        MarkdownTokenCompatibility.indexedMarkup(MarkdownASTParser.parse(text))
+    public static func parse(
+        _ text: String,
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+    ) -> MarkdownMarkupNode {
+        MarkdownTokenCompatibility.indexedMarkup(MarkdownASTParser.parse(
+            text,
+            typoraExtensions: typoraExtensions
+        ))
+    }
+
+    public static func parse(
+        _ text: String,
+        tokens precomputedTokens: [MarkdownToken]? = nil,
+        configuration: MarkdownCoreConfiguration
+    ) -> MarkdownMarkupNode {
+        parse(text, tokens: precomputedTokens, typoraExtensions: configuration.typoraExtensions)
     }
 }

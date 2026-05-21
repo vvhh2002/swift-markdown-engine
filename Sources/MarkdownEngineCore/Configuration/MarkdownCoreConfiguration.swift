@@ -33,6 +33,8 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
     public var textLayout: TextLayoutPolicy
+    public var typoraExtensions: MarkdownTyporaExtensionOptions
+    public var sourcePreviews: MarkdownSourcePreviewOptions
 
     public init(
         editingMode: MarkdownEditingMode = .source,
@@ -55,7 +57,9 @@ public struct MarkdownCoreConfiguration: Sendable {
         safeAreaInsets: SafeAreaInsets = .default,
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default,
-        textLayout: TextLayoutPolicy = .default
+        textLayout: TextLayoutPolicy = .default,
+        typoraExtensions: MarkdownTyporaExtensionOptions = .default,
+        sourcePreviews: MarkdownSourcePreviewOptions = .disabled
     ) {
         self.editingMode = editingMode
         self.markers = markers
@@ -78,9 +82,101 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.scrollers = scrollers
         self.textInsets = textInsets
         self.textLayout = textLayout
+        self.typoraExtensions = typoraExtensions
+        self.sourcePreviews = sourcePreviews
     }
 
     public static let `default` = MarkdownCoreConfiguration()
+}
+
+public enum MarkdownSourcePreviewPlacement: Sendable, Equatable, Hashable {
+    case aboveSource
+    case belowSource
+}
+
+public struct MarkdownSourcePreviewOptions: Sendable, Equatable, Hashable {
+    /// Host-app Localizable.strings key used when no explicit preview label is provided.
+    public static let defaultLabelLocalizationKey = "MarkdownSourcePreview.Label"
+    /// English fallback for hosts that do not provide a localized preview label.
+    public static let defaultLabelFallback = "Preview"
+
+    public var isEnabled: Bool
+    public var images: Bool
+    public var diagrams: Bool
+    public var tables: Bool
+    public var html: Bool
+    public var latex: Bool
+    public var placement: MarkdownSourcePreviewPlacement
+    public var label: String
+
+    /// Default label resolved from Bundle.main so apps can localize the tab title
+    /// without having to override every MarkdownSourcePreviewOptions instance.
+    public static var localizedDefaultLabel: String {
+        Bundle.main.localizedString(
+            forKey: defaultLabelLocalizationKey,
+            value: defaultLabelFallback,
+            table: nil
+        )
+    }
+
+    public init(
+        isEnabled: Bool = false,
+        images: Bool = true,
+        diagrams: Bool = true,
+        tables: Bool = true,
+        html: Bool = true,
+        latex: Bool = true,
+        placement: MarkdownSourcePreviewPlacement = .aboveSource,
+        label: String = MarkdownSourcePreviewOptions.localizedDefaultLabel
+    ) {
+        self.isEnabled = isEnabled
+        self.images = images
+        self.diagrams = diagrams
+        self.tables = tables
+        self.html = html
+        self.latex = latex
+        self.placement = placement
+        self.label = label
+    }
+
+    public static var disabled: MarkdownSourcePreviewOptions {
+        MarkdownSourcePreviewOptions(isEnabled: false)
+    }
+
+    public static var all: MarkdownSourcePreviewOptions {
+        MarkdownSourcePreviewOptions(isEnabled: true)
+    }
+}
+
+public struct MarkdownTyporaExtensionOptions: Sendable, Equatable, Hashable {
+    public var highlight: Bool
+    public var subscriptText: Bool
+    public var superscriptText: Bool
+    public var emojiShortcodes: Bool
+    public var rawHtmlStyling: Bool
+
+    public init(
+        highlight: Bool = true,
+        subscriptText: Bool = true,
+        superscriptText: Bool = true,
+        emojiShortcodes: Bool = true,
+        rawHtmlStyling: Bool = true
+    ) {
+        self.highlight = highlight
+        self.subscriptText = subscriptText
+        self.superscriptText = superscriptText
+        self.emojiShortcodes = emojiShortcodes
+        self.rawHtmlStyling = rawHtmlStyling
+    }
+
+    public static let `default` = MarkdownTyporaExtensionOptions()
+    public static let disabled = MarkdownTyporaExtensionOptions(
+        highlight: false,
+        subscriptText: false,
+        superscriptText: false,
+        emojiShortcodes: false,
+        rawHtmlStyling: false
+    )
 }
 
 // MARK: - Text layout

@@ -111,7 +111,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         context.coordinator.configure(configuration: configuration, textView: textView)
         let displayState = MarkdownDisplayService.makeDisplayState(
             from: text,
-            mode: configuration.core.editingMode
+            mode: configuration.core.editingMode,
+            configuration: configuration.core,
+            emojiResolver: configuration.services.emoji
         )
         context.coordinator.displayState = displayState
         context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
@@ -179,7 +181,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
            isDocumentSwitch || context.coordinator.lastSyncedText != text || editingModeChanged {
             let displayState = MarkdownDisplayService.makeDisplayState(
                 from: text,
-                mode: configuration.core.editingMode
+                mode: configuration.core.editingMode,
+                configuration: configuration.core,
+                emojiResolver: configuration.services.emoji
             )
             context.coordinator.displayState = displayState
             context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
@@ -442,6 +446,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                           let command = MarkdownTableEditCommand(
                             userInfoValue: notification.userInfo?[MarkdownTableEditCommand.notificationUserInfoKey]
                           ) else { return }
+                    if command == .showSource {
+                        _ = self.activateWYSIWYGTableSourceForEditing(in: textView)
+                        return
+                    }
                     self.applyFormattingRule({ text, selection in
                         if let edit = MarkdownTableEditingRules.edit(
                             for: text,
@@ -688,7 +696,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             nativeTextView.publishEditorDebug(reason: "textDidChange-beforeSync")
             syncStorageState(from: nativeTextView)
             let displayText = nativeTextView.text ?? ""
-            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let sourceText = sourceText(forDisplayText: displayText)
             let parsedDocument = parsedDocument(for: sourceText)
             restyle(
                 nativeTextView,
@@ -746,6 +754,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             in characterRange: NSRange,
             interaction: UITextItemInteraction
         ) -> Bool {
+            if let destination = MarkdownInternalLinkTarget.destination(from: URL),
+               displayState?.outline.item(forInternalLinkDestination: destination) != nil {
+                onLinkClick?(destination)
+                return false
+            }
+
             if let nativeTextView = textView as? NativeUITextView,
                nativeTextView.markdownConfiguration.core.editingMode == .wysiwyg {
                 focusLinkForEditing(in: nativeTextView, characterRange: characterRange)
@@ -854,7 +868,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             prefersDefaultScopedRestyling: Bool = false
         ) {
             let displayText = nativeTextView.text ?? ""
-            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let sourceText = sourceText(forDisplayText: displayText)
             let nsSourceText = sourceText as NSString
             let parsedDocument = parsedDocument(for: sourceText, document: precomputedDocument)
             let markup = parsedDocument.markup
@@ -1776,7 +1790,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             parsedDocument precomputedDocument: MarkdownParsedDocument? = nil
         ) {
             let displayText = textView.text ?? ""
-            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let sourceText = sourceText(forDisplayText: displayText)
             let nsSourceText = sourceText as NSString
             let parsedDocument = parsedDocument(for: sourceText, document: precomputedDocument)
             let markup = parsedDocument.markup
@@ -1792,7 +1806,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                       let contentRange = node.contentRange else {
                     return nil
                 }
-                let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+                let activeDisplayState = Self.displayStateForMappedDisplayRanges(displayState)
                 let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: node.range)
                     ?? node.range
                 guard !activeTokens.contains(tokenIndex),
@@ -1812,7 +1826,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
         func updateTableSelection(in textView: NativeUITextView) {
             let displayText = textView.text ?? ""
-            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let sourceText = sourceText(forDisplayText: displayText)
             let parsedDocument = parsedDocument(for: sourceText)
             let storageSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange)
             guard let candidate = Self.makeTableSelectionCandidate(
@@ -1840,7 +1854,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             in textView: NativeUITextView
         ) -> Bool {
             let displayText = textView.text ?? ""
-            let sourceText = displayState?.mode == .wysiwyg ? displayState?.storage ?? displayText : displayText
+            let sourceText = sourceText(forDisplayText: displayText)
             let parsedDocument = parsedDocument(for: sourceText)
             let displaySelection = safeRange(
                 NSRange(location: displayLocation, length: 0),
@@ -1954,28 +1968,45 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 if let displayState, displayState.mode == .wysiwyg {
                     storageState = MarkdownDisplayService.makeStorageState(
                         from: textView.text ?? "",
-                        previousState: displayState
+                        previousState: displayState,
+                        configuration: textView.markdownConfiguration.core,
+                        emojiResolver: textView.markdownConfiguration.services.emoji
                     )
                 } else {
                     storageState = MarkdownDisplayService.makeDisplayState(
                         from: textView.text ?? "",
-                        mode: .wysiwyg
+                        mode: .wysiwyg,
+                        configuration: textView.markdownConfiguration.core,
+                        emojiResolver: textView.markdownConfiguration.services.emoji
                     )
                 }
             } else {
-                let wikiState = WikiLinkService.makeStorageState(
-                    from: textView.text ?? "",
-                    existingMetadata: wikiLinkMetadata,
-                    storedIdentifierProvider: { [weak textView] contentRange in
-                        guard let textStorage = textView?.textStorage,
-                              contentRange.length > 0 else { return nil }
-                        return textStorage.attribute(.wikiLinkID, at: contentRange.location, effectiveRange: nil) as? String
-                    }
-                )
-                storageState = MarkdownDisplayService.makeDisplayState(
-                    from: wikiState.storage,
-                    mode: .source
-                )
+                if let displayState,
+                   displayState.mode == .source,
+                   displayState.containsSourcePreviews {
+                    storageState = MarkdownDisplayService.makeStorageState(
+                        from: textView.text ?? "",
+                        previousState: displayState,
+                        configuration: textView.markdownConfiguration.core,
+                        emojiResolver: textView.markdownConfiguration.services.emoji
+                    )
+                } else {
+                    let wikiState = WikiLinkService.makeStorageState(
+                        from: textView.text ?? "",
+                        existingMetadata: wikiLinkMetadata,
+                        storedIdentifierProvider: { [weak textView] contentRange in
+                            guard let textStorage = textView?.textStorage,
+                                  contentRange.length > 0 else { return nil }
+                            return textStorage.attribute(.wikiLinkID, at: contentRange.location, effectiveRange: nil) as? String
+                        }
+                    )
+                    storageState = MarkdownDisplayService.makeDisplayState(
+                        from: wikiState.storage,
+                        mode: .source,
+                        configuration: textView.markdownConfiguration.core,
+                        emojiResolver: textView.markdownConfiguration.services.emoji
+                    )
+                }
             }
             if textView.markdownConfiguration.core.editingMode == .wysiwyg {
                 let parsedDocument = parsedDocument(for: storageState.storage)
@@ -1995,7 +2026,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     storageState = MarkdownDisplayService.makeDisplayState(
                         from: storageState.storage,
                         mode: .wysiwyg,
-                        activeTokenIndices: sourceVisibleTokens
+                        activeTokenIndices: sourceVisibleTokens,
+                        configuration: textView.markdownConfiguration.core,
+                        emojiResolver: textView.markdownConfiguration.services.emoji
                     )
                 }
             }
@@ -2023,7 +2056,29 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func activeDisplayStateForStyling() -> MarkdownDisplayState? {
-            guard displayState?.mode == .wysiwyg else { return nil }
+            guard let displayState else { return nil }
+            return displayState.mode == .wysiwyg || displayState.containsSourcePreviews ? displayState : nil
+        }
+
+        private func sourceText(forDisplayText displayText: String) -> String {
+            guard let displayState else { return displayText }
+            if displayState.mode == .wysiwyg {
+                return displayState.storage
+            }
+            if displayState.containsSourcePreviews,
+               displayState.display == displayText {
+                return displayState.storage
+            }
+            return displayText
+        }
+
+        private static func displayStateForMappedDisplayRanges(
+            _ displayState: MarkdownDisplayState?
+        ) -> MarkdownDisplayState? {
+            guard let displayState,
+                  displayState.mode == .wysiwyg || displayState.containsSourcePreviews else {
+                return nil
+            }
             return displayState
         }
 
@@ -2062,6 +2117,27 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     continue
                 }
                 guard node.isSourceRevealWhenActive else {
+                    continue
+                }
+                visible.insert(tokenIndex)
+            }
+            return visible
+        }
+
+        private func activeExplicitSourceRevealTokenIndices(
+            from activeTokens: Set<Int>,
+            markup: MarkdownMarkupNode
+        ) -> Set<Int> {
+            guard let previous = displayState?.sourceRevealTokenIndices,
+                  !previous.isEmpty else {
+                return []
+            }
+
+            var visible: Set<Int> = []
+            for node in markup.descendants(includingSelf: true) {
+                guard let tokenIndex = node.tokenIndex,
+                      previous.contains(tokenIndex),
+                      activeTokens.contains(tokenIndex) else {
                     continue
                 }
                 visible.insert(tokenIndex)
@@ -2574,6 +2650,104 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         @discardableResult
+        private func activateWYSIWYGTableSourceForEditing(in textView: NativeUITextView) -> Bool {
+            guard textView.markdownConfiguration.core.editingMode == .wysiwyg,
+                  let currentState = displayState,
+                  currentState.mode == .wysiwyg else {
+                return false
+            }
+
+            let sourceText = currentState.storage
+            let parsedDocument = parsedDocument(for: sourceText)
+            let mappedSourceSelection = currentState.storageRange(forDisplayRange: textView.selectedRange)
+            let tableContext = MarkdownTableEditingRules.context(
+                in: parsedDocument,
+                selectedRange: mappedSourceSelection
+            ) ?? lastPublishedTableSelection?.context
+            guard let tableContext,
+                  let tableNode = tableNode(matching: tableContext.tableRange, in: parsedDocument.markup),
+                  let tokenIndex = tableNode.tokenIndex else {
+                return false
+            }
+
+            var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: mappedSourceSelection,
+                markup: parsedDocument.markup,
+                in: sourceText as NSString
+            )
+            nextActiveTokens.insert(tokenIndex)
+            removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsedDocument.markup)
+
+            let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+                from: nextActiveTokens,
+                markup: parsedDocument.markup
+            )
+            let explicitSourceRevealTokens: Set<Int> = [tokenIndex]
+            let nextState = MarkdownDisplayService.makeDisplayState(
+                from: sourceText,
+                mode: .wysiwyg,
+                activeTokenIndices: sourceVisibleTokens,
+                sourceRevealTokenIndices: explicitSourceRevealTokens,
+                configuration: textView.markdownConfiguration.core,
+                emojiResolver: textView.markdownConfiguration.services.emoji
+            )
+            let sourceSelection = tableSourceSelection(
+                mappedSourceSelection,
+                tableRange: tableContext.tableRange
+            )
+            let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+            let displayLength = (nextState.display as NSString).length
+            let selectionLocation = min(displaySelection.location, displayLength)
+            let safeSelection = NSRange(
+                location: selectionLocation,
+                length: min(displaySelection.length, max(0, displayLength - selectionLocation))
+            )
+
+            displayState = nextState
+            wikiLinkMetadata = nextState.wikiLinkMetadata
+            lastSyncedText = nextState.storage
+            isApplyingText = true
+            defer { isApplyingText = false }
+            text = nextState.storage
+            UIKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+            textView.selectedRange = safeSelection
+
+            textView.becomeFirstResponder()
+            restyle(textView)
+            postSelectionStates(from: textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
+            updateTableSelection(in: textView)
+            syncEditorSession(
+                storageText: nextState.storage,
+                displayState: nextState,
+                displaySelection: safeSelection
+            )
+            textView.publishEditorDebug(reason: "tableSourceActivation")
+            textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "tableSourceActivation")
+            return true
+        }
+
+        private func tableNode(matching range: NSRange, in markup: MarkdownMarkupNode) -> MarkdownMarkupNode? {
+            markup.descendants(includingSelf: true).first { node in
+                guard case .table = node.kind else { return false }
+                return node.range == range
+            }
+        }
+
+        private func tableSourceSelection(_ sourceSelection: NSRange, tableRange: NSRange) -> NSRange {
+            if sourceSelection.length > 0,
+               NSIntersectionRange(sourceSelection, tableRange).length > 0 {
+                return sourceSelection
+            }
+            if sourceSelection.location >= tableRange.location,
+               sourceSelection.location <= NSMaxRange(tableRange) {
+                return sourceSelection
+            }
+            return NSRange(location: tableRange.location, length: 0)
+        }
+
+        @discardableResult
         private func activateWYSIWYGCodeBlockForEditing(
             displayRange: NSRange,
             inactiveDisplayRange: NSRange,
@@ -2713,12 +2887,22 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 from: activeTokenIndices,
                 markup: markup
             )
-            guard displayState?.activeTokenIndices != sourceVisibleTokens else { return false }
+            let explicitSourceRevealTokens = activeExplicitSourceRevealTokenIndices(
+                from: activeTokenIndices,
+                markup: markup
+            )
+            guard displayState?.activeTokenIndices != sourceVisibleTokens
+                    || displayState?.sourceRevealTokenIndices != explicitSourceRevealTokens else {
+                return false
+            }
 
             let nextState = MarkdownDisplayService.makeDisplayState(
                 from: sourceText,
                 mode: .wysiwyg,
-                activeTokenIndices: sourceVisibleTokens
+                activeTokenIndices: sourceVisibleTokens,
+                sourceRevealTokenIndices: explicitSourceRevealTokens,
+                configuration: textView.markdownConfiguration.core,
+                emojiResolver: textView.markdownConfiguration.services.emoji
             )
             let adjustedSourceSelection = normalizedWYSIWYGSourceRevealSelection(
                 sourceSelection,
@@ -2938,7 +3122,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let nsDisplayText = displayText as NSString
             let markup = parsedDocument.markup
             let selectionLocation = min(storageSelection.location, nsSourceText.length)
-            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+            let activeDisplayState = displayStateForMappedDisplayRanges(displayState)
             let wikiLinkMetadata = displayState?.wikiLinkMetadata ?? [:]
 
             for node in markup.descendants(includingSelf: true) where node.kind == .imageEmbed {
@@ -3002,7 +3186,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             let nsSourceText = sourceText as NSString
             let nsDisplayText = (displayState?.display ?? sourceText) as NSString
             let markup = parsedDocument.markup
-            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+            let activeDisplayState = displayStateForMappedDisplayRanges(displayState)
             let activeTokens = MarkdownDetection.computeActiveTokenIndices(
                 selectionRange: storageSelection,
                 markup: markup,
@@ -3047,7 +3231,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             ) else {
                 return nil
             }
-            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+            if tableSourcePreviewIsVisible(for: context.tableRange, displayState: displayState) {
+                return nil
+            }
+            let activeDisplayState = displayStateForMappedDisplayRanges(displayState)
             let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: context.tableRange)
                 ?? context.tableRange
             let nsDisplayText = (displayState?.display ?? sourceText) as NSString
@@ -3061,6 +3248,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 displayRange: displayRange,
                 context: context
             )
+        }
+
+        private static func tableSourcePreviewIsVisible(
+            for tableRange: NSRange,
+            displayState: MarkdownDisplayState?
+        ) -> Bool {
+            guard let request = displayState?.sourcePreviewRequest(forSourceRange: tableRange),
+                  case .table = request.kind else {
+                return false
+            }
+            return true
         }
 
         private static func selectionDisplayRange(
@@ -3273,10 +3471,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     from: nextActiveTokens,
                     markup: parsedDocument.markup
                 )
+                let explicitSourceRevealTokens = activeExplicitSourceRevealTokenIndices(
+                    from: nextActiveTokens,
+                    markup: parsedDocument.markup
+                )
                 let nextState = MarkdownDisplayService.makeDisplayState(
                     from: nextStorage,
                     mode: .wysiwyg,
-                    activeTokenIndices: sourceVisibleTokens
+                    activeTokenIndices: sourceVisibleTokens,
+                    sourceRevealTokenIndices: explicitSourceRevealTokens,
+                    configuration: textView.markdownConfiguration.core,
+                    emojiResolver: textView.markdownConfiguration.services.emoji
                 )
                 let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
                 let displayLength = (nextState.display as NSString).length
@@ -3321,7 +3526,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         func applyTableEdit(_ command: MarkdownTableEditCommand, to textView: NativeUITextView) -> Bool {
-            applyFormattingRule({ text, selection in
+            if command == .showSource {
+                return activateWYSIWYGTableSourceForEditing(in: textView)
+            }
+            return applyFormattingRule({ text, selection in
                 if let edit = MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command) {
                     return edit
                 }

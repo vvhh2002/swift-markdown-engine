@@ -54,6 +54,50 @@ struct MarkdownEngineUIKitTests {
         )
         #expect(strikeAttrs[.strikethroughStyle] as? Int == NSUnderlineStyle.single.rawValue)
         #expect(strikeAttrs[.strikethroughColor] is UIColor)
+
+        let underlineAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.underline],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect(underlineAttrs[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
+
+        let highlightAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.highlight],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect(highlightAttrs[.backgroundColor] is UIColor)
+
+        let subscriptAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.subscriptText],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect((subscriptAttrs[.baselineOffset] as? CGFloat ?? 0) < 0)
+        #expect(((subscriptAttrs[.font] as? UIFont)?.pointSize ?? 0) < baseFont.pointSize)
+
+        let superscriptAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.superscriptText],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect((superscriptAttrs[.baselineOffset] as? CGFloat ?? 0) > 0)
+        #expect(((superscriptAttrs[.font] as? UIFont)?.pointSize ?? 0) < baseFont.pointSize)
+
+        let abbreviationAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.abbreviation],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: .default
+        )
+        #expect(abbreviationAttrs[.underlineStyle] as? Int == (
+            NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+        ))
     }
 
     @Test func uiKitStyleApplierUsesSemanticListIndentLevel() throws {
@@ -278,6 +322,59 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitInternalHeadingLinkInteractionCallsNavigationHandler() throws {
+        let storageText = """
+        # Details
+
+        [Go](#details)
+        """
+        var bindingText = storageText
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let textView = NativeUITextView()
+        textView.text = storageText
+        coordinator.displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .source)
+        let url = try #require(MarkdownInternalLinkTarget.url(for: "#details"))
+
+        let shouldOpen = coordinator.textView(
+            textView,
+            shouldInteractWith: url,
+            in: (storageText as NSString).range(of: "Go"),
+            interaction: .invokeDefaultAction
+        )
+
+        #expect(!shouldOpen)
+        #expect(isWikiLinkActive)
+        #expect(openedTarget == "#details")
+    }
+
+    @Test func uiKitTocPlaceholderUsesOutlineData() throws {
+        let storageText = """
+        [TOC]
+
+        # Intro
+        ## Details
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        let tocRange = try #require(state.outline.tocMarkers.first?.displayRange)
+        let tocRequest = try #require(state.segments.compactMap { segment -> MarkdownTOCRequest? in
+            if case .atom(.tableOfContents(let request)) = segment.kind { return request }
+            return nil
+        }.first)
+
+        #expect((state.display as NSString).substring(with: tocRange) == "Table of Contents")
+        #expect(state.outline.items.map(\.title) == ["Intro", "Details"])
+        #expect(tocRequest.items.map(\.title) == ["Intro", "Details"])
+        #expect(state.outline.item(forInternalLinkDestination: "#details")?.level == 2)
+    }
+
+    @MainActor
     @Test func uiKitExternalLinkInteractionUsesDefaultSystemHandling() throws {
         var storageText = ""
         var isWikiLinkActive = true
@@ -398,6 +495,23 @@ struct MarkdownEngineUIKitTests {
         let completions = textView.markdownCompletions(forPartialWordRange: NSRange(location: 0, length: 3))
 
         #expect(completions == ["alpha", "alpine"])
+    }
+
+    @MainActor
+    @Test func uiKitNativeTextViewUsesEmojiCompletionProvider() {
+        let resolver = StaticEmojiShortcodeResolver(mapping: ["smile": "\u{1F604}"])
+        let textView = NativeUITextView()
+        textView.text = ":smi"
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(
+                completions: EmojiMarkdownCompletionProvider(resolver: resolver),
+                emoji: resolver
+            )
+        )
+
+        let completions = textView.markdownCompletions(forPartialWordRange: NSRange(location: 1, length: 3))
+
+        #expect(completions == [":smile:"])
     }
 
     @MainActor
@@ -601,6 +715,50 @@ struct MarkdownEngineUIKitTests {
         #expect(tableSelection.selectedColumnIndex == 1)
         #expect(tableSelection.currentColumnAlignment == .right)
         #expect(tableSelection.availability.canApply(.resizeTable))
+    }
+
+    @MainActor
+    @Test func uiKitCoordinatorSuppressesTableToolbarForSourcePreviewTables() async throws {
+        let storageText = """
+        | Name | Count |
+        | :--- | ---: |
+        | A | 1 |
+        """
+        var boundText = storageText
+        var isWikiLinkActive = false
+        var reports: [TableSelection?] = []
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { boundText }, set: { boundText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.onTableSelectionChange = { reports.append($0) }
+
+        let configuration = MarkdownCoreConfiguration(
+            editingMode: .source,
+            sourcePreviews: .all
+        )
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .source,
+            configuration: configuration
+        )
+        coordinator.displayState = state
+
+        let textView = NativeUITextView(frame: CGRect(x: 0, y: 0, width: 360, height: 320))
+        textView.text = state.display
+        let storageSelection = (storageText as NSString).range(of: "1")
+        let displaySelection = state.displayRange(forStorageRange: storageSelection)
+        #expect(displaySelection.location != NSNotFound)
+        textView.selectedRange = displaySelection
+        textView.layoutIfNeeded()
+
+        coordinator.updateTableSelection(in: textView)
+        try await Task.sleep(for: .milliseconds(20))
+
+        #expect(reports.count == 1)
+        #expect(reports[0] == nil)
     }
 
     @MainActor
@@ -1428,6 +1586,49 @@ struct MarkdownEngineUIKitTests {
     }
 
     @MainActor
+    @Test func uiKitTableEditBusShowsTableSource() async throws {
+        let notificationName = Notification.Name("table.edit.\(UUID().uuidString)")
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeUITextViewWrapper.Coordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let displayState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        let textView = NativeUITextView()
+        textView.text = displayState.display
+        textView.selectedRange = (displayState.display as NSString).range(of: "A")
+        textView.markdownConfiguration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(editingMode: .wysiwyg),
+            services: MarkdownEditorServices(
+                bus: MarkdownEditorBus(applyTableEditRequest: notificationName)
+            )
+        )
+        coordinator.displayState = displayState
+        coordinator.configure(configuration: textView.markdownConfiguration, textView: textView)
+
+        NotificationCenter.default.post(
+            name: notificationName,
+            object: nil,
+            userInfo: [
+                MarkdownTableEditCommand.notificationUserInfoKey: MarkdownTableEditCommand.showSource.rawValue
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(storageText.contains("| Name | Count |"))
+        #expect(textView.text?.contains("| Name | Count |") == true)
+        #expect(textView.text?.contains("| --- | --- |") == true)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == false)
+    }
+
+    @MainActor
     @Test func uiKitLinkBusAppliesWysiwygStorageEdit() async throws {
         let notificationName = Notification.Name("link.edit.\(UUID().uuidString)")
         var storageText = "OpenAI"
@@ -1597,6 +1798,53 @@ struct MarkdownEngineUIKitTests {
         #expect(loader.loadedURLs == [expectedURL])
         #expect(urlLoadedMarkdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
+        let typoraExpectedURL = try #require(URL(string: "https://static.example.com/assets/blog/minion.png"))
+        let typoraLoader = RecordingUIKitDataLoader(data: try onePixelPNGData())
+        let typoraRootAttributed = NSMutableAttributedString(string: "![Minion](/blog/minion.png)")
+        let typoraRequest = MarkdownImageRequest(
+            altText: "Minion",
+            source: "/blog/minion.png",
+            frontMatter: MarkdownFrontMatter(values: ["typora-root-url": "https://static.example.com/assets"])
+        )
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: typoraRootAttributed.length),
+                    styles: [.imageAttachment(.markdownImage(typoraRequest))]
+                )
+            ],
+            to: typoraRootAttributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(
+                    images: URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+                        completion(typoraLoader.load(url))
+                    })
+                )
+            )
+        )
+        #expect(typoraRequest.preferredSource == typoraExpectedURL.absoluteString)
+        #expect(typoraLoader.loadedURLs == [typoraExpectedURL])
+        #expect(typoraRootAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+
+        let documentRelativeExpectedURL = try #require(URL(string: "https://docs.example.com/notes/images/minion.png"))
+        let documentRelativeDocumentURL = try #require(URL(string: "https://docs.example.com/notes/page.md"))
+        let documentRelativeLoader = RecordingUIKitDataLoader(data: try onePixelPNGData())
+        let documentRelativeRequest = MarkdownImageRequest(
+            altText: "Minion",
+            source: "images/minion.png",
+            documentURL: documentRelativeDocumentURL
+        )
+        let documentRelativeProvider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
+            completion(documentRelativeLoader.load(url))
+        })
+        let documentRelativeImage = try #require(documentRelativeProvider.image(for: documentRelativeRequest))
+        #expect(documentRelativeImage.size.width > 0)
+        #expect(documentRelativeImage.size.height > 0)
+        #expect(documentRelativeRequest.documentRelativeResolvedSource == documentRelativeExpectedURL.absoluteString)
+        #expect(documentRelativeLoader.loadedURLs == [documentRelativeExpectedURL])
+
         let asyncExpectedURL = try #require(URL(string: "https://octodex.github.com/images/stormtroopocat.jpg"))
         let asyncLoader = RecordingAsyncUIKitDataLoader(data: try onePixelPNGData())
         let asyncProvider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
@@ -1650,6 +1898,101 @@ struct MarkdownEngineUIKitTests {
             )
         )
         #expect(mermaidAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+    }
+
+    @Test func uiKitAppliesSourcePreviewAttachmentWithoutHidingTail() {
+        let attributed = NSMutableAttributedString(string: "\(MarkdownDisplayService.objectReplacementCharacter)\n![Minion](url)")
+        let imageRequest = MarkdownImageRequest(altText: "Minion", source: "url")
+        let previewRequest = MarkdownSourcePreviewRequest(
+            id: "preview",
+            kind: .markdownImage(imageRequest),
+            sourceRange: NSRange(location: 0, length: 14),
+            accessibilityLabel: "Image source preview"
+        )
+
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: 2),
+                    styles: [.imageAttachment(.sourcePreview(previewRequest))]
+                )
+            ],
+            to: attributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration(
+                services: MarkdownEditorServices(images: FixedUIKitImageProvider())
+            )
+        )
+
+        #expect(attributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+        #expect((attributed.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? UIColor) != UIColor.clear)
+    }
+
+    @Test func uiKitMarksSourcePreviewLabelForTabDrawing() throws {
+        let attributed = NSMutableAttributedString(string: "Preview")
+
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: attributed.length),
+                    styles: [.imageAttachment(.sourcePreviewLabel("Preview"))]
+                )
+            ],
+            to: attributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration()
+        )
+
+        #expect(attributed.attribute(.markdownSourcePreviewLabel, at: 0, effectiveRange: nil) as? String == "Preview")
+        #expect(attributed.attribute(.attachment, at: 0, effectiveRange: nil) == nil)
+        #expect(attributed.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? UIColor == UIColor.clear)
+        #expect(attributed.attribute(.backgroundColor, at: 1, effectiveRange: nil) as? UIColor == UIColor.clear)
+        let font = try #require(attributed.attribute(.font, at: 1, effectiveRange: nil) as? UIFont)
+        #expect(font.pointSize < 1)
+        let paragraphStyle = try #require(attributed.attribute(.paragraphStyle, at: 1, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(paragraphStyle.minimumLineHeight >= 30)
+    }
+
+    @Test func uiKitIndentsSourcePreviewContentForContainerPadding() {
+        let attributed = NSMutableAttributedString(string: "\u{fffc}")
+
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: attributed.length),
+                    styles: [.sourcePreviewContent]
+                )
+            ],
+            to: attributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration()
+        )
+
+        let paragraph = attributed.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(paragraph?.firstLineHeadIndent == 24)
+        #expect(paragraph?.headIndent == 24)
+    }
+
+    @Test func uiKitMarksSourcePreviewContainerForTabDrawing() {
+        let attributed = NSMutableAttributedString(string: "Preview\nbody\n")
+
+        MarkdownStyleApplierUIKit.apply(
+            plans: [
+                StyledRangePlan(
+                    range: NSRange(location: 0, length: attributed.length),
+                    styles: [.sourcePreviewContainer]
+                )
+            ],
+            to: attributed,
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: MarkdownEditorConfiguration()
+        )
+
+        #expect(attributed.attribute(.markdownSourcePreviewContainer, at: 0, effectiveRange: nil) as? Bool == true)
     }
 
     @Test func uiKitMermaidPlaceholderRendererProducesImage() throws {

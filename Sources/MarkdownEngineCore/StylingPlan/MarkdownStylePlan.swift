@@ -23,6 +23,7 @@ public enum ParagraphRole: Sendable, Equatable {
     case heading(level: Int)
     case codeBlock
     case blockQuote(level: Int)
+    case callout(kind: MarkdownCalloutKind, level: Int)
     case list(indentLevel: Int, checked: Bool?)
 }
 
@@ -30,9 +31,12 @@ public enum ImageRole: Sendable, Equatable {
     case taskCheckbox(checked: Bool)
     case embeddedImage(reference: EmbeddedImageRequest)
     case markdownImage(MarkdownImageRequest)
+    case htmlMedia(MarkdownHTMLMediaRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case latexBlock
     case latexInline
+    case sourcePreview(MarkdownSourcePreviewRequest)
+    case sourcePreviewLabel(String)
 }
 
 public enum MarkdownTableRole: Sendable, Equatable {
@@ -53,12 +57,19 @@ public enum MarkdownStyleValue: Sendable, Equatable {
     case link(URL?)
     case wikiLink(id: String?, exists: Bool, active: Bool)
     case codeBlockBackground
+    case sourcePreviewContainer
+    case sourcePreviewContent
     case font(FontRole)
     case paragraph(ParagraphRole)
     case imageAttachment(ImageRole)
     case table(MarkdownTableRole)
     case horizontalRule
     case strikethrough
+    case underline
+    case highlight
+    case abbreviation
+    case subscriptText
+    case superscriptText
     case spellingSuppressed
     case syntaxToken(kind: String)
 }
@@ -178,6 +189,44 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         defaultVisit(node)
     }
 
+    mutating func visitYamlFrontMatter(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
+
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.font(.code), .mutedText, .codeBlockBackground, .spellingSuppressed]
+        ))
+    }
+
+    mutating func visitTocMarker(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
+
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.mutedText, .spellingSuppressed]
+        ))
+    }
+
+    mutating func visitPageBreak(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
+        ))
+    }
+
     mutating func visitBlockQuote(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range),
               case .blockQuote(let level) = node.kind else {
@@ -199,6 +248,27 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         defaultVisit(node)
     }
 
+    mutating func visitCallout(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range),
+              case .callout(let kind, let level) = node.kind else {
+            defaultVisit(node)
+            return
+        }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
+
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.callout(kind: kind, level: level))]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText]))
+        }
+        defaultVisit(node)
+    }
+
     mutating func visitThematicBreak(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
         if isActive(node) {
@@ -211,6 +281,23 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         ))
     }
 
+    mutating func visitHTMLBlock(_ node: MarkdownMarkupNode) {
+        guard scope.includes(node.range) else { return }
+        if isActiveSourceRevealBlock(node) {
+            appendActiveSourceRevealBlock(for: node)
+            return
+        }
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceBlock(for: node)
+            return
+        }
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.font(.code), .mutedText, .spellingSuppressed]
+        ))
+        defaultVisit(node)
+    }
+
     mutating func visitCodeBlock(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
         appendCodeBlock(for: node)
@@ -219,6 +306,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     mutating func visitMermaidBlock(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceBlock(for: node)
+            return
+        }
         if !isActive(node),
            let request = mermaidDiagramRequest(for: node) {
             plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(.mermaidDiagram(request))]))
@@ -263,6 +354,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         guard scope.includes(node.range) else { return }
         if isActiveSourceRevealBlock(node) {
             appendActiveSourceRevealBlock(for: node)
+            return
+        }
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceBlock(for: node)
             return
         }
         let columns: [MarkdownTableColumn]
@@ -334,6 +429,14 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
                 plan.append(StyledRangePlan(range: contentRange, styles: [.strikethrough]))
             }
             appendMutedMarkers(for: node)
+        case .underline:
+            appendInlineSemanticStyle(.underline, for: node)
+        case .highlight:
+            appendInlineSemanticStyle(.highlight, for: node)
+        case .subscriptText:
+            appendInlineSemanticStyle(.subscriptText, for: node)
+        case .superscriptText:
+            appendInlineSemanticStyle(.superscriptText, for: node)
         case .wikiLink:
             appendWikiLink(for: node)
         case .link:
@@ -344,10 +447,14 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             appendFootnoteDefinition(for: node)
         case .linkReferenceDefinition:
             appendLinkReferenceDefinition(for: node)
-        case .image:
+        case .image, .htmlImage:
             appendMarkdownImage(for: node)
         case .imageEmbed:
             appendImageEmbed(for: node)
+        case .htmlMedia:
+            appendHTMLMedia(for: node)
+        case .htmlInline:
+            appendHTMLInline(for: node)
         case .latexBlock:
             appendLatex(for: node, role: .latexBlock)
         case .latexInline:
@@ -424,6 +531,13 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         appendMutedMarkers(for: node)
     }
 
+    private mutating func appendInlineSemanticStyle(_ style: MarkdownStyleValue, for node: MarkdownMarkupNode) {
+        if let contentRange = node.contentRange {
+            plan.append(StyledRangePlan(range: contentRange, styles: [style]))
+        }
+        appendMutedMarkers(for: node)
+    }
+
     private mutating func appendMutedMarkers(for node: MarkdownMarkupNode) {
         let styles: [MarkdownStyleValue] = isActiveSourceRevealInline(node)
             ? [.mutedText]
@@ -478,7 +592,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
 
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
-        if isActive(node) {
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceRun(for: node)
+        } else if isActive(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(
@@ -497,7 +613,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
 
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
-        if isActive(node) {
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceRun(for: node)
+        } else if isActive(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(
@@ -507,9 +625,38 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
     }
 
+    private mutating func appendHTMLMedia(for node: MarkdownMarkupNode) {
+        guard let request = node.htmlMediaRequest(in: sourceText) else { return }
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceRun(for: node)
+        } else if isActive(node) {
+            appendMutedMarkersWithoutHiddenFont(for: node)
+        } else {
+            plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(.htmlMedia(request))]))
+        }
+    }
+
+    private mutating func appendHTMLInline(for node: MarkdownMarkupNode) {
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceRun(for: node)
+            return
+        }
+        if case .htmlInline(let tagName) = node.kind,
+           tagName == "abbr",
+           let contentRange = node.contentRange,
+           contentRange.length > 0 {
+            plan.append(StyledRangePlan(range: contentRange, styles: [.abbreviation]))
+        }
+        appendMutedMarkers(for: node)
+    }
+
     private mutating func appendLatex(for node: MarkdownMarkupNode, role: ImageRole) {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
-        if isActive(node) {
+        if showsSourcePreviewSourceText(for: node) {
+            appendSourcePreviewSourceRun(for: node)
+        } else if isActive(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(role)]))
@@ -518,6 +665,56 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
         activeNodeIDs.contains(node.markupID)
+    }
+
+    private func showsSourcePreviewSourceText(for node: MarkdownMarkupNode) -> Bool {
+        guard configuration.editingMode == .source,
+              configuration.sourcePreviews.isEnabled else {
+            return false
+        }
+
+        switch node.kind {
+        case .table:
+            return configuration.sourcePreviews.tables
+        case .mermaidBlock:
+            return configuration.sourcePreviews.diagrams
+        case .image, .imageEmbed, .htmlImage:
+            return configuration.sourcePreviews.images
+        case .htmlBlock, .htmlInline, .htmlMedia:
+            return configuration.sourcePreviews.html
+        case .latexBlock, .latexInline:
+            return configuration.sourcePreviews.latex
+        default:
+            return false
+        }
+    }
+
+    private mutating func appendSourcePreviewSourceBlock(for node: MarkdownMarkupNode) {
+        let paragraphRange = nsText.paragraphRange(for: node.range)
+        plan.append(StyledRangePlan(
+            range: paragraphRange,
+            styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock), .spellingSuppressed]
+        ))
+    }
+
+    private mutating func appendSourcePreviewSourceRun(for node: MarkdownMarkupNode) {
+        var styles: [MarkdownStyleValue] = [.font(.code), .codeBlockBackground, .spellingSuppressed]
+        if isStandaloneLine(range: node.range) {
+            styles.append(.paragraph(.codeBlock))
+        }
+        plan.append(StyledRangePlan(range: node.range, styles: styles))
+    }
+
+    private func isStandaloneLine(range: NSRange) -> Bool {
+        guard range.location != NSNotFound,
+              range.length > 0,
+              NSMaxRange(range) <= nsText.length else {
+            return false
+        }
+        let lineRange = nsText.lineRange(for: range)
+        let line = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = nsText.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line == source
     }
 
     private func isActiveSourceRevealBlock(_ node: MarkdownMarkupNode) -> Bool {
@@ -535,7 +732,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private func markdownLinkURL(for node: MarkdownMarkupNode) -> URL? {
-        node.markdownLinkURL(in: sourceText)
+        node.markdownLinkURL(in: sourceText, markup: markupRoot)
     }
 
     private static func footnoteURL(for id: String) -> URL? {
@@ -567,8 +764,8 @@ public enum MarkdownStylePlanner {
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
-        let document = precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(text)
+        let document = precomputedTokens.map { MarkdownParsedDocument.parse(text, tokens: $0, configuration: configuration) }
+            ?? MarkdownParsedDocument.parse(text, configuration: configuration)
         return makePlan(
             document: document,
             activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
@@ -657,8 +854,9 @@ public enum MarkdownStylePlanner {
         wikiLinkIDProvider: @escaping (NSRange) -> String? = { _ in nil },
         syntaxHighlighter: (any SyntaxHighlightingService)? = nil
     ) -> [StyledRangePlan] {
-        let document = precomputedTokens.map { MarkdownParsedDocument.parse(displayState.storage, tokens: $0) }
-            ?? MarkdownParsedDocument.parse(displayState.storage)
+        let document = precomputedTokens.map {
+            MarkdownParsedDocument.parse(displayState.storage, tokens: $0, configuration: configuration)
+        } ?? MarkdownParsedDocument.parse(displayState.storage, configuration: configuration)
         return makePlan(
             displayState: displayState,
             document: document,
@@ -697,11 +895,19 @@ public enum MarkdownStylePlanner {
             syntaxHighlighter: syntaxHighlighter
         )
 
-        return sourcePlan.flatMap { plan in
+        let sourcePreviewSourceDisplayRanges = sourcePreviewSourceDisplayRanges(for: displayState)
+        let projectedPlan = sourcePlan.flatMap { plan in
             displayState.displayRanges(intersectingStorageRange: plan.range).map { displayRange in
                 StyledRangePlan(range: displayRange, styles: plan.styles)
             }
+        }.filter { plan in
+            !sourcePreviewSourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            }
         }
+        return projectedPlan
+            + sourcePreviewSourcePlans(for: displayState)
+            + sourcePreviewPlans(for: displayState)
     }
 
     public static func makePlan(
@@ -784,12 +990,172 @@ public enum MarkdownStylePlanner {
         }
     }
 
+    private static func sourcePreviewSourcePlans(for displayState: MarkdownDisplayState) -> [StyledRangePlan] {
+        var seenSourceRanges: Set<String> = []
+        let nsStorage = displayState.storage as NSString
+        var plans: [StyledRangePlan] = []
+
+        for segment in displayState.segments {
+            guard case .sourcePreview(let request) = segment.kind,
+                  request.sourceRange.length > 0 else {
+                continue
+            }
+            let key = "\(request.sourceRange.location):\(request.sourceRange.length)"
+            guard seenSourceRanges.insert(key).inserted else { continue }
+
+            var sourceStyles: [MarkdownStyleValue] = [.font(.code), .codeBlockBackground, .spellingSuppressed]
+            if sourcePreviewSourceShouldUseBlockParagraph(request, storage: nsStorage) {
+                sourceStyles.append(.paragraph(.codeBlock))
+            }
+            for range in displayState.displayRanges(intersectingStorageRange: request.sourceRange) where range.length > 0 {
+                plans.append(StyledRangePlan(range: range, styles: sourceStyles))
+            }
+        }
+
+        return plans
+    }
+
+    private static func sourcePreviewSourceDisplayRanges(for displayState: MarkdownDisplayState) -> [NSRange] {
+        var seenSourceRanges: Set<String> = []
+        var ranges: [NSRange] = []
+        for request in displayState.sourcePreviewRequests where request.sourceRange.length > 0 {
+            let key = "\(request.sourceRange.location):\(request.sourceRange.length)"
+            guard seenSourceRanges.insert(key).inserted else { continue }
+            ranges.append(contentsOf: displayState.displayRanges(intersectingStorageRange: request.sourceRange))
+        }
+        return ranges
+    }
+
+    private static func sourcePreviewPlans(for displayState: MarkdownDisplayState) -> [StyledRangePlan] {
+        let nsDisplay = displayState.display as NSString
+        return displayState.segments.flatMap { segment -> [StyledRangePlan] in
+            guard case .sourcePreview(let request) = segment.kind,
+                  segment.displayRange.length > 0 else {
+                return []
+            }
+
+            let previewRanges = sourcePreviewSubranges(
+                in: segment.displayRange,
+                label: request.label,
+                display: nsDisplay
+            )
+            var plans: [StyledRangePlan] = [
+                StyledRangePlan(
+                    range: segment.displayRange,
+                    styles: [.sourcePreviewContainer, .spellingSuppressed]
+                )
+            ]
+            if let labelRange = previewRanges.label {
+                plans.append(StyledRangePlan(
+                    range: labelRange,
+                    styles: [.imageAttachment(.sourcePreviewLabel(request.label)), .spellingSuppressed]
+                ))
+            }
+
+            let contentRange = previewRanges.content
+            guard contentRange.length > 0 else { return plans }
+            switch request.kind {
+            case .markdownImage, .embeddedImage, .mermaidDiagram, .latexBlock, .latexInline:
+                if let attachmentRange = firstObjectReplacementRange(in: contentRange, display: nsDisplay) {
+                    plans.append(StyledRangePlan(
+                        range: attachmentRange,
+                        styles: [.imageAttachment(.sourcePreview(request)), .sourcePreviewContent, .spellingSuppressed]
+                    ))
+                }
+            case .htmlMedia, .htmlBlock, .htmlInline:
+                plans.append(StyledRangePlan(
+                    range: contentRange,
+                    styles: [.font(.code), .mutedText, .codeBlockBackground, .sourcePreviewContent, .spellingSuppressed]
+                ))
+            case .table(let columns):
+                plans.append(StyledRangePlan(
+                    range: contentRange,
+                    styles: [.table(.table), .table(.columnLayout(columns: columns)), .sourcePreviewContent, .spellingSuppressed]
+                ))
+            }
+            return plans
+        }
+    }
+
+    private static func sourcePreviewSubranges(
+        in range: NSRange,
+        label: String,
+        display: NSString
+    ) -> (label: NSRange?, content: NSRange) {
+        var contentLocation = range.location
+        var contentLength = range.length
+        let newline = unichar(10)
+        while contentLength > 0,
+              display.character(at: contentLocation) == newline {
+            contentLocation += 1
+            contentLength -= 1
+        }
+
+        var labelRange: NSRange?
+        if !label.isEmpty {
+            let labelLength = (label as NSString).length
+            let labelWithNewlineLength = labelLength + 1
+            if contentLength >= labelWithNewlineLength {
+                labelRange = NSRange(location: contentLocation, length: labelLength)
+                contentLocation += labelWithNewlineLength
+                contentLength -= labelWithNewlineLength
+            }
+        }
+
+        while contentLength > 0,
+              display.character(at: contentLocation + contentLength - 1) == newline {
+            contentLength -= 1
+        }
+
+        return (
+            label: labelRange,
+            content: NSRange(location: contentLocation, length: contentLength)
+        )
+    }
+
+    private static func firstObjectReplacementRange(in range: NSRange, display: NSString) -> NSRange? {
+        guard range.length > 0 else { return nil }
+        let objectReplacementScalar = unichar(0xFFFC)
+        for offset in 0..<range.length {
+            let location = range.location + offset
+            if display.character(at: location) == objectReplacementScalar {
+                return NSRange(location: location, length: 1)
+            }
+        }
+        return NSRange(location: range.location, length: 1)
+    }
+
+    private static func sourcePreviewSourceShouldUseBlockParagraph(
+        _ request: MarkdownSourcePreviewRequest,
+        storage: NSString
+    ) -> Bool {
+        switch request.kind {
+        case .table, .mermaidDiagram, .latexBlock, .htmlBlock:
+            return true
+        case .markdownImage, .embeddedImage, .htmlMedia, .latexInline, .htmlInline:
+            return sourceRangeIsStandaloneLine(request.sourceRange, storage: storage)
+        }
+    }
+
+    private static func sourceRangeIsStandaloneLine(_ range: NSRange, storage: NSString) -> Bool {
+        guard range.location != NSNotFound,
+              range.length > 0,
+              NSMaxRange(range) <= storage.length else {
+            return false
+        }
+        let lineRange = storage.lineRange(for: range)
+        let line = storage.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = storage.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line == source
+    }
+
 }
 
 private extension MarkdownMarkupKind {
     var suppressesInlineStyling: Bool {
         switch self {
-        case .codeBlock, .mermaidBlock, .inlineCode, .thematicBreak:
+        case .codeBlock, .mermaidBlock, .inlineCode, .thematicBreak,
+             .yamlFrontMatter, .tocMarker, .pageBreak:
             return true
         default:
             return false
