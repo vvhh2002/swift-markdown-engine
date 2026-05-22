@@ -50,6 +50,7 @@ public struct MarkdownEditorConfiguration: Sendable {
     public var textInsets: TextInsets
     public var textLayout: TextLayoutPolicy
     public var performance: StylingPerformancePolicy
+    public var syntaxExtensions: MarkdownSyntaxExtensionOptions
     public var sourcePreviews: MarkdownSourcePreviewOptions
 
     public init(
@@ -76,6 +77,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         textInsets: TextInsets = .default,
         textLayout: TextLayoutPolicy = .default,
         performance: StylingPerformancePolicy = .default,
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default,
         sourcePreviews: MarkdownSourcePreviewOptions = .disabled
     ) {
         self.theme = theme
@@ -101,6 +103,7 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.textInsets = textInsets
         self.textLayout = textLayout
         self.performance = performance
+        self.syntaxExtensions = syntaxExtensions
         self.sourcePreviews = sourcePreviews
     }
 
@@ -129,6 +132,7 @@ public struct MarkdownEditorConfiguration: Sendable {
             scrollers: scrollers,
             textInsets: textInsets,
             textLayout: textLayout,
+            syntaxExtensions: syntaxExtensions,
             sourcePreviews: sourcePreviews
         )
     }

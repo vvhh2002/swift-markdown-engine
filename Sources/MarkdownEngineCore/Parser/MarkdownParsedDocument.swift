@@ -10,7 +10,7 @@ import Foundation
 enum MarkdownParsedDocumentMemo {
     private struct Key: Hashable {
         let text: String
-        let typoraExtensions: MarkdownTyporaExtensionOptions
+        let syntaxExtensions: MarkdownSyntaxExtensionOptions
     }
 
     private static let lock = NSLock()
@@ -20,9 +20,9 @@ enum MarkdownParsedDocumentMemo {
 
     static func store(
         _ parsedDocument: MarkdownParsedDocument,
-        typoraExtensions: MarkdownTyporaExtensionOptions
+        syntaxExtensions: MarkdownSyntaxExtensionOptions
     ) {
-        let key = Key(text: parsedDocument.text, typoraExtensions: typoraExtensions)
+        let key = Key(text: parsedDocument.text, syntaxExtensions: syntaxExtensions)
         lock.lock()
         documents[key] = parsedDocument
         promote(key)
@@ -32,9 +32,9 @@ enum MarkdownParsedDocumentMemo {
 
     static func document(
         for sourceText: String,
-        typoraExtensions: MarkdownTyporaExtensionOptions
+        syntaxExtensions: MarkdownSyntaxExtensionOptions
     ) -> MarkdownParsedDocument? {
-        let key = Key(text: sourceText, typoraExtensions: typoraExtensions)
+        let key = Key(text: sourceText, syntaxExtensions: syntaxExtensions)
         lock.lock()
         defer { lock.unlock() }
         guard let document = documents[key] else {
@@ -61,6 +61,7 @@ enum MarkdownParsedDocumentMemo {
 
 public struct MarkdownParsedDocument: Sendable, Equatable {
     public let text: String
+    public let syntaxExtensions: MarkdownSyntaxExtensionOptions
     public let tokens: [MarkdownToken]
     public let markup: MarkdownMarkupNode
     public let model: MarkdownDocumentModel
@@ -68,30 +69,40 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
 
     public init(
         text: String,
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default,
         tokens: [MarkdownToken],
         markup: MarkdownMarkupNode,
         model: MarkdownDocumentModel? = nil,
         frontMatter: MarkdownFrontMatter? = nil
     ) {
         self.text = text
+        self.syntaxExtensions = syntaxExtensions
         self.tokens = tokens
         self.markup = markup
         self.model = model ?? MarkdownDocumentModel.build(from: text, markup: markup)
         self.frontMatter = frontMatter ?? markup.frontMatter(in: text)
     }
 
+    public func matches(
+        text: String,
+        syntaxExtensions: MarkdownSyntaxExtensionOptions
+    ) -> Bool {
+        self.text == text && self.syntaxExtensions == syntaxExtensions
+    }
+
     public static func parse(
         _ text: String,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownParsedDocument {
-        let markup = MarkdownMarkupParser.parse(text, typoraExtensions: typoraExtensions)
+        let markup = MarkdownMarkupParser.parse(text, syntaxExtensions: syntaxExtensions)
         let document = MarkdownParsedDocument(
             text: text,
+            syntaxExtensions: syntaxExtensions,
             tokens: MarkdownTokenCompatibility.tokens(from: markup),
             markup: markup,
             model: MarkdownDocumentModel.build(from: text, markup: markup)
         )
-        MarkdownParsedDocumentMemo.store(document, typoraExtensions: typoraExtensions)
+        MarkdownParsedDocumentMemo.store(document, syntaxExtensions: syntaxExtensions)
         return document
     }
 
@@ -99,17 +110,17 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         _ text: String,
         configuration: MarkdownCoreConfiguration
     ) -> MarkdownParsedDocument {
-        parse(text, typoraExtensions: configuration.typoraExtensions)
+        parse(text, syntaxExtensions: configuration.syntaxExtensions)
     }
 
     public static func parse(
         _ text: String,
         tokens precomputedTokens: [MarkdownToken],
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownParsedDocument {
         if let document = MarkdownParsedDocumentMemo.document(
             for: text,
-            typoraExtensions: typoraExtensions
+            syntaxExtensions: syntaxExtensions
         ) {
             return document
         }
@@ -117,15 +128,16 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         let markup = MarkdownMarkupParser.parse(
             text,
             tokens: precomputedTokens,
-            typoraExtensions: typoraExtensions
+            syntaxExtensions: syntaxExtensions
         )
         let document = MarkdownParsedDocument(
             text: text,
-            tokens: typoraExtensions == .default ? precomputedTokens : MarkdownTokenCompatibility.tokens(from: markup),
+            syntaxExtensions: syntaxExtensions,
+            tokens: syntaxExtensions == .default ? precomputedTokens : MarkdownTokenCompatibility.tokens(from: markup),
             markup: markup,
             model: MarkdownDocumentModel.build(from: text, markup: markup)
         )
-        MarkdownParsedDocumentMemo.store(document, typoraExtensions: typoraExtensions)
+        MarkdownParsedDocumentMemo.store(document, syntaxExtensions: syntaxExtensions)
         return document
     }
 
@@ -134,7 +146,7 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         tokens precomputedTokens: [MarkdownToken],
         configuration: MarkdownCoreConfiguration
     ) -> MarkdownParsedDocument {
-        parse(text, tokens: precomputedTokens, typoraExtensions: configuration.typoraExtensions)
+        parse(text, tokens: precomputedTokens, syntaxExtensions: configuration.syntaxExtensions)
     }
 
     public func activeNodeIDs(forTokenIndices tokenIndices: Set<Int>) -> Set<MarkdownMarkupNodeID> {
@@ -217,19 +229,20 @@ public enum MarkdownDocumentQuery {
         text: String,
         tokens precomputedTokens: [MarkdownToken]? = nil,
         document precomputedDocument: MarkdownParsedDocument? = nil,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownParsedDocument {
-        if let precomputedDocument, precomputedDocument.text == text {
+        if let precomputedDocument,
+           precomputedDocument.matches(text: text, syntaxExtensions: syntaxExtensions) {
             return precomputedDocument
         }
         if let precomputedTokens {
             return MarkdownParsedDocument.parse(
                 text,
                 tokens: precomputedTokens,
-                typoraExtensions: typoraExtensions
+                syntaxExtensions: syntaxExtensions
             )
         }
-        return MarkdownParsedDocument.parse(text, typoraExtensions: typoraExtensions)
+        return MarkdownParsedDocument.parse(text, syntaxExtensions: syntaxExtensions)
     }
 
     public static func document(
@@ -242,7 +255,7 @@ public enum MarkdownDocumentQuery {
             text: text,
             tokens: precomputedTokens,
             document: precomputedDocument,
-            typoraExtensions: configuration.typoraExtensions
+            syntaxExtensions: configuration.syntaxExtensions
         )
     }
 
@@ -256,14 +269,14 @@ public enum MarkdownDocumentQuery {
         for text: String,
         tokens precomputedTokens: [MarkdownToken]? = nil,
         document precomputedDocument: MarkdownParsedDocument? = nil,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownParsedDocumentSnapshot {
         MarkdownParsedDocumentSnapshot(
             document: document(
                 text: text,
                 tokens: precomputedTokens,
                 document: precomputedDocument,
-                typoraExtensions: typoraExtensions
+                syntaxExtensions: syntaxExtensions
             )
         )
     }
@@ -278,7 +291,7 @@ public enum MarkdownDocumentQuery {
             for: text,
             tokens: precomputedTokens,
             document: precomputedDocument,
-            typoraExtensions: configuration.typoraExtensions
+            syntaxExtensions: configuration.syntaxExtensions
         )
     }
 }

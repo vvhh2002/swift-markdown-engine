@@ -972,11 +972,11 @@ private enum DemoMarkdownFixture {
     ```
     """
 
-    static func typoraRepresentativeDocument(for identifier: String) -> String? {
+    static func sampleRepresentativeDocument(for identifier: String) -> String? {
         switch identifier {
         case "markdown-test":
             return """
-            # Typora Fixture: Markdown Test
+            # Sample Fixture: Markdown Test
 
             [toc]
 
@@ -984,13 +984,13 @@ private enum DemoMarkdownFixture {
 
             ## Blocks
 
-            > Quote from a representative Typora sample.
+            > Quote from a representative Markdown sample.
 
             - [ ] Open task
             - [x] Done task
 
             ```swift
-            let sample = "typora"
+            let sample = "markdown"
             print(sample)
             ```
 
@@ -1002,10 +1002,10 @@ private enum DemoMarkdownFixture {
             return """
             ---
             title: YAML Front Matter
-            typora-root-url: https://static.example.com/assets
+            image-root-url: https://static.example.com/assets
             ---
 
-            # Typora Fixture: Markdown Format CJK
+            # Sample Fixture: Markdown Format CJK
 
             CJK probe: 标题与图片
 
@@ -1019,7 +1019,7 @@ private enum DemoMarkdownFixture {
             """
         case "markdown-reference":
             return """
-            # Typora Fixture: Markdown Reference
+            # Sample Fixture: Markdown Reference
 
             See [Markdown syntax](https://daringfireball.net/projects/markdown/syntax).
 
@@ -1039,7 +1039,7 @@ private enum DemoMarkdownFixture {
             """
         case "table-editing":
             return """
-            # Typora Fixture: Table Editing
+            # Sample Fixture: Table Editing
 
             First Header | Second Header
             ------------ | -------------
@@ -1056,7 +1056,7 @@ private enum DemoMarkdownFixture {
             """
         case "draw-diagrams":
             return """
-            # Typora Fixture: Draw Diagrams
+            # Sample Fixture: Draw Diagrams
 
             ```sequence
             Alice->Bob: Hello Bob
@@ -1077,17 +1077,17 @@ private enum DemoMarkdownFixture {
         case "use-images":
             return """
             ---
-            typora-root-url: https://static.example.com/assets
-            typora-copy-images-to: ./img
+            image-root-url: https://static.example.com/assets
+            image-copy-destination: ./img
             ---
 
-            # Typora Fixture: Use Images
+            # Sample Fixture: Use Images
 
             ![Local image](/blog/img/test.png "Local image")
 
             <img src="https://example.com/upload.gif" style="zoom:50%" />
 
-            [Image setup](https://support.typora.io/Images/)
+            [Image setup](https://example.com/images/)
             """
         default:
             return nil
@@ -1193,9 +1193,9 @@ private enum DemoMarkdownFixture {
         if arguments.contains("--ui-testing-caret-centering") {
             return (caretCenteringDocument, "Ready")
         }
-        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-typora-fixture="),
-           let document = typoraRepresentativeDocument(for: identifier) {
-            return (document, "Typora Fixture \(identifier)")
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-sample-fixture="),
+           let document = sampleRepresentativeDocument(for: identifier) {
+            return (document, "Sample Fixture \(identifier)")
         }
         if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-edit-state-case="),
            let document = editStateDocument(for: identifier) {

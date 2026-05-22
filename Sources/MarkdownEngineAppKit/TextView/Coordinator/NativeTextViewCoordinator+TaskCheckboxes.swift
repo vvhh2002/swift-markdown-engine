@@ -27,8 +27,9 @@ extension NativeTextViewCoordinator {
             sourceSelection = displayRange
         }
 
+        let document = parsedDocument(for: sourceText).document
         guard let edit = MarkdownTaskEditingRules.toggleCheckboxEdit(
-            for: sourceText,
+            in: document,
             selectedRange: sourceSelection
         ) else {
             return false

@@ -79,7 +79,8 @@ public enum MarkdownTokenizer {
         let markup = MarkdownDocumentQuery.document(
             text: text,
             tokens: precomputedTokens,
-            document: precomputedDocument
+            document: precomputedDocument,
+            syntaxExtensions: precomputedDocument?.syntaxExtensions ?? .default
         ).markup
         guard let node = markup.descendants(includingSelf: true).first(where: {
             ($0.kind == .image || $0.kind == .htmlImage) && $0.range == token.range
@@ -98,7 +99,8 @@ public enum MarkdownTokenizer {
         let markup = MarkdownDocumentQuery.document(
             text: text,
             tokens: precomputedTokens,
-            document: precomputedDocument
+            document: precomputedDocument,
+            syntaxExtensions: precomputedDocument?.syntaxExtensions ?? .default
         ).markup
         return markup.descendants(includingSelf: true).first {
             if case .linkReferenceDefinition = $0.kind {

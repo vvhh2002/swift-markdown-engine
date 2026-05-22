@@ -160,45 +160,27 @@ extension NativeTextViewWrapper.Coordinator {
     }
 
     func isSelectionBold(in nsText: NSString, range: NSRange) -> Bool {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return enclosingBoldToken(for: source.selection, in: source.text) != nil
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).bold.isBold
     }
 
     func isSelectionItalic(in nsText: NSString, range: NSRange) -> Bool {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return enclosingItalicToken(for: source.selection, in: source.text) != nil
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).italic.isItalic
     }
 
     func isSelectionInlineCode(in nsText: NSString, range: NSRange) -> Bool {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.isSelectionInlineCode(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).inlineCode.isInlineCode
     }
 
     func codeBlockSelectionState(in nsText: NSString, range: NSRange) -> MarkdownCodeBlockSelectionState {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.codeBlockSelectionState(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).codeBlock
     }
 
     func linkSelectionState(in nsText: NSString, range: NSRange) -> MarkdownLinkSelectionState {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.linkSelectionState(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).link
     }
 
     func wikiLinkSelectionState(in nsText: NSString, range: NSRange) -> MarkdownWikiLinkSelectionState {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.wikiLinkSelectionState(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).wikiLink
     }
 
     private func tokenEncloses(_ token: MarkdownToken, selection: NSRange) -> Bool {
@@ -228,19 +210,11 @@ extension NativeTextViewWrapper.Coordinator {
     }
 
     func headingSelectionState(in nsText: NSString, range: NSRange) -> MarkdownHeadingSelectionState {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.headingSelectionState(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).heading
     }
 
     func isSelectionList(in nsText: NSString, range: NSRange) -> Bool {
-        let source = formattingSourceAndSelection(fallbackText: nsText as String, fallbackSelection: range)
-        return MarkdownFormattingRules.isSelectionList(
-            text: source.text,
-            selectedRange: source.selection
-        )
+        formattingSelectionContext(fallbackText: nsText as String, fallbackSelection: range).list.isList
     }
 
     func applyHeading(command: MarkdownHeadingEditCommand, actionName: String) {
@@ -483,8 +457,9 @@ extension NativeTextViewWrapper.Coordinator {
             return activateWYSIWYGTableSourceForEditing(in: tv)
         }
         let makeEdit: (String, NSRange) -> MarkdownTextEdit? = { text, selection in
-            MarkdownTableEditingRules.edit(
-                for: text,
+            let document = self.parsedDocument(for: text).document
+            return MarkdownTableEditingRules.edit(
+                in: document,
                 selectedRange: selection,
                 command: command,
                 userInfo: userInfo
@@ -549,6 +524,33 @@ extension NativeTextViewWrapper.Coordinator {
         return (
             displayState.storage,
             displayState.storageRange(forDisplayRange: fallbackSelection)
+        )
+    }
+
+    private func formattingSelectionContext(
+        fallbackText: String,
+        fallbackSelection: NSRange
+    ) -> EditorSelectionContext {
+        let source = formattingSourceAndSelection(
+            fallbackText: fallbackText,
+            fallbackSelection: fallbackSelection
+        )
+        if editorSession.state.sourceText == source.text,
+           editorSession.state.selection.storageRange == source.selection {
+            return editorSession.viewSnapshot.selectionContext
+        }
+
+        let displaySelection = configuration.editingMode == .wysiwyg && displayState != nil
+            ? fallbackSelection
+            : source.selection
+        return EditorSelectionContext.make(
+            selection: EditorSelection(
+                storageRange: source.selection,
+                displayRange: displaySelection
+            ),
+            parsedDocument: parsedDocument(for: source.text).document,
+            canUndo: editorSession.canUndo,
+            canRedo: editorSession.canRedo
         )
     }
 
@@ -652,14 +654,10 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
     }
 
     private func canToggleTaskCheckbox(in textView: NSTextView) -> Bool {
-        let source = formattingSourceAndSelection(
+        formattingSelectionContext(
             fallbackText: textView.string,
             fallbackSelection: textView.selectedRange()
-        )
-        return MarkdownTaskEditingRules.canToggleCheckbox(
-            for: source.text,
-            selectedRange: source.selection
-        )
+        ).taskCheckbox.canToggle
     }
 
     private func validateTableAlignmentMenuItem(
@@ -674,13 +672,9 @@ extension NativeTextViewWrapper.Coordinator: NSMenuItemValidation {
     }
 
     private func tableEditAvailability(in textView: NSTextView) -> MarkdownTableEditAvailability {
-        let source = formattingSourceAndSelection(
+        formattingSelectionContext(
             fallbackText: textView.string,
             fallbackSelection: textView.selectedRange()
-        )
-        return MarkdownTableEditingRules.availability(
-            for: source.text,
-            selectedRange: source.selection
-        )
+        ).tableEdit
     }
 }

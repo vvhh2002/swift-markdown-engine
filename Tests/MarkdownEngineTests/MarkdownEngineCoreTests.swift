@@ -327,6 +327,41 @@ struct MarkdownEngineCoreTests {
         #expect(offendingFiles.isEmpty)
     }
 
+    @Test func platformEditorSurfacesUseDocumentBackedTableAndTaskPaths() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let platformRoots = [
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineAppKit"),
+            packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
+        ]
+        let forbiddenPatterns = [
+            "MarkdownTableEditingRules.edit(for:",
+            "MarkdownTableEditingRules.availability(for:",
+            "MarkdownTaskEditingRules.toggleCheckboxEdit(for:",
+            "MarkdownTaskEditingRules.canToggleCheckbox(for:"
+        ]
+
+        var offendingFiles: [String] = []
+        for root in platformRoots {
+            let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: nil
+            )
+            while let fileURL = enumerator?.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let contents = try String(contentsOf: fileURL, encoding: .utf8)
+                let matches = forbiddenPatterns.filter { contents.contains($0) }
+                if !matches.isEmpty {
+                    offendingFiles.append("\(fileURL.lastPathComponent): \(matches.joined(separator: ", "))")
+                }
+            }
+        }
+
+        #expect(offendingFiles.isEmpty)
+    }
+
     @Test func appKitWysiwygInputUsesDefaultScopedRestyling() throws {
         let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -747,7 +782,7 @@ struct MarkdownEngineCoreTests {
         #expect(nsText.substring(with: structure.rows[2].cells[1].contentRange) == "y")
     }
 
-    @Test func tokenizerParsesTyporaFixtureDerivedTableVariants() throws {
+    @Test func tokenizerParsesFixtureDerivedTableVariants() throws {
         let noLeadingPipe = """
         First Header | Second Header
         ------------ | -------------
@@ -805,7 +840,7 @@ struct MarkdownEngineCoreTests {
         #expect(cjkText.substring(with: cjkStructure.rows[1].cells[1].contentRange) == "42")
     }
 
-    @Test func tableEditingRulesCompleteTyporaFixtureHeaderOnlyTables() throws {
+    @Test func tableEditingRulesCompleteFixtureHeaderOnlyTables() throws {
         let pipedHeader = "|First Header | Second Header|"
         let pipedEdit = try #require(MarkdownTableEditingRules.completeTableHeaderEdit(
             for: pipedHeader,
@@ -4018,6 +4053,23 @@ struct MarkdownEngineCoreTests {
         let decision = MarkdownStylingPerformanceRules.decision(for: codeHeavyDocument)
         #expect(!decision.usesSimplifiedStyling)
         #expect(decision.skipsSyntaxHighlighting)
+    }
+
+    @Test func documentQueryDoesNotReusePrecomputedDocumentAcrossSyntaxConfigurations() {
+        let text = "==highlight=="
+        let defaultDocument = MarkdownParsedDocument.parse(text)
+        let disabledConfiguration = MarkdownCoreConfiguration(syntaxExtensions: .disabled)
+
+        let queried = MarkdownDocumentQuery.document(
+            text: text,
+            document: defaultDocument,
+            configuration: disabledConfiguration
+        )
+
+        #expect(defaultDocument.syntaxExtensions == .default)
+        #expect(defaultDocument.tokens.contains { $0.kind == .highlight })
+        #expect(queried.syntaxExtensions == .disabled)
+        #expect(!queried.tokens.contains { $0.kind == .highlight })
     }
 
     @Test func editorRenderPipelineMatchesSourceStylePlanner() {

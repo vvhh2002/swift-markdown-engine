@@ -33,7 +33,7 @@ public struct MarkdownCoreConfiguration: Sendable {
     public var scrollers: ScrollersPolicy
     public var textInsets: TextInsets
     public var textLayout: TextLayoutPolicy
-    public var typoraExtensions: MarkdownTyporaExtensionOptions
+    public var syntaxExtensions: MarkdownSyntaxExtensionOptions
     public var sourcePreviews: MarkdownSourcePreviewOptions
 
     public init(
@@ -58,7 +58,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         scrollers: ScrollersPolicy = .default,
         textInsets: TextInsets = .default,
         textLayout: TextLayoutPolicy = .default,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default,
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default,
         sourcePreviews: MarkdownSourcePreviewOptions = .disabled
     ) {
         self.editingMode = editingMode
@@ -82,7 +82,7 @@ public struct MarkdownCoreConfiguration: Sendable {
         self.scrollers = scrollers
         self.textInsets = textInsets
         self.textLayout = textLayout
-        self.typoraExtensions = typoraExtensions
+        self.syntaxExtensions = syntaxExtensions
         self.sourcePreviews = sourcePreviews
     }
 
@@ -148,7 +148,7 @@ public struct MarkdownSourcePreviewOptions: Sendable, Equatable, Hashable {
     }
 }
 
-public struct MarkdownTyporaExtensionOptions: Sendable, Equatable, Hashable {
+public struct MarkdownSyntaxExtensionOptions: Sendable, Equatable, Hashable {
     public var highlight: Bool
     public var subscriptText: Bool
     public var superscriptText: Bool
@@ -169,8 +169,8 @@ public struct MarkdownTyporaExtensionOptions: Sendable, Equatable, Hashable {
         self.rawHtmlStyling = rawHtmlStyling
     }
 
-    public static let `default` = MarkdownTyporaExtensionOptions()
-    public static let disabled = MarkdownTyporaExtensionOptions(
+    public static let `default` = MarkdownSyntaxExtensionOptions()
+    public static let disabled = MarkdownSyntaxExtensionOptions(
         highlight: false,
         subscriptText: false,
         superscriptText: false,

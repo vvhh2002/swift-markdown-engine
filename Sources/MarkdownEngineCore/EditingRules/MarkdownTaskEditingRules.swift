@@ -49,6 +49,21 @@ public enum MarkdownTaskEditingRules {
         selectedRange: NSRange
     ) -> MarkdownTextEdit? {
         guard let item = taskListItem(for: text, selectedRange: selectedRange) else { return nil }
+        return toggleCheckboxEdit(for: item, selectedRange: selectedRange)
+    }
+
+    public static func toggleCheckboxEdit(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        guard let item = taskListItem(in: document, selectedRange: selectedRange) else { return nil }
+        return toggleCheckboxEdit(for: item, selectedRange: selectedRange)
+    }
+
+    private static func toggleCheckboxEdit(
+        for item: MarkdownTaskListItem,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit {
         return MarkdownTextEdit(
             range: item.checkboxRange,
             replacement: item.checked ? "[ ]" : "[x]",
@@ -61,6 +76,13 @@ public enum MarkdownTaskEditingRules {
         selectedRange: NSRange
     ) -> Bool {
         toggleCheckboxEdit(for: text, selectedRange: selectedRange) != nil
+    }
+
+    public static func canToggleCheckbox(
+        in document: MarkdownParsedDocument,
+        selectedRange: NSRange
+    ) -> Bool {
+        toggleCheckboxEdit(in: document, selectedRange: selectedRange) != nil
     }
 
     private static func taskListItem(

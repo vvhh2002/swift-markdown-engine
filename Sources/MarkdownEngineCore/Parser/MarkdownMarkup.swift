@@ -415,11 +415,11 @@ public enum MarkdownMarkupParser {
     public static func parse(
         _ text: String,
         tokens precomputedTokens: [MarkdownToken]? = nil,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownMarkupNode {
         MarkdownTokenCompatibility.indexedMarkup(MarkdownASTParser.parse(
             text,
-            typoraExtensions: typoraExtensions
+            syntaxExtensions: syntaxExtensions
         ))
     }
 
@@ -428,6 +428,6 @@ public enum MarkdownMarkupParser {
         tokens precomputedTokens: [MarkdownToken]? = nil,
         configuration: MarkdownCoreConfiguration
     ) -> MarkdownMarkupNode {
-        parse(text, tokens: precomputedTokens, typoraExtensions: configuration.typoraExtensions)
+        parse(text, tokens: precomputedTokens, syntaxExtensions: configuration.syntaxExtensions)
     }
 }

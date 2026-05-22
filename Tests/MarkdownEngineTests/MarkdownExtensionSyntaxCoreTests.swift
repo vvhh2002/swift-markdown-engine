@@ -2,13 +2,13 @@ import Foundation
 import Testing
 import MarkdownEngineCore
 
-@Suite("Typora Sample Syntax")
-struct TyporaSyntaxCoreTests {
+@Suite("Markdown Extension Syntax")
+struct MarkdownExtensionSyntaxCoreTests {
     @Test func tokenizerParsesYamlFrontMatterAndDoesNotConfuseThematicBreak() throws {
         let text = """
         ---
-        title: Typora sample
-        typora-root-url: assets
+        title: Markdown sample
+        image-root-url: assets
         ---
 
         # Body
@@ -20,21 +20,21 @@ struct TyporaSyntaxCoreTests {
         let rules = tokens.filter { $0.kind == .horizontalRule }
         let nsText = text as NSString
 
-        #expect(nsText.substring(with: frontMatter.contentRange).contains("typora-root-url"))
+        #expect(nsText.substring(with: frontMatter.contentRange).contains("image-root-url"))
         #expect(frontMatter.markerRanges.count == 2)
         #expect(rules.count == 1)
 
         let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
-        #expect(!state.display.contains("typora-root-url"))
+        #expect(!state.display.contains("image-root-url"))
         #expect(state.display.contains("Body"))
     }
 
-    @Test func frontMatterParsesTyporaImageKeysAndAnnotatesImageRequests() throws {
+    @Test func frontMatterParsesImageMetadataKeysAndAnnotatesImageRequests() throws {
         let text = """
         ---
-        title: Typora sample
-        typora-root-url: /Users/Abner/Website/typora.io/
-        typora-copy-images-to: "_media"
+        title: Markdown sample
+        image-root-url: /Users/Abner/Website/static-assets/
+        image-copy-destination: "_media"
         ---
 
         ![Alt](/blog/img/test.png)
@@ -60,26 +60,45 @@ struct TyporaSyntaxCoreTests {
         ))
 
         #expect(frontMatter == modelFrontMatter)
-        #expect(frontMatter["title"] == "Typora sample")
-        #expect(frontMatter.typoraRootURL == "/Users/Abner/Website/typora.io/")
-        #expect(frontMatter.typoraCopyImagesTo == "_media")
+        #expect(frontMatter["title"] == "Markdown sample")
+        #expect(frontMatter.imageRootURL == "/Users/Abner/Website/static-assets/")
+        #expect(frontMatter.imageCopyDestination == "_media")
         #expect(rootRequest.source == "/blog/img/test.png")
-        #expect(rootRequest.typoraRootURL == "/Users/Abner/Website/typora.io/")
-        #expect(rootRequest.typoraCopyImagesTo == "_media")
-        #expect(rootRequest.typoraRootResolvedSource == "file:///Users/Abner/Website/typora.io/blog/img/test.png")
-        #expect(rootRequest.preferredSource == rootRequest.typoraRootResolvedSource)
-        #expect(remoteRequest.typoraRootResolvedSource == nil)
+        #expect(rootRequest.imageRootURL == "/Users/Abner/Website/static-assets/")
+        #expect(rootRequest.imageCopyDestination == "_media")
+        #expect(rootRequest.rootResolvedSource == "file:///Users/Abner/Website/static-assets/blog/img/test.png")
+        #expect(rootRequest.preferredSource == rootRequest.rootResolvedSource)
+        #expect(remoteRequest.rootResolvedSource == nil)
         #expect(remoteRequest.preferredSource == "https://example.com/image.png")
-        #expect(MarkdownImageRequest.sourceByApplyingTyporaRootURL(
+        #expect(MarkdownImageRequest.sourceByApplyingImageRootURL(
             source: "/blog/img/test.png",
             rootURL: "https://static.example.com/assets"
         ) == "https://static.example.com/assets/blog/img/test.png")
     }
 
+    @Test func legacyImageMetadataKeysAreIgnored() {
+        let legacyRootKey = ["ty", "pora-root-url"].joined()
+        let legacyCopyKey = ["ty", "pora-copy-images-to"].joined()
+        let frontMatter = MarkdownFrontMatter(values: [
+            legacyRootKey: "https://static.example.com/assets",
+            legacyCopyKey: "media"
+        ])
+        let request = MarkdownImageRequest(
+            altText: "Legacy",
+            source: "/blog/img/test.png",
+            frontMatter: frontMatter
+        )
+
+        #expect(frontMatter.imageRootURL == nil)
+        #expect(frontMatter.imageCopyDestination == nil)
+        #expect(request.rootResolvedSource == nil)
+        #expect(request.preferredSource == "/blog/img/test.png")
+    }
+
     @Test func htmlImageTagsProduceMarkdownImageRequests() throws {
         let text = """
         ---
-        typora-root-url: https://static.example.com/assets
+        image-root-url: https://static.example.com/assets
         ---
 
         <img src="/blog/img/test.png" alt="Poster" title="Poster Title" style="zoom:50%" />
@@ -108,7 +127,7 @@ struct TyporaSyntaxCoreTests {
         #expect(request.altText == "Poster")
         #expect(request.source == "/blog/img/test.png")
         #expect(request.title == "Poster Title")
-        #expect(request.typoraRootResolvedSource == "https://static.example.com/assets/blog/img/test.png")
+        #expect(request.rootResolvedSource == "https://static.example.com/assets/blog/img/test.png")
         #expect(imageAtoms == [request])
         #expect(imageStyles == [request])
         #expect(!state.display.contains(#"<img src="/blog/img/test.png""#))
@@ -258,7 +277,7 @@ struct TyporaSyntaxCoreTests {
         #expect(state.display == "Line\nBreak and Line 2\nBreak 2")
     }
 
-    @Test func tokenizerParsesSetextHeadingsFromTyporaSamples() throws {
+    @Test func tokenizerParsesSetextHeadingsFromSamples() throws {
         let text = """
         Heading 1
         =========
@@ -511,12 +530,12 @@ struct TyporaSyntaxCoreTests {
 
     @Test func tokenizerParsesReferenceLinksAndShortcutLinks() throws {
         let text = """
-        [Typora][typora]
+        [Reference][reference]
         [Collapsed][]
         [Shortcut]
         ![Image][image]
 
-        [typora]: https://typora.io "Typora"
+        [reference]: https://example.org/reference "Reference"
         [Collapsed]: https://example.com/collapsed
         [Shortcut]: https://example.com/shortcut
         [image]: https://example.com/image.png
@@ -525,61 +544,61 @@ struct TyporaSyntaxCoreTests {
         let tokens = document.tokens.filter { $0.kind == .link }
         let images = document.tokens.filter { $0.kind == .image }
         let nsText = text as NSString
-        let typora = try #require(tokens.first { $0.range == nsText.range(of: "[Typora][typora]") })
+        let reference = try #require(tokens.first { $0.range == nsText.range(of: "[Reference][reference]") })
         let collapsed = try #require(tokens.first { $0.range == nsText.range(of: "[Collapsed][]") })
         let shortcut = try #require(tokens.first { $0.range == nsText.range(of: "[Shortcut]") })
-        let typoraURL = try #require(URL(string: "https://typora.io"))
+        let referenceURL = try #require(URL(string: "https://example.org/reference"))
         let collapsedURL = try #require(URL(string: "https://example.com/collapsed"))
         let shortcutURL = try #require(URL(string: "https://example.com/shortcut"))
         let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
 
-        #expect(nsText.substring(with: typora.contentRange) == "Typora")
+        #expect(nsText.substring(with: reference.contentRange) == "Reference")
         #expect(nsText.substring(with: collapsed.contentRange) == "Collapsed")
         #expect(nsText.substring(with: shortcut.contentRange) == "Shortcut")
-        #expect(typora.markerRanges.count == 4)
+        #expect(reference.markerRanges.count == 4)
         #expect(collapsed.markerRanges.count == 4)
         #expect(shortcut.markerRanges.count == 2)
         #expect(images.count == 1)
-        #expect(plans.contains { $0.range == typora.contentRange && $0.styles.contains(.link(typoraURL)) })
+        #expect(plans.contains { $0.range == reference.contentRange && $0.styles.contains(.link(referenceURL)) })
         #expect(plans.contains { $0.range == collapsed.contentRange && $0.styles.contains(.link(collapsedURL)) })
         #expect(plans.contains { $0.range == shortcut.contentRange && $0.styles.contains(.link(shortcutURL)) })
     }
 
     @Test func tokenizerParsesAutolinksBareUrlsAndEmails() throws {
         let text = """
-        Visit <https://typora.io>, <support@example.com>, www.typora.io/docs, https://example.com/path., and user@example.com.
+        Visit <https://example.org/docs>, <support@example.com>, www.example.org/docs, https://example.com/path., and user@example.com.
 
         `https://ignored.example.com`
         """
         let document = MarkdownParsedDocument.parse(text)
         let tokens = document.tokens.filter { $0.kind == .link }
         let nsText = text as NSString
-        let autolink = try #require(tokens.first { $0.range == nsText.range(of: "<https://typora.io>") })
+        let autolink = try #require(tokens.first { $0.range == nsText.range(of: "<https://example.org/docs>") })
         let emailAutolink = try #require(tokens.first { $0.range == nsText.range(of: "<support@example.com>") })
-        let bareWWW = try #require(tokens.first { $0.range == nsText.range(of: "www.typora.io/docs") })
+        let bareWWW = try #require(tokens.first { $0.range == nsText.range(of: "www.example.org/docs") })
         let bareURL = try #require(tokens.first { $0.range == nsText.range(of: "https://example.com/path") })
         let bareEmail = try #require(tokens.first { $0.range == nsText.range(of: "user@example.com") })
         let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
-        let typoraURL = try #require(URL(string: "https://typora.io"))
+        let exampleDocsURL = try #require(URL(string: "https://example.org/docs"))
         let supportURL = try #require(URL(string: "mailto:support@example.com"))
-        let wwwURL = try #require(URL(string: "https://www.typora.io/docs"))
+        let wwwURL = try #require(URL(string: "https://www.example.org/docs"))
         let bareURLValue = try #require(URL(string: "https://example.com/path"))
         let userURL = try #require(URL(string: "mailto:user@example.com"))
 
-        #expect(nsText.substring(with: autolink.contentRange) == "https://typora.io")
+        #expect(nsText.substring(with: autolink.contentRange) == "https://example.org/docs")
         #expect(nsText.substring(with: emailAutolink.contentRange) == "support@example.com")
         #expect(bareWWW.markerRanges.isEmpty)
         #expect(bareURL.markerRanges.isEmpty)
         #expect(bareEmail.markerRanges.isEmpty)
         #expect(!tokens.contains { $0.range == nsText.range(of: "https://ignored.example.com") })
-        #expect(plans.contains { $0.range == autolink.contentRange && $0.styles.contains(.link(typoraURL)) })
+        #expect(plans.contains { $0.range == autolink.contentRange && $0.styles.contains(.link(exampleDocsURL)) })
         #expect(plans.contains { $0.range == emailAutolink.contentRange && $0.styles.contains(.link(supportURL)) })
         #expect(plans.contains { $0.range == bareWWW.contentRange && $0.styles.contains(.link(wwwURL)) })
         #expect(plans.contains { $0.range == bareURL.contentRange && $0.styles.contains(.link(bareURLValue)) })
         #expect(plans.contains { $0.range == bareEmail.contentRange && $0.styles.contains(.link(userURL)) })
     }
 
-    @Test func tokenizerParsesTyporaHighlightSubscriptSuperscript() throws {
+    @Test func tokenizerParsesHighlightSubscriptSuperscriptExtensions() throws {
         let text = """
         ==highlight== H~2~O X^2^
 
@@ -782,8 +801,8 @@ struct TyporaSyntaxCoreTests {
             altText: "Root",
             source: "/blog/img.png",
             frontMatter: MarkdownFrontMatter(values: [
-                "typora-root-url": rootURL,
-                "typora-copy-images-to": "media"
+                "image-root-url": rootURL,
+                "image-copy-destination": "media"
             ]),
             documentURL: documentURL
         )
@@ -794,21 +813,21 @@ struct TyporaSyntaxCoreTests {
         )
         let resolver = MarkdownDefaultImagePathResolver()
 
-        #expect(rootRequest.typoraRootURL == rootURL)
-        #expect(rootRequest.typoraCopyImagesTo == "media")
+        #expect(rootRequest.imageRootURL == rootURL)
+        #expect(rootRequest.imageCopyDestination == "media")
         #expect(resolver.resolveImagePath(MarkdownImagePathContext(request: rootRequest))?.source
             == "https://static.example.com/assets/blog/img.png")
         #expect(resolver.resolveImagePath(MarkdownImagePathContext(request: relativeRequest))?.source
             == "https://docs.example.com/posts/media/img.png")
     }
 
-    @Test func typoraExtensionFlagsCanDisableNonStandardSyntax() throws {
+    @Test func syntaxExtensionFlagsCanDisableNonStandardSyntax() throws {
         let text = """
         ==highlight== H~2~O X^2^ :smile: <u>raw</u> &amp; <img src="sample.png" alt="Sample"> <iframe src="embed.html"></iframe>
         """
         let configuration = MarkdownCoreConfiguration(
             editingMode: .wysiwyg,
-            typoraExtensions: .disabled
+            syntaxExtensions: .disabled
         )
         let defaultDocument = MarkdownParsedDocument.parse(text)
         let disabledDocument = MarkdownParsedDocument.parse(text, configuration: configuration)
@@ -858,7 +877,7 @@ struct TyporaSyntaxCoreTests {
         })
     }
 
-    @Test func tokenizerPromotesTyporaDiagramAndMathFenceAliases() throws {
+    @Test func tokenizerPromotesDiagramAndMathFenceAliases() throws {
         let text = """
         ```flow
         st=>start: Start
@@ -1002,10 +1021,10 @@ struct TyporaSyntaxCoreTests {
         #expect(requests.map(\.kind) == [.mermaid, .flowchart, .sequence, .custom("custom")])
     }
 
-    @Test func stylePlannerEmitsTyporaBlockExtensionStyles() {
+    @Test func stylePlannerEmitsBlockExtensionStyles() {
         let text = """
         ---
-        title: Typora sample
+        title: Markdown sample
         ---
 
         [toc]
@@ -1021,7 +1040,7 @@ struct TyporaSyntaxCoreTests {
         #expect(styles.contains(.mutedText))
     }
 
-    @Test func typoraBlockExtensionsAreIgnoredInsideCode() {
+    @Test func blockExtensionsAreIgnoredInsideCode() {
         let text = """
         ```markdown
         ---

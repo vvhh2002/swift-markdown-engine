@@ -31,24 +31,24 @@ public struct MarkdownImageRequest: Sendable, Equatable {
         self.documentURL = documentURL
     }
 
-    public var typoraRootURL: String? {
-        frontMatter?.typoraRootURL
+    public var imageRootURL: String? {
+        frontMatter?.imageRootURL
     }
 
-    public var typoraCopyImagesTo: String? {
-        frontMatter?.typoraCopyImagesTo
+    public var imageCopyDestination: String? {
+        frontMatter?.imageCopyDestination
     }
 
-    public var typoraRootResolvedSource: String? {
-        Self.sourceByApplyingTyporaRootURL(source: source, rootURL: typoraRootURL)
+    public var rootResolvedSource: String? {
+        Self.sourceByApplyingImageRootURL(source: source, rootURL: imageRootURL)
     }
 
     public var preferredSource: String {
-        typoraRootResolvedSource ?? source
+        rootResolvedSource ?? source
     }
 
     public var documentRelativeResolvedSource: String? {
-        guard typoraRootResolvedSource == nil else { return nil }
+        guard rootResolvedSource == nil else { return nil }
         return Self.sourceByResolvingDocumentRelativePath(source: source, documentURL: documentURL)
     }
 
@@ -69,7 +69,7 @@ public struct MarkdownImageRequest: Sendable, Equatable {
         )
     }
 
-    public static func sourceByApplyingTyporaRootURL(source: String, rootURL: String?) -> String? {
+    public static func sourceByApplyingImageRootURL(source: String, rootURL: String?) -> String? {
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedSource.hasPrefix("/"),
               !trimmedSource.hasPrefix("//"),
@@ -139,8 +139,8 @@ public struct MarkdownImagePathContext: Sendable, Equatable {
 
     public var source: String { request.source }
     public var documentURL: URL? { request.documentURL }
-    public var typoraRootURL: String? { request.typoraRootURL }
-    public var typoraCopyImagesTo: String? { request.typoraCopyImagesTo }
+    public var imageRootURL: String? { request.imageRootURL }
+    public var imageCopyDestination: String? { request.imageCopyDestination }
 }
 
 public struct MarkdownResolvedImagePath: Sendable, Equatable {

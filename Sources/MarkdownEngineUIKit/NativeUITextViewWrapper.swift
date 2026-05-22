@@ -1277,6 +1277,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             var displayState: MarkdownDisplayState
             var selection: EditorSelection
             var parsedDocument: MarkdownParsedDocument
+            var configuration: MarkdownCoreConfiguration
             var canUndo: Bool
             var canRedo: Bool
             var refreshCodeBlockSelections: Bool
@@ -1325,6 +1326,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 displayState: state.displayState,
                 selection: state.selection,
                 parsedDocument: state.parsedDocument,
+                configuration: configuration.core,
                 canUndo: editorSession.canUndo,
                 canRedo: editorSession.canRedo,
                 refreshCodeBlockSelections: refreshCodeBlockSelections
@@ -1371,7 +1373,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 sourceText: sourceText,
                 displayState: snapshot.displayState,
                 storageSelection: selectionRange,
-                parsedDocument: parsedDocument
+                parsedDocument: parsedDocument,
+                configuration: snapshot.configuration
             )
 
             return SelectionDerivedResult(
@@ -1833,7 +1836,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 sourceText: sourceText,
                 displayState: displayState,
                 storageSelection: storageSelection,
-                parsedDocument: parsedDocument
+                parsedDocument: parsedDocument,
+                configuration: configuration.core
             ) else {
                 publishTableSelection(nil)
                 return
@@ -1865,7 +1869,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 sourceText: sourceText,
                 displayState: displayState,
                 storageSelection: storageSelection,
-                parsedDocument: parsedDocument
+                parsedDocument: parsedDocument,
+                configuration: configuration.core
             ) else {
                 return false
             }
@@ -3219,11 +3224,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             sourceText: String,
             displayState: MarkdownDisplayState?,
             storageSelection: NSRange,
-            parsedDocument: MarkdownParsedDocument? = nil
+            parsedDocument: MarkdownParsedDocument? = nil,
+            configuration: MarkdownCoreConfiguration = .default
         ) -> TableSelectionCandidate? {
             let document = MarkdownDocumentQuery.document(
                 text: sourceText,
-                document: parsedDocument
+                document: parsedDocument,
+                configuration: configuration
             )
             guard let context = MarkdownTableEditingRules.context(
                 in: document,
@@ -3530,12 +3537,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 return activateWYSIWYGTableSourceForEditing(in: textView)
             }
             return applyFormattingRule({ text, selection in
-                if let edit = MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command) {
+                let document = self.parsedDocument(for: text)
+                if let edit = MarkdownTableEditingRules.edit(in: document, selectedRange: selection, command: command) {
                     return edit
                 }
                 guard let tableSelection = self.lastPublishedTableSelection else { return nil }
                 return MarkdownTableEditingRules.edit(
-                    for: text,
+                    in: document,
                     selectedRange: NSRange(location: tableSelection.context.tableRange.location, length: 0),
                     command: command
                 )
@@ -3552,9 +3560,10 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             } else {
                 input = (textView.text ?? "", displayRange)
             }
+            let document = parsedDocument(for: input.text)
             applyFormattingEdit(
                 MarkdownTaskEditingRules.toggleCheckboxEdit(
-                    for: input.text,
+                    in: document,
                     selectedRange: input.selection
                 ),
                 to: textView
@@ -3789,7 +3798,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 ) { [weak self, weak textView] _ in
                     guard let self, let textView else { return }
                     self.applyFormattingRule({ text, selection in
-                        MarkdownTableEditingRules.edit(for: text, selectedRange: selection, command: command)
+                        let document = self.parsedDocument(for: text)
+                        return MarkdownTableEditingRules.edit(in: document, selectedRange: selection, command: command)
                     }, to: textView)
                 }
             }

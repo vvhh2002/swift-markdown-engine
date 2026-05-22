@@ -112,7 +112,8 @@ enum MarkdownStyler {
         let parsedDocument = MarkdownDocumentQuery.document(
             text: sourceText,
             tokens: precomputedTokens,
-            document: precomputedDocument
+            document: precomputedDocument,
+            configuration: configuration.coreConfiguration
         )
         let renderPlan: EditorRenderPlan
         if let displayState {

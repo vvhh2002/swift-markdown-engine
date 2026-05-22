@@ -16,6 +16,7 @@ extension NativeTextViewCoordinator {
         var displayState: MarkdownDisplayState?
         var selection: EditorSelection
         var parsed: ParsedDocument
+        var configuration: MarkdownCoreConfiguration
         var activeTokenIndices: Set<Int>
         var canUndo: Bool
         var canRedo: Bool
@@ -87,6 +88,7 @@ extension NativeTextViewCoordinator {
             displayState: displayState,
             selection: selection,
             parsed: parsed,
+            configuration: configuration.coreConfiguration,
             activeTokenIndices: activeTokenIndices,
             canUndo: editorSession.canUndo,
             canRedo: editorSession.canRedo,
@@ -257,7 +259,8 @@ extension NativeTextViewCoordinator {
             displayText: snapshot.displayText,
             displayState: snapshot.displayState,
             storageSelection: snapshot.selection.storageRange,
-            parsedDocument: snapshot.parsed.document
+            parsedDocument: snapshot.parsed.document,
+            configuration: snapshot.configuration
         )
     }
 
@@ -270,7 +273,8 @@ extension NativeTextViewCoordinator {
             displayText: textView.string,
             displayState: displayState,
             storageSelection: storageSelection,
-            parsedDocument: parsed.document
+            parsedDocument: parsed.document,
+            configuration: configuration.coreConfiguration
         ) else {
             onTableSelectionChange?(nil)
             return
@@ -286,11 +290,13 @@ extension NativeTextViewCoordinator {
         displayText: String,
         displayState: MarkdownDisplayState?,
         storageSelection: NSRange,
-        parsedDocument: MarkdownParsedDocument? = nil
+        parsedDocument: MarkdownParsedDocument? = nil,
+        configuration: MarkdownCoreConfiguration = .default
     ) -> TableSelectionCandidate? {
         let document = MarkdownDocumentQuery.document(
             text: sourceText,
-            document: parsedDocument
+            document: parsedDocument,
+            configuration: configuration
         )
         guard let context = MarkdownTableEditingRules.context(
             in: document,

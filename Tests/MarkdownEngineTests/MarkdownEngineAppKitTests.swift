@@ -489,6 +489,7 @@ struct MarkdownEngineAppKitTests {
         config.textInsets = TextInsets(horizontal: 12, vertical: 8)
         config.blockQuote = BlockQuoteStyle(indentPerLevel: 24, extraLineHeight: 3)
         config.textLayout = TextLayoutPolicy(lineWrapping: .noWrap, showsLineNumbers: true, lineNumberGutterWidth: 56)
+        config.syntaxExtensions = .disabled
 
         #expect(config.coreConfiguration.headings.fontMultiplier(for: 1) == 3)
         #expect(config.coreConfiguration.textInsets.horizontal == 12)
@@ -497,6 +498,23 @@ struct MarkdownEngineAppKitTests {
         #expect(config.coreConfiguration.textLayout.lineWrapping == .noWrap)
         #expect(config.coreConfiguration.textLayout.showsLineNumbers)
         #expect(config.coreConfiguration.textLayout.lineNumberGutterWidth == 56)
+        #expect(config.coreConfiguration.syntaxExtensions == .disabled)
+    }
+
+    @Test func appKitStylerHonorsSyntaxExtensionConfigurationInFallbackParse() {
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.syntaxExtensions = .disabled
+
+        let ranges = MarkdownStyler.styleAttributes(
+            text: "==highlight==",
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            configuration: configuration
+        )
+
+        #expect(!ranges.contains { $0.attributes[.backgroundColor] != nil })
     }
 
     @Test func appKitStyleApplierUsesLineHeightMultiplierAcrossParagraphRoles() throws {
@@ -2692,7 +2710,7 @@ struct MarkdownEngineAppKitTests {
         #expect(loader.loadedURLs == [expectedURL])
     }
 
-    @Test func appKitURLImageProviderResolvesTyporaRootUrl() throws {
+    @Test func appKitURLImageProviderResolvesImageRootURL() throws {
         let expectedURL = try #require(URL(string: "https://static.example.com/assets/blog/minion.png"))
         let loader = RecordingAppKitDataLoader(data: try onePixelPNGData())
         let provider = URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
@@ -2701,7 +2719,7 @@ struct MarkdownEngineAppKitTests {
         let request = MarkdownImageRequest(
             altText: "Minion",
             source: "/blog/minion.png",
-            frontMatter: MarkdownFrontMatter(values: ["typora-root-url": "https://static.example.com/assets"])
+            frontMatter: MarkdownFrontMatter(values: ["image-root-url": "https://static.example.com/assets"])
         )
 
         let image = try #require(provider.image(for: request))

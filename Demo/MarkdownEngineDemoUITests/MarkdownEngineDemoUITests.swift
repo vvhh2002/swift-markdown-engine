@@ -21,13 +21,13 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         DemoFeature(identifier: "markdown-tag-horizontalRule", title: "Horizontal Rule"),
         DemoFeature(identifier: "markdown-tag-mermaid", title: "Mermaid")
     ]
-    private let typoraRepresentativeFixtures: [TyporaRepresentativeFixture] = [
-        TyporaRepresentativeFixture(identifier: "markdown-test", visibleProbe: "Typora Fixture: Markdown Test"),
-        TyporaRepresentativeFixture(identifier: "markdown-format-cjk", visibleProbe: "CJK probe"),
-        TyporaRepresentativeFixture(identifier: "markdown-reference", visibleProbe: "Footnote probe"),
-        TyporaRepresentativeFixture(identifier: "table-editing", visibleProbe: "cell4"),
-        TyporaRepresentativeFixture(identifier: "draw-diagrams", visibleProbe: "Typora Fixture: Draw Diagrams"),
-        TyporaRepresentativeFixture(identifier: "use-images", visibleProbe: "Image setup")
+    private let representativeSampleFixtures: [RepresentativeMarkdownFixture] = [
+        RepresentativeMarkdownFixture(identifier: "markdown-test", visibleProbe: "Sample Fixture: Markdown Test"),
+        RepresentativeMarkdownFixture(identifier: "markdown-format-cjk", visibleProbe: "CJK probe"),
+        RepresentativeMarkdownFixture(identifier: "markdown-reference", visibleProbe: "Footnote probe"),
+        RepresentativeMarkdownFixture(identifier: "table-editing", visibleProbe: "cell4"),
+        RepresentativeMarkdownFixture(identifier: "draw-diagrams", visibleProbe: "Sample Fixture: Draw Diagrams"),
+        RepresentativeMarkdownFixture(identifier: "use-images", visibleProbe: "Image setup")
     ]
     private let editStateCases: [EditStateCase] = [
         EditStateCase(identifier: "heading1", title: "Heading 1", renderedProbe: "Lifecycle H1 Heading", sourceProbe: "# Lifecycle H1 Heading", hiddenSourceProbe: "# "),
@@ -335,22 +335,22 @@ final class MarkdownEngineDemoUITests: XCTestCase {
         try runTableToolbarResizeScenario()
     }
 
-    func testLoadsRepresentativeTyporaFixtures() throws {
-        for fixture in typoraRepresentativeFixtures {
-            let app = launchDemo(extraArguments: ["--ui-testing-typora-fixture=\(fixture.identifier)"])
+    func testLoadsRepresentativeSampleFixtures() throws {
+        for fixture in representativeSampleFixtures {
+            let app = launchDemo(extraArguments: ["--ui-testing-sample-fixture=\(fixture.identifier)"])
 
             _ = try demoWindow(in: app)
             let editor = editorElement(in: app)
             XCTAssertTrue(editor.waitForExistence(timeout: 4), "Editor text view is missing for \(fixture.identifier)")
             XCTAssertTrue(
-                waitForStatus("Typora Fixture \(fixture.identifier)", in: app),
+                waitForStatus("Sample Fixture \(fixture.identifier)", in: app),
                 "Status did not report fixture load for \(fixture.identifier)"
             )
             XCTAssertTrue(
                 waitForEditorValue(containing: fixture.visibleProbe, in: editor, timeout: 4),
-                "Representative Typora fixture \(fixture.identifier) did not render expected text. Value: \(editorValue(editor))"
+                "Representative sample fixture \(fixture.identifier) did not render expected text. Value: \(editorValue(editor))"
             )
-            XCTAssertFalse(editorValue(editor).isEmpty, "Representative Typora fixture \(fixture.identifier) rendered empty text")
+            XCTAssertFalse(editorValue(editor).isEmpty, "Representative sample fixture \(fixture.identifier) rendered empty text")
 
             app.terminate()
         }
@@ -2031,7 +2031,7 @@ private struct DemoFeature {
     let title: String
 }
 
-private struct TyporaRepresentativeFixture {
+private struct RepresentativeMarkdownFixture {
     let identifier: String
     let visibleProbe: String
 }

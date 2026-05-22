@@ -65,7 +65,7 @@ One common scenario is to edit `*.md` posts in static sites (like Jekyll) using 
 
    ![Snip20161117_6](https://support.typora.io/media/about-image/Snip20161117_6.png)
 
-In step 3, a new item `typora-copy-images-to: {relative path}` will be inserted into the [YAML Front Matter][] block of current document. So you could also manually add **typora-copy-images-to** property in YAML Front Matter to enable this behavior.
+In step 3, a new item `image-copy-destination: {relative path}` will be inserted into the [YAML Front Matter][] block of current document. So you could also manually add **image-copy-destination** property in YAML Front Matter to enable this behavior.
 
 After that, if you drag & drop **local** images or paste images into Typora, the image file will be copied into the target file and update related `src`.
 
@@ -87,11 +87,11 @@ By default, users could refer to local image by relative path to current `*.md` 
 
 ### Relative path to certain folder
 
-If you’re using markdown for building websites, you may specify a URL prefix for image preview in local computer with property `typora-root-url` in YAML Front Matters. 
+If you’re using markdown for building websites, you may specify a URL prefix for image preview in local computer with property `image-root-url` in YAML Front Matters.
 
-For example, input `typora-root-url:/User/Abner/Website/typora.io/` in YAML Front Matters, and then `![alt](/blog/img/test.png)` will be treated as `![alt](file:///User/Abner/Website/typora.io/blog/img/test.png)` in typora.
+For example, input `image-root-url:/User/Abner/Website/typora.io/` in YAML Front Matters, and then `![alt](/blog/img/test.png)` will be treated as `![alt](file:///User/Abner/Website/typora.io/blog/img/test.png)` in typora.
 
-In new version, instead of manually input `typora-root-url` property, you could just click item from the menu bar `Format` → `Image` → `Use Image Root Path` to tell Typora to generate `typora-root-url` property automatically.
+In new version, instead of manually input `image-root-url` property, you could just click item from the menu bar `Format` → `Image` → `Use Image Root Path` to tell Typora to generate `image-root-url` property automatically.
 
 ## Upload images to cloud server
 

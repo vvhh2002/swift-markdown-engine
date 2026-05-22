@@ -153,13 +153,13 @@ enum MarkdownASTParser {
     private static let strikethroughRegex = try! NSRegularExpression(
         pattern: #"~~([^\r\n]+?)~~"#
     )
-    private static let typoraHighlightRegex = try! NSRegularExpression(
+    private static let highlightInlineRegex = try! NSRegularExpression(
         pattern: #"(?<!\=)==([^\r\n]+?)==(?!\=)"#
     )
-    private static let typoraSubscriptRegex = try! NSRegularExpression(
+    private static let subscriptInlineRegex = try! NSRegularExpression(
         pattern: #"(?<!~)~([^~\r\n]+?)~(?!~)"#
     )
-    private static let typoraSuperscriptRegex = try! NSRegularExpression(
+    private static let superscriptInlineRegex = try! NSRegularExpression(
         pattern: #"(?<!\^)\^([^\^\r\n]+?)\^(?!\^)"#
     )
     private static let htmlInlineStyleRegex = try! NSRegularExpression(
@@ -176,7 +176,7 @@ enum MarkdownASTParser {
 
     static func parse(
         _ text: String,
-        typoraExtensions: MarkdownTyporaExtensionOptions = .default
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownMarkupNode {
         let nsText = text as NSString
         let sourceMap = MarkdownSourceMap(text: text)
@@ -205,7 +205,7 @@ enum MarkdownASTParser {
             in: text,
             excluding: suppressedBlocks,
             sourceMap: sourceMap,
-            typoraExtensions: typoraExtensions
+            syntaxExtensions: syntaxExtensions
         )
         let blockNodes = structuralBlockNodes(
             in: text,
@@ -1149,7 +1149,7 @@ enum MarkdownASTParser {
         in text: String,
         excluding blockNodes: [MarkdownMarkupNode],
         sourceMap: MarkdownSourceMap,
-        typoraExtensions: MarkdownTyporaExtensionOptions
+        syntaxExtensions: MarkdownSyntaxExtensionOptions
     ) -> [MarkdownMarkupNode] {
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
@@ -1194,10 +1194,10 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             )
         })
-        if typoraExtensions.highlight {
-            nodes.append(contentsOf: typoraInlineExtensionNodes(
+        if syntaxExtensions.highlight {
+            nodes.append(contentsOf: inlineExtensionNodes(
                 kind: .highlight,
-                regex: typoraHighlightRegex,
+                regex: highlightInlineRegex,
                 openingMarkerLength: 2,
                 closingMarkerLength: 2,
                 in: text,
@@ -1207,10 +1207,10 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             ))
         }
-        if typoraExtensions.subscriptText {
-            nodes.append(contentsOf: typoraInlineExtensionNodes(
+        if syntaxExtensions.subscriptText {
+            nodes.append(contentsOf: inlineExtensionNodes(
                 kind: .subscriptText,
-                regex: typoraSubscriptRegex,
+                regex: subscriptInlineRegex,
                 openingMarkerLength: 1,
                 closingMarkerLength: 1,
                 in: text,
@@ -1220,10 +1220,10 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             ))
         }
-        if typoraExtensions.superscriptText {
-            nodes.append(contentsOf: typoraInlineExtensionNodes(
+        if syntaxExtensions.superscriptText {
+            nodes.append(contentsOf: inlineExtensionNodes(
                 kind: .superscriptText,
-                regex: typoraSuperscriptRegex,
+                regex: superscriptInlineRegex,
                 openingMarkerLength: 1,
                 closingMarkerLength: 1,
                 in: text,
@@ -1233,7 +1233,7 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             ))
         }
-        if typoraExtensions.rawHtmlStyling {
+        if syntaxExtensions.rawHtmlStyling {
             let htmlInlineStyleNodes = htmlInlineStyleNodes(
                 in: text,
                 nsText: nsText,
@@ -1264,7 +1264,7 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             ))
         }
-        if typoraExtensions.emojiShortcodes {
+        if syntaxExtensions.emojiShortcodes {
             nodes.append(contentsOf: emojiShortcodeNodes(
                 in: text,
                 fullRange: fullRange,
@@ -1601,7 +1601,7 @@ enum MarkdownASTParser {
             .sorted(by: sourceOrder)
     }
 
-    private static func typoraInlineExtensionNodes(
+    private static func inlineExtensionNodes(
         kind: MarkdownMarkupKind,
         regex: NSRegularExpression,
         openingMarkerLength: Int,
@@ -1617,7 +1617,7 @@ enum MarkdownASTParser {
             let content = match.range(at: 1)
             guard full.length > openingMarkerLength + closingMarkerLength,
                   content.location != NSNotFound,
-                  isTyporaInlineExtensionContent(nsText.substring(with: content)),
+                  isInlineExtensionContent(nsText.substring(with: content)),
                   !rangeOverlaps(full, excludedRanges) else {
                 return nil
             }
@@ -1648,7 +1648,7 @@ enum MarkdownASTParser {
             guard full.length > 0,
                   tagRange.location != NSNotFound,
                   content.location != NSNotFound,
-                  isTyporaInlineExtensionContent(nsText.substring(with: content)),
+                  isInlineExtensionContent(nsText.substring(with: content)),
                   !rangeOverlaps(full, excludedRanges) else {
                 return nil
             }
@@ -1895,7 +1895,7 @@ enum MarkdownASTParser {
         }
     }
 
-    private static func isTyporaInlineExtensionContent(_ content: String) -> Bool {
+    private static func isInlineExtensionContent(_ content: String) -> Bool {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && trimmed == content
     }

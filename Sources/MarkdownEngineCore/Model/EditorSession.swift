@@ -482,7 +482,10 @@ public enum EditorCommandPlanner {
         case .applyWikiLink(let editCommand, _):
             edit = MarkdownFormattingRules.applyWikiLink(command: editCommand, text: source, selectedRange: selection)
         case .toggleTaskCheckbox:
-            edit = MarkdownTaskEditingRules.toggleCheckboxEdit(for: source, selectedRange: selection)
+            edit = MarkdownTaskEditingRules.toggleCheckboxEdit(
+                in: state.parsedDocument,
+                selectedRange: selection
+            )
 
         case .commitComposition(let text, let replacementSelection, _):
             let range = replacementSelection?.storageRange
@@ -519,7 +522,7 @@ public struct EditorSession: Sendable {
 
     private struct ParsedDocumentMemo: Sendable, Equatable {
         var text: String
-        var typoraExtensions: MarkdownTyporaExtensionOptions
+        var syntaxExtensions: MarkdownSyntaxExtensionOptions
         var document: MarkdownParsedDocument
     }
 
@@ -568,7 +571,7 @@ public struct EditorSession: Sendable {
         )
         self.parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
-            typoraExtensions: configuration.typoraExtensions,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
     }
@@ -577,10 +580,11 @@ public struct EditorSession: Sendable {
         for sourceText: String,
         document precomputedDocument: MarkdownParsedDocument? = nil
     ) -> MarkdownParsedDocument {
-        if let precomputedDocument, precomputedDocument.text == sourceText {
+        if let precomputedDocument,
+           precomputedDocument.matches(text: sourceText, syntaxExtensions: configuration.syntaxExtensions) {
             parsedDocumentMemo = ParsedDocumentMemo(
                 text: sourceText,
-                typoraExtensions: configuration.typoraExtensions,
+                syntaxExtensions: configuration.syntaxExtensions,
                 document: precomputedDocument
             )
             return precomputedDocument
@@ -589,7 +593,7 @@ public struct EditorSession: Sendable {
         if state.sourceText == sourceText {
             parsedDocumentMemo = ParsedDocumentMemo(
                 text: sourceText,
-                typoraExtensions: configuration.typoraExtensions,
+                syntaxExtensions: configuration.syntaxExtensions,
                 document: state.parsedDocument
             )
             return state.parsedDocument
@@ -597,14 +601,14 @@ public struct EditorSession: Sendable {
 
         if let parsedDocumentMemo,
            parsedDocumentMemo.text == sourceText,
-           parsedDocumentMemo.typoraExtensions == configuration.typoraExtensions {
+           parsedDocumentMemo.syntaxExtensions == configuration.syntaxExtensions {
             return parsedDocumentMemo.document
         }
 
         let document = MarkdownParsedDocument.parse(sourceText, configuration: configuration)
         parsedDocumentMemo = ParsedDocumentMemo(
             text: sourceText,
-            typoraExtensions: configuration.typoraExtensions,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: document
         )
         return document
@@ -633,7 +637,7 @@ public struct EditorSession: Sendable {
         )
         parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
-            typoraExtensions: self.configuration.typoraExtensions,
+            syntaxExtensions: self.configuration.syntaxExtensions,
             document: state.parsedDocument
         )
         return state
@@ -653,7 +657,7 @@ public struct EditorSession: Sendable {
                 )
                 parsedDocumentMemo = ParsedDocumentMemo(
                     text: nextDisplayState.storage,
-                    typoraExtensions: configuration.typoraExtensions,
+                    syntaxExtensions: configuration.syntaxExtensions,
                     document: state.parsedDocument
                 )
             }
@@ -719,7 +723,7 @@ public struct EditorSession: Sendable {
             )
             parsedDocumentMemo = ParsedDocumentMemo(
                 text: state.sourceText,
-                typoraExtensions: configuration.typoraExtensions,
+                syntaxExtensions: configuration.syntaxExtensions,
                 document: state.parsedDocument
             )
             let operation = EditorOperation(
@@ -893,7 +897,7 @@ public struct EditorSession: Sendable {
         )
         parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
-            typoraExtensions: configuration.typoraExtensions,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
         let patch = Self.renderPatch(before: before, after: state, operations: operations)
@@ -1018,7 +1022,7 @@ public struct EditorSession: Sendable {
         state = after
         parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
-            typoraExtensions: configuration.typoraExtensions,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
         redoHistory.append(original)
@@ -1057,7 +1061,7 @@ public struct EditorSession: Sendable {
         state = after
         parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
-            typoraExtensions: configuration.typoraExtensions,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
         history.append(original)

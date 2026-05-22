@@ -20,12 +20,12 @@ public struct MarkdownFrontMatter: Sendable, Equatable {
         values[Self.normalizedKey(key)]
     }
 
-    public var typoraRootURL: String? {
-        self["typora-root-url"]
+    public var imageRootURL: String? {
+        self[MarkdownFrontMatterImageKeys.rootURL]
     }
 
-    public var typoraCopyImagesTo: String? {
-        self["typora-copy-images-to"]
+    public var imageCopyDestination: String? {
+        self[MarkdownFrontMatterImageKeys.copyDestination]
     }
 
     public static func parse(_ raw: String, sourceRange: NSRange? = nil) -> MarkdownFrontMatter {
@@ -51,6 +51,11 @@ public struct MarkdownFrontMatter: Sendable, Equatable {
     private static func normalizedKey(_ key: String) -> String {
         key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
+}
+
+public enum MarkdownFrontMatterImageKeys {
+    public static let rootURL = "image-root-url"
+    public static let copyDestination = "image-copy-destination"
 }
 
 private extension String {

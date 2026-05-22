@@ -181,7 +181,7 @@
 - Fix sort order not saved after restart Typora.
 - Header and footers now respect page margins when export to PDF.
 - Fix exporting ordered list when using theme Whitey.
-- `typora-root-url` now supports absolute image path on Windows.
+- `image-root-url` now supports absolute image path on Windows.
 - Fix filename suggestion is improper when first heading is under editing.
 - Fix indent in code blocks not kept when paste into other web apps on macOS.
 - Non-exist `#anchor` links is now preserved.

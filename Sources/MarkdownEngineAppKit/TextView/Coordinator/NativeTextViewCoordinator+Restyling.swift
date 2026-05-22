@@ -788,7 +788,10 @@ extension NativeTextViewCoordinator {
             return MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
         }
 
-        return MarkdownDocumentQuery.snapshot(for: text)
+        return MarkdownDocumentQuery.snapshot(
+            for: text,
+            configuration: configuration.coreConfiguration
+        )
     }
 
     func paragraphRanges(

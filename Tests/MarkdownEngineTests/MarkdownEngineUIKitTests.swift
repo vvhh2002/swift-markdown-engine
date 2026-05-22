@@ -1798,35 +1798,35 @@ struct MarkdownEngineUIKitTests {
         #expect(loader.loadedURLs == [expectedURL])
         #expect(urlLoadedMarkdownImageAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
-        let typoraExpectedURL = try #require(URL(string: "https://static.example.com/assets/blog/minion.png"))
-        let typoraLoader = RecordingUIKitDataLoader(data: try onePixelPNGData())
-        let typoraRootAttributed = NSMutableAttributedString(string: "![Minion](/blog/minion.png)")
-        let typoraRequest = MarkdownImageRequest(
+        let rootURLExpectedURL = try #require(URL(string: "https://static.example.com/assets/blog/minion.png"))
+        let rootURLLoader = RecordingUIKitDataLoader(data: try onePixelPNGData())
+        let rootURLAttributed = NSMutableAttributedString(string: "![Minion](/blog/minion.png)")
+        let rootURLRequest = MarkdownImageRequest(
             altText: "Minion",
             source: "/blog/minion.png",
-            frontMatter: MarkdownFrontMatter(values: ["typora-root-url": "https://static.example.com/assets"])
+            frontMatter: MarkdownFrontMatter(values: ["image-root-url": "https://static.example.com/assets"])
         )
         MarkdownStyleApplierUIKit.apply(
             plans: [
                 StyledRangePlan(
-                    range: NSRange(location: 0, length: typoraRootAttributed.length),
-                    styles: [.imageAttachment(.markdownImage(typoraRequest))]
+                    range: NSRange(location: 0, length: rootURLAttributed.length),
+                    styles: [.imageAttachment(.markdownImage(rootURLRequest))]
                 )
             ],
-            to: typoraRootAttributed,
+            to: rootURLAttributed,
             baseFont: .systemFont(ofSize: 16),
             codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
             configuration: MarkdownEditorConfiguration(
                 services: MarkdownEditorServices(
                     images: URLLoadingEmbeddedImageProvider(asyncDataLoader: { url, completion in
-                        completion(typoraLoader.load(url))
+                        completion(rootURLLoader.load(url))
                     })
                 )
             )
         )
-        #expect(typoraRequest.preferredSource == typoraExpectedURL.absoluteString)
-        #expect(typoraLoader.loadedURLs == [typoraExpectedURL])
-        #expect(typoraRootAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+        #expect(rootURLRequest.preferredSource == rootURLExpectedURL.absoluteString)
+        #expect(rootURLLoader.loadedURLs == [rootURLExpectedURL])
+        #expect(rootURLAttributed.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
         let documentRelativeExpectedURL = try #require(URL(string: "https://docs.example.com/notes/images/minion.png"))
         let documentRelativeDocumentURL = try #require(URL(string: "https://docs.example.com/notes/page.md"))

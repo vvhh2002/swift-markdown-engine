@@ -643,7 +643,8 @@ public final class NativeUITextView: UITextView {
         let sourceText = displayState?.storage ?? text
         let document = MarkdownDocumentQuery.document(
             text: sourceText,
-            document: parsedDocument
+            document: parsedDocument,
+            configuration: markdownConfiguration.core
         )
         let renderPlan: EditorRenderPlan
         if let displayState {

@@ -2,15 +2,15 @@ import Foundation
 import Testing
 import MarkdownEngineCore
 
-@Suite("Typora Sample Fixtures")
-struct TyporaFixtureCoreTests {
+@Suite("Markdown Sample Fixtures")
+struct MarkdownFixtureCoreTests {
     private struct Fixture {
         let url: URL
         let relativePath: String
         let text: String
     }
 
-    @Test func loadsAllTyporaFixturesWithoutCrashing() throws {
+    @Test func loadsAllSampleFixturesWithoutCrashing() throws {
         let fixtures = try Self.loadFixtures()
 
         #expect(fixtures.count >= 15)

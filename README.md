@@ -41,7 +41,7 @@ When we started building **[Nodes](https://nodes-web.com/#/)** a minimal, beauti
 - **Source previews** for images, Mermaid, tables, raw HTML, and LaTeX while
   source remains visible, with labeled previews above or below code-styled
   source blocks
-- **Typora sample syntax coverage** — YAML front matter, Setext headings,
+- **Sample syntax coverage** — YAML front matter, Setext headings,
   TOC/page-break markers, callouts, reference links, highlight/subscript/
   superscript, safe raw HTML/HTML entities/media placeholders, source
   previews, and heading outline links
@@ -338,7 +338,7 @@ Full API documentation is available via DocC. In Xcode, use
 
 Implementation planning:
 
-- [Typora sample feature implementation plan](docs/TYPORA_SAMPLE_FEATURE_PLAN.md)
+- [Markdown sample feature implementation plan](docs/MARKDOWN_SAMPLE_FEATURE_PLAN.md)
 - [UIKit TextKit 2 migration](docs/UIKIT_TEXTKIT2_MIGRATION.md)
 
 For local CLI preview, temporarily add the Swift DocC plugin as described in
