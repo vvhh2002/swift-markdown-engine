@@ -149,6 +149,7 @@ extension NativeTextViewCoordinator {
             mode: configuration.editingMode,
             activeTokenIndices: displayState?.activeTokenIndices ?? [],
             sourceRevealTokenIndices: displayState?.sourceRevealTokenIndices ?? [],
+            sourcePreviewSuppressedTokenIndices: displayState?.sourcePreviewSuppressedTokenIndices ?? [],
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
@@ -227,6 +228,25 @@ extension NativeTextViewCoordinator {
         return displayState.storageRange(forDisplayRange: selection)
     }
 
+    func sourceRevealPolicy(
+        for node: MarkdownMarkupNode,
+        entryOrigin: SelectionEntryOrigin
+    ) -> WYSIWYGElementEditState {
+        switch node.kind {
+        case .table:
+            switch entryOrigin {
+            case .pointer:
+                return .structuredEdit
+            case .keyboard, .programmatic, .explicitCommand:
+                return .sourceReveal
+            }
+        case .image, .htmlImage, .imageEmbed, .htmlMedia, .codeBlock, .mermaidBlock:
+            return entryOrigin == .pointer ? .rendered : .sourceReveal
+        default:
+            return node.isSourceRevealWhenActive ? .sourceReveal : .rendered
+        }
+    }
+
     func removeWYSIWYGAtomActiveTokens(from activeTokens: inout Set<Int>, markup: MarkdownMarkupNode) {
         guard configuration.editingMode == .wysiwyg else { return }
         for node in markup.descendants(includingSelf: true) {
@@ -261,6 +281,7 @@ extension NativeTextViewCoordinator {
         for node in markup.descendants(includingSelf: true) {
             guard let tokenIndex = node.tokenIndex,
                   node.isSourceRevealWhenActive,
+                  sourceRevealPolicy(for: node, entryOrigin: selectionEntryOrigin) == .sourceReveal,
                   let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
                   shouldRevealWYSIWYGSource(
                     tokenIndex: tokenIndex,
@@ -289,7 +310,14 @@ extension NativeTextViewCoordinator {
         let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
         if wasAlreadyVisible {
             return displaySelection.location >= displayRange.location
-                && displaySelection.location <= NSMaxRange(displayRange)
+                && (
+                    displaySelection.location <= NSMaxRange(displayRange)
+                    || displaySelectionIsAtTrailingParagraphBoundary(
+                        displaySelection,
+                        displayRange: displayRange,
+                        displayText: displayState.display as NSString
+                    )
+                )
         }
 
         if node.isSourceRevealInlineWhenActive {
@@ -301,18 +329,40 @@ extension NativeTextViewCoordinator {
             && displaySelection.location <= NSMaxRange(displayRange)
     }
 
+    private func displaySelectionIsAtTrailingParagraphBoundary(
+        _ displaySelection: NSRange,
+        displayRange: NSRange,
+        displayText: NSString
+    ) -> Bool {
+        guard displaySelection.length == 0,
+              displayText.length > 0,
+              displayRange.location >= 0,
+              displayRange.location < displayText.length else {
+            return false
+        }
+        let safeLength = min(max(displayRange.length, 0), displayText.length - displayRange.location)
+        let paragraphRange = displayText.paragraphRange(
+            for: NSRange(location: displayRange.location, length: safeLength)
+        )
+        return displaySelection.location > NSMaxRange(displayRange)
+            && displaySelection.location <= NSMaxRange(paragraphRange)
+    }
+
     func activeWYSIWYGSourceVisibleTokenIndices(
         from activeTokens: Set<Int>,
-        markup: MarkdownMarkupNode
+        markup: MarkdownMarkupNode,
+        entryOrigin: SelectionEntryOrigin? = nil
     ) -> Set<Int> {
         guard configuration.editingMode == .wysiwyg else { return [] }
+        let origin = entryOrigin ?? selectionEntryOrigin
         var visible: Set<Int> = []
         for node in markup.descendants(includingSelf: true) {
             guard let tokenIndex = node.tokenIndex,
                   activeTokens.contains(tokenIndex) else {
                 continue
             }
-            guard node.isSourceRevealWhenActive else {
+            guard sourceRevealPolicy(for: node, entryOrigin: origin) == .sourceReveal,
+                  node.isSourceRevealWhenActive else {
                 continue
             }
             visible.insert(tokenIndex)
@@ -331,10 +381,13 @@ extension NativeTextViewCoordinator {
         }
 
         var visible: Set<Int> = []
+        let retainExplicitRevealForKeyboard = selectionEntryOrigin == .keyboard
+            || selectionEntryOrigin == .programmatic
+            || selectionEntryOrigin == .explicitCommand
         for node in markup.descendants(includingSelf: true) {
             guard let tokenIndex = node.tokenIndex,
                   previous.contains(tokenIndex),
-                  activeTokens.contains(tokenIndex) else {
+                  (activeTokens.contains(tokenIndex) || retainExplicitRevealForKeyboard) else {
                 continue
             }
             visible.insert(tokenIndex)
@@ -342,21 +395,161 @@ extension NativeTextViewCoordinator {
         return visible
     }
 
+    func activeSourcePreviewSuppressedTokenIndices(
+        sourceVisibleTokens: Set<Int>,
+        explicitSourceRevealTokens: Set<Int>
+    ) -> Set<Int> {
+        guard configuration.editingMode == .wysiwyg,
+              let previous = displayState?.sourcePreviewSuppressedTokenIndices,
+              !previous.isEmpty else {
+            return []
+        }
+
+        return previous.intersection(sourceVisibleTokens.union(explicitSourceRevealTokens))
+    }
+
+    func explicitSourceRevealTokenIndices(
+        for sourceSelection: NSRange,
+        entryOrigin: SelectionEntryOrigin,
+        markup: MarkdownMarkupNode
+    ) -> Set<Int> {
+        guard configuration.editingMode == .wysiwyg else { return [] }
+        var result: Set<Int> = []
+        for node in markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  sourceRevealPolicy(for: node, entryOrigin: entryOrigin) == .sourceReveal,
+                  sourceSelectionTouchesRange(sourceSelection, node.range) else {
+                continue
+            }
+            result.insert(tokenIndex)
+        }
+        return result
+    }
+
+    @discardableResult
+    func applyWYSIWYGSourceSelection(
+        _ requestedSourceSelection: NSRange,
+        entryOrigin: SelectionEntryOrigin,
+        to textView: NSTextView,
+        actionName: String? = nil
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg,
+              currentState.display == textView.string else {
+            return false
+        }
+
+        let sourceText = currentState.storage
+        let sourceLength = (sourceText as NSString).length
+        let sourceLocation = min(max(requestedSourceSelection.location, 0), sourceLength)
+        let sourceSelection = NSRange(
+            location: sourceLocation,
+            length: min(max(requestedSourceSelection.length, 0), max(0, sourceLength - sourceLocation))
+        )
+        let parsed = parsedDocument(for: sourceText)
+        var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceSelection,
+            markup: parsed.markup,
+            in: sourceText as NSString
+        )
+        let explicitSourceRevealTokens = explicitSourceRevealTokenIndices(
+            for: sourceSelection,
+            entryOrigin: entryOrigin,
+            markup: parsed.markup
+        )
+        nextActiveTokens.formUnion(explicitSourceRevealTokens)
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: nextActiveTokens,
+            markup: parsed.markup,
+            entryOrigin: entryOrigin
+        )
+        var previewSuppressedTokens = activeSourcePreviewSuppressedTokenIndices(
+            sourceVisibleTokens: sourceVisibleTokens,
+            explicitSourceRevealTokens: explicitSourceRevealTokens
+        )
+        previewSuppressedTokens.formUnion(explicitSourceRevealTokens)
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: sourceText,
+            mode: .wysiwyg,
+            activeTokenIndices: sourceVisibleTokens,
+            sourceRevealTokenIndices: explicitSourceRevealTokens,
+            sourcePreviewSuppressedTokenIndices: previewSuppressedTokens,
+            configuration: configuration.coreConfiguration,
+            emojiResolver: configuration.services.emoji
+        )
+        let displaySelection = nextState.displayRange(forStorageRange: sourceSelection)
+        let displayLength = (nextState.display as NSString).length
+        let safeSelection = NSRange(
+            location: min(displaySelection.location, displayLength),
+            length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
+        )
+
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        activeTokenIndices = nextActiveTokens
+        AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+        (textView as? NativeTextView)?.suppressAutoRevealOnce = true
+        textView.setSelectedRange(safeSelection)
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: displayLength)],
+            tokens: parsed.tokens,
+            document: parsed.document
+        )
+        previousActiveTokenIndices = activeTokenIndices
+        previousCaretLocation = safeSelection.location
+        syncEditorSession(
+            storageText: nextState.storage,
+            displayState: nextState,
+            displaySelection: safeSelection
+        )
+        if let actionName {
+            textView.undoManager?.setActionName(actionName)
+        }
+        updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+        updateTableSelection(textView: textView)
+        publishRenderedElementBoxesDebug(from: textView, reason: "sourceSelection")
+        return true
+    }
+
+    private func sourceSelectionTouchesRange(_ selection: NSRange, _ sourceRange: NSRange) -> Bool {
+        guard selection.location != NSNotFound,
+              sourceRange.location != NSNotFound else {
+            return false
+        }
+        if selection.length > 0 {
+            return NSIntersectionRange(selection, sourceRange).length > 0
+        }
+        return selection.location >= sourceRange.location
+            && selection.location <= NSMaxRange(sourceRange)
+    }
+
     func refreshWYSIWYGDisplayStateForActiveSourceBlocks(
         _ textView: NSTextView,
         sourceText: String,
         sourceSelection: NSRange,
         parsed: ParsedDocument,
-        activeTokenIndices: Set<Int>
+        activeTokenIndices: Set<Int>,
+        entryOrigin: SelectionEntryOrigin? = nil
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg else { return false }
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
             from: activeTokenIndices,
-            markup: parsed.markup
+            markup: parsed.markup,
+            entryOrigin: entryOrigin
         )
         let explicitSourceRevealTokens = activeExplicitSourceRevealTokenIndices(
             from: activeTokenIndices,
             markup: parsed.markup
+        )
+        let sourcePreviewSuppressedTokens = activeSourcePreviewSuppressedTokenIndices(
+            sourceVisibleTokens: sourceVisibleTokens,
+            explicitSourceRevealTokens: explicitSourceRevealTokens
         )
 
         let nextState = MarkdownDisplayService.makeDisplayState(
@@ -364,11 +557,13 @@ extension NativeTextViewCoordinator {
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens,
             sourceRevealTokenIndices: explicitSourceRevealTokens,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokens,
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
         guard displayState?.activeTokenIndices != sourceVisibleTokens
                 || displayState?.sourceRevealTokenIndices != explicitSourceRevealTokens
+                || displayState?.sourcePreviewSuppressedTokenIndices != sourcePreviewSuppressedTokens
                 || displayState?.display != nextState.display
                 || textView.string != nextState.display else {
             return false
@@ -394,6 +589,7 @@ extension NativeTextViewCoordinator {
         wikiLinkMetadata = nextState.wikiLinkMetadata
         lastSyncedText = nextState.storage
         AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+        (textView as? NativeTextView)?.suppressAutoRevealOnce = true
         textView.setSelectedRange(safeSelection)
         isProgrammaticEdit = false
         markdownEditorLogger.debug(
@@ -421,7 +617,7 @@ extension NativeTextViewCoordinator {
             }
 
             return sourceSelection.location >= node.range.location
-                && sourceSelection.location <= NSMaxRange(node.range)
+                && sourceSelection.location <= NSMaxRange(node.range) + 1
         }
 
         guard let node = matchingNodes.min(by: { $0.range.length < $1.range.length }) else {
@@ -440,7 +636,15 @@ extension NativeTextViewCoordinator {
 
         if sourceSelection.length == 0,
            sourceSelection.location >= NSMaxRange(node.range) {
+            if node.kind == .wikiLink,
+               let contentRange = node.contentRange {
+                return NSRange(location: NSMaxRange(contentRange), length: 0)
+            }
             return NSRange(location: NSMaxRange(node.range), length: 0)
+        }
+        if sourceSelection.length == 0,
+           sourceSelection.location <= node.range.location {
+            return NSRange(location: node.range.location, length: 0)
         }
 
         return NSRange(
@@ -469,7 +673,11 @@ extension NativeTextViewCoordinator {
     }
 
     @discardableResult
-    func activateWYSIWYGTableSourceForEditing(in textView: NSTextView) -> Bool {
+    func activateWYSIWYGTableSourceForEditing(
+        tableRange requestedTableRange: NSRange? = nil,
+        sourceSelection requestedSourceSelection: NSRange? = nil,
+        in textView: NSTextView
+    ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {
@@ -478,11 +686,25 @@ extension NativeTextViewCoordinator {
 
         let sourceText = currentState.storage
         let parsed = parsedDocument(for: sourceText)
-        let mappedSourceSelection = currentState.storageRange(forDisplayRange: textView.selectedRange())
-        let tableContext = MarkdownTableEditingRules.context(
-            in: parsed.document,
-            selectedRange: mappedSourceSelection
-        ) ?? lastPublishedTableSelection?.context
+        let mappedSourceSelection = requestedSourceSelection ?? currentState.storageRange(forDisplayRange: textView.selectedRange())
+        let tableContext: MarkdownTableEditContext?
+        if let requestedTableRange {
+            let contextProbeLocation = min(
+                max(requestedTableRange.location + 1, requestedTableRange.location),
+                max(requestedTableRange.location, NSMaxRange(requestedTableRange))
+            )
+            let contextProbe = NSRange(location: contextProbeLocation, length: 0)
+            let context = MarkdownTableEditingRules.context(
+                in: parsed.document,
+                selectedRange: contextProbe
+            )
+            tableContext = context?.tableRange == requestedTableRange ? context : nil
+        } else {
+            tableContext = MarkdownTableEditingRules.context(
+                in: parsed.document,
+                selectedRange: mappedSourceSelection
+            ) ?? lastPublishedTableSelection?.context
+        }
         guard let tableContext,
               let tableNode = tableNode(matching: tableContext.tableRange, in: parsed.markup),
               let tokenIndex = tableNode.tokenIndex else {
@@ -499,7 +721,8 @@ extension NativeTextViewCoordinator {
 
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
             from: nextActiveTokens,
-            markup: parsed.markup
+            markup: parsed.markup,
+            entryOrigin: .explicitCommand
         )
         let explicitSourceRevealTokens: Set<Int> = [tokenIndex]
         let nextState = MarkdownDisplayService.makeDisplayState(
@@ -507,6 +730,7 @@ extension NativeTextViewCoordinator {
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens,
             sourceRevealTokenIndices: explicitSourceRevealTokens,
+            sourcePreviewSuppressedTokenIndices: explicitSourceRevealTokens,
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
@@ -527,6 +751,7 @@ extension NativeTextViewCoordinator {
         lastSyncedText = nextState.storage
         activeTokenIndices = nextActiveTokens
         AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+        (textView as? NativeTextView)?.suppressAutoRevealOnce = true
         textView.setSelectedRange(safeSelection)
         isProgrammaticEdit = false
 
@@ -574,6 +799,7 @@ extension NativeTextViewCoordinator {
     @discardableResult
     func activateWYSIWYGSourceBlockForEditing(
         displayRange: NSRange,
+        sourceSelection requestedSourceSelection: NSRange? = nil,
         in textView: NSTextView
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
@@ -584,13 +810,15 @@ extension NativeTextViewCoordinator {
 
         let sourceText = currentState.storage
         let parsed = parsedDocument(for: sourceText)
-        var sourceSelection = currentState.storageRange(forDisplayRange: displayRange)
+        var sourceSelection = requestedSourceSelection
+            ?? currentState.storageRange(forDisplayRange: displayRange)
         let sourceRevealNode = sourceRevealNode(
             containingDisplayLocation: displayRange.location,
             displayState: currentState,
             markup: parsed.markup
         )
-        if sourceSelection.length == 0,
+        if requestedSourceSelection == nil,
+           sourceSelection.length == 0,
            let sourceRevealNode,
            let nodeDisplayRange = currentState.mergedDisplayRange(intersectingStorageRange: sourceRevealNode.range),
            displayRange.location >= NSMaxRange(nodeDisplayRange) {
@@ -601,14 +829,15 @@ extension NativeTextViewCoordinator {
             markup: parsed.markup,
             in: sourceText as NSString
         )
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
         if let tokenIndex = sourceRevealNode?.tokenIndex {
             nextActiveTokens.insert(tokenIndex)
         }
-        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
 
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
             from: nextActiveTokens,
-            markup: parsed.markup
+            markup: parsed.markup,
+            entryOrigin: .explicitCommand
         )
         markdownEditorLogger.debug(
             "Activate WYSIWYG source block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
@@ -625,7 +854,8 @@ extension NativeTextViewCoordinator {
             sourceText: sourceText,
             sourceSelection: sourceSelection,
             parsed: parsed,
-            activeTokenIndices: nextActiveTokens
+            activeTokenIndices: nextActiveTokens,
+            entryOrigin: .explicitCommand
         ) else {
             return false
         }
@@ -670,12 +900,144 @@ extension NativeTextViewCoordinator {
         return NSRange(location: NSMaxRange(node.range), length: 0)
     }
 
+    func displayRangeTouchesActiveSourceReveal(
+        _ displayRange: NSRange,
+        displayState currentDisplayState: MarkdownDisplayState? = nil
+    ) -> Bool {
+        guard let currentDisplayState = currentDisplayState ?? displayState,
+              currentDisplayState.mode == .wysiwyg else {
+            return false
+        }
+        let activeTokens = currentDisplayState.activeTokenIndices
+            .union(currentDisplayState.sourceRevealTokenIndices)
+            .union(activeTokenIndices)
+        guard !activeTokens.isEmpty else { return false }
+
+        let parsed = parsedDocument(for: currentDisplayState.storage)
+        return parsed.markup.descendants(includingSelf: true).contains { node in
+            guard node.isSourceRevealWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  activeTokens.contains(tokenIndex),
+                  let nodeDisplayRange = currentDisplayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
+                return false
+            }
+
+            if displayRange.length == 0 {
+                return displayRange.location >= nodeDisplayRange.location
+                    && displayRange.location <= NSMaxRange(nodeDisplayRange)
+            }
+
+            return NSIntersectionRange(displayRange, nodeDisplayRange).length > 0
+        }
+    }
+
+    func displayRangeTouchesVisibleSourceRevealText(
+        _ displayRange: NSRange,
+        displayText: String
+    ) -> Bool {
+        let nsDisplay = displayText as NSString
+        guard nsDisplay.length > 0 else { return false }
+        let location = min(max(0, displayRange.location), max(0, nsDisplay.length - 1))
+        let paragraphRange = safeParagraphRange(
+            in: nsDisplay,
+            for: NSRange(location: location, length: min(displayRange.length, max(0, nsDisplay.length - location)))
+        ) ?? NSRange(location: location, length: 0)
+        let paragraph = nsDisplay.substring(with: paragraphRange)
+        let trimmedLine = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedLine.hasPrefix(">") {
+            return true
+        }
+        if paragraph.contains("```") {
+            return true
+        }
+
+        let prefix = nsDisplay.substring(to: location)
+        let suffix = nsDisplay.substring(from: location)
+        let openingFenceCount = prefix.components(separatedBy: "```").count - 1
+        return !openingFenceCount.isMultiple(of: 2) && suffix.contains("```")
+    }
+
+    func shouldPreserveTouchedSourceReveal(
+        for displayRange: NSRange,
+        displayText: String,
+        displayState currentDisplayState: MarkdownDisplayState? = nil
+    ) -> Bool {
+        displayRangeTouchesActiveSourceReveal(displayRange, displayState: currentDisplayState)
+            || displayRangeTouchesVisibleSourceRevealText(displayRange, displayText: displayText)
+    }
+
+    func synchronizeVisibleSourceRevealTextIfNeeded(
+        _ textView: NSTextView,
+        touchedDisplayRange: NSRange
+    ) {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg,
+              currentState.display != textView.string,
+              displayRangeTouchesVisibleSourceRevealText(touchedDisplayRange, displayText: textView.string) else {
+            return
+        }
+
+        let sourceText = textView.string
+        let nsSource = sourceText as NSString
+        let sourceLocation = min(max(touchedDisplayRange.location, 0), nsSource.length)
+        let sourceRange = NSRange(
+            location: sourceLocation,
+            length: min(max(touchedDisplayRange.length, 0), max(0, nsSource.length - sourceLocation))
+        )
+        let parsed = parsedDocument(for: sourceText)
+        var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceRange,
+            markup: parsed.markup,
+            in: nsSource
+        )
+        for node in parsed.markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  node.isSourceRevealWhenActive,
+                  sourceEdit(sourceRange, touches: node.range) else {
+                continue
+            }
+            nextActiveTokens.insert(tokenIndex)
+        }
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: nextActiveTokens,
+            markup: parsed.markup
+        )
+        guard !sourceVisibleTokens.isEmpty else { return }
+        let sourcePreviewSuppressedTokens = activeSourcePreviewSuppressedTokenIndices(
+            sourceVisibleTokens: sourceVisibleTokens,
+            explicitSourceRevealTokens: []
+        )
+
+        let nextState = MarkdownDisplayService.makeDisplayState(
+            from: sourceText,
+            mode: .wysiwyg,
+            activeTokenIndices: sourceVisibleTokens,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokens,
+            configuration: configuration.coreConfiguration,
+            emojiResolver: configuration.services.emoji
+        )
+        displayState = nextState
+        wikiLinkMetadata = nextState.wikiLinkMetadata
+        lastSyncedText = nextState.storage
+        activeTokenIndices = nextActiveTokens
+        syncEditorSession(
+            storageText: nextState.storage,
+            displayState: nextState,
+            displaySelection: textView.selectedRange()
+        )
+    }
+
     func applyWYSIWYGStorageEdit(
         _ edit: MarkdownTextEdit,
         to textView: NSTextView,
         checksShouldChange: Bool = true,
         actionName: String? = nil,
-        reassertSelectionAsync: Bool = false
+        reassertSelectionAsync: Bool = false,
+        preservesTouchedSourceReveal: Bool = false,
+        forcedSourceRevealTokenIndices: Set<Int> = [],
+        suppressesForcedSourceRevealPreview: Bool = false
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
@@ -702,6 +1064,14 @@ extension NativeTextViewCoordinator {
             markup: nextParsed.markup,
             in: nextStorage as NSString
         )
+        if preservesTouchedSourceReveal {
+            let preservedSourceRevealTokens = preservedWYSIWYGSourceRevealTokenIndices(
+                currentState: currentState,
+                edit: edit,
+                nextMarkup: nextParsed.markup
+            )
+            nextActiveTokens.formUnion(preservedSourceRevealTokens)
+        }
         let sourceRevealActiveTokens = activeWYSIWYGSourceVisibleTokenIndices(
             from: nextActiveTokens,
             markup: nextParsed.markup
@@ -712,15 +1082,24 @@ extension NativeTextViewCoordinator {
             from: nextActiveTokens,
             markup: nextParsed.markup
         )
-        let explicitSourceRevealTokens = activeExplicitSourceRevealTokenIndices(
+        var explicitSourceRevealTokens = activeExplicitSourceRevealTokenIndices(
             from: nextActiveTokens,
             markup: nextParsed.markup
         )
+        explicitSourceRevealTokens.formUnion(forcedSourceRevealTokenIndices)
+        var sourcePreviewSuppressedTokens = activeSourcePreviewSuppressedTokenIndices(
+            sourceVisibleTokens: sourceVisibleTokens,
+            explicitSourceRevealTokens: explicitSourceRevealTokens
+        )
+        if suppressesForcedSourceRevealPreview {
+            sourcePreviewSuppressedTokens.formUnion(forcedSourceRevealTokenIndices)
+        }
         let nextState = MarkdownDisplayService.makeDisplayState(
             from: nextStorage,
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens,
             sourceRevealTokenIndices: explicitSourceRevealTokens,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokens,
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
@@ -781,6 +1160,43 @@ extension NativeTextViewCoordinator {
             }
         }
         return true
+    }
+
+    private func preservedWYSIWYGSourceRevealTokenIndices(
+        currentState: MarkdownDisplayState,
+        edit: MarkdownTextEdit,
+        nextMarkup: MarkdownMarkupNode
+    ) -> Set<Int> {
+        guard configuration.editingMode == .wysiwyg else { return [] }
+
+        let currentParsed = parsedDocument(for: currentState.storage)
+        let nextSourceRevealTokens = Set(
+            nextMarkup.descendants(includingSelf: true).compactMap { nextNode in
+                nextNode.isSourceRevealWhenActive ? nextNode.tokenIndex : nil
+            }
+        )
+        var preserved: Set<Int> = []
+        for node in currentParsed.markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  node.isSourceRevealWhenActive,
+                  sourceEdit(edit.range, touches: node.range),
+                  nextSourceRevealTokens.contains(tokenIndex) else {
+                continue
+            }
+            preserved.insert(tokenIndex)
+        }
+        return preserved
+    }
+
+    private func sourceEdit(_ editRange: NSRange, touches nodeRange: NSRange) -> Bool {
+        if editRange.length == 0 {
+            return editRange.location >= nodeRange.location
+                && editRange.location <= NSMaxRange(nodeRange)
+        }
+        if NSIntersectionRange(editRange, nodeRange).length > 0 {
+            return true
+        }
+        return editRange.location == NSMaxRange(nodeRange)
     }
 
     func parsedDocument(for text: String) -> ParsedDocument {

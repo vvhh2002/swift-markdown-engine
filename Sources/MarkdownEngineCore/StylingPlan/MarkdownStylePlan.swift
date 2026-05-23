@@ -91,6 +91,7 @@ private struct MarkdownStyleScope {
         fullRange: NSRange,
         scopedRanges: [NSRange]?,
         activeNodeIDs: Set<MarkdownMarkupNodeID>,
+        sourceRevealNodeIDs: Set<MarkdownMarkupNodeID> = [],
         markup: MarkdownMarkupNode
     ) {
         guard let scopedRanges, !scopedRanges.isEmpty else {
@@ -103,7 +104,8 @@ private struct MarkdownStyleScope {
             return clipped.length > 0 ? clipped : nil
         }
 
-        for node in markup.descendants(includingSelf: true) where activeNodeIDs.contains(node.markupID) {
+        let expandedNodeIDs = activeNodeIDs.union(sourceRevealNodeIDs)
+        for node in markup.descendants(includingSelf: true) where expandedNodeIDs.contains(node.markupID) {
             clippedRanges.append(node.range)
         }
 
@@ -155,6 +157,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     let syntaxHighlighter: (any SyntaxHighlightingService)?
     let suppressedInlineRanges: [NSRange]
     let activeNodeIDs: Set<MarkdownMarkupNodeID>
+    let sourceRevealNodeIDs: Set<MarkdownMarkupNodeID>
     let wikiLinkResolver: (any WikiLinkResolver)?
     let wikiLinkIDProvider: (NSRange) -> String?
     var plan: [StyledRangePlan] = []
@@ -486,6 +489,11 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private mutating func appendActiveSourceRevealBlock(for node: MarkdownMarkupNode) {
+        if case .heading(let level) = node.kind {
+            appendActiveHeadingSourceRevealBlock(for: node, level: level)
+            return
+        }
+
         let paragraphRange = nsText.paragraphRange(for: node.range)
         plan.append(StyledRangePlan(
             range: paragraphRange,
@@ -495,6 +503,23 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             range: node.range,
             styles: [.font(.code), .spellingSuppressed]
         ))
+    }
+
+    private mutating func appendActiveHeadingSourceRevealBlock(for node: MarkdownMarkupNode, level: Int) {
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.heading(level: level)), .spellingSuppressed]
+        ))
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.font(.heading(level: level)), .spellingSuppressed]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(
+                range: markerRange,
+                styles: [.headingMarker, .font(.heading(level: level)), .spellingSuppressed]
+            ))
+        }
     }
 
     private mutating func appendSyntaxHighlighting(for node: MarkdownMarkupNode) {
@@ -594,7 +619,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
-        } else if isActive(node) {
+        } else if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(
@@ -615,7 +640,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
-        } else if isActive(node) {
+        } else if isActiveSourceRevealInline(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(
@@ -630,7 +655,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
-        } else if isActive(node) {
+        } else if isActiveSourceRevealInline(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(.htmlMedia(request))]))
@@ -656,7 +681,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
-        } else if isActive(node) {
+        } else if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
             plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(role)]))
@@ -665,6 +690,10 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
         activeNodeIDs.contains(node.markupID)
+    }
+
+    private func isExplicitSourceReveal(_ node: MarkdownMarkupNode) -> Bool {
+        sourceRevealNodeIDs.contains(node.markupID)
     }
 
     private func showsSourcePreviewSourceText(for node: MarkdownMarkupNode) -> Bool {
@@ -718,11 +747,11 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     }
 
     private func isActiveSourceRevealBlock(_ node: MarkdownMarkupNode) -> Bool {
-        isActive(node) && node.isSourceRevealBlockWhenActive
+        isExplicitSourceReveal(node) || (isActive(node) && node.isSourceRevealBlockWhenActive)
     }
 
     private func isActiveSourceRevealInline(_ node: MarkdownMarkupNode) -> Bool {
-        isActive(node) && node.isSourceRevealInlineWhenActive
+        (isActive(node) || isExplicitSourceReveal(node)) && node.isSourceRevealInlineWhenActive
     }
 
     private mutating func appendMutedMarkersWithoutHiddenFont(for node: MarkdownMarkupNode) {
@@ -780,6 +809,7 @@ public enum MarkdownStylePlanner {
     public static func makePlan(
         document: MarkdownParsedDocument,
         activeNodeIDs: Set<MarkdownMarkupNodeID> = [],
+        sourceRevealNodeIDs: Set<MarkdownMarkupNodeID> = [],
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
@@ -799,6 +829,7 @@ public enum MarkdownStylePlanner {
             fullRange: fullRange,
             scopedRanges: scopedRanges,
             activeNodeIDs: activeNodeIDs,
+            sourceRevealNodeIDs: sourceRevealNodeIDs,
             markup: document.markup
         )
         var plan: [StyledRangePlan] = []
@@ -809,6 +840,7 @@ public enum MarkdownStylePlanner {
             nsText: nsText,
             codeNodes: codeNodes,
             activeNodeIDs: activeNodeIDs,
+            sourceRevealNodeIDs: sourceRevealNodeIDs,
             configuration: configuration,
             performanceDecision: performanceDecision,
             syntaxHighlighter: syntaxHighlighter,
@@ -861,6 +893,7 @@ public enum MarkdownStylePlanner {
             displayState: displayState,
             document: document,
             activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
+            sourceRevealNodeIDs: document.activeNodeIDs(forTokenIndices: displayState.sourceRevealTokenIndices),
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -873,6 +906,7 @@ public enum MarkdownStylePlanner {
         displayState: MarkdownDisplayState,
         document: MarkdownParsedDocument,
         activeNodeIDs: Set<MarkdownMarkupNodeID> = [],
+        sourceRevealNodeIDs: Set<MarkdownMarkupNodeID> = [],
         scopedRanges: [NSRange]? = nil,
         configuration: MarkdownCoreConfiguration = .default,
         wikiLinkResolver: (any WikiLinkResolver)? = nil,
@@ -882,6 +916,7 @@ public enum MarkdownStylePlanner {
         let sourcePlan = makePlan(
             document: document,
             activeNodeIDs: activeNodeIDs,
+            sourceRevealNodeIDs: sourceRevealNodeIDs,
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -924,6 +959,7 @@ public enum MarkdownStylePlanner {
             displayState: displayState,
             document: document,
             activeNodeIDs: document.activeNodeIDs(forTokenIndices: activeTokenIndices),
+            sourceRevealNodeIDs: document.activeNodeIDs(forTokenIndices: displayState.sourceRevealTokenIndices),
             scopedRanges: scopedRanges,
             configuration: configuration,
             wikiLinkResolver: wikiLinkResolver,
@@ -938,6 +974,7 @@ public enum MarkdownStylePlanner {
         nsText: NSString,
         codeNodes: [MarkdownMarkupNode],
         activeNodeIDs: Set<MarkdownMarkupNodeID>,
+        sourceRevealNodeIDs: Set<MarkdownMarkupNodeID>,
         configuration: MarkdownCoreConfiguration,
         performanceDecision: MarkdownStylingPerformanceDecision,
         syntaxHighlighter: (any SyntaxHighlightingService)?,
@@ -956,6 +993,7 @@ public enum MarkdownStylePlanner {
             syntaxHighlighter: syntaxHighlighter,
             suppressedInlineRanges: codeNodes.map(\.range),
             activeNodeIDs: activeNodeIDs,
+            sourceRevealNodeIDs: sourceRevealNodeIDs,
             wikiLinkResolver: wikiLinkResolver,
             wikiLinkIDProvider: wikiLinkIDProvider
         )

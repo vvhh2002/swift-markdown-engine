@@ -95,9 +95,14 @@ extension NativeTextViewCoordinator {
         if configuration.editingMode == .wysiwyg,
            let currentState = displayState,
            currentState.mode == .wysiwyg {
+            synchronizeVisibleSourceRevealTextIfNeeded(
+                tv,
+                touchedDisplayRange: selection
+            )
+            let effectiveState = displayState ?? currentState
             let storageRange = safeRange(
-                currentState.storageRange(forDisplayRange: selection),
-                inLength: (currentState.storage as NSString).length
+                effectiveState.storageRange(forDisplayRange: selection),
+                inLength: (effectiveState.storage as NSString).length
             )
             applied = applyWYSIWYGStorageEdit(
                 MarkdownTextEdit(
@@ -107,7 +112,12 @@ extension NativeTextViewCoordinator {
                 ),
                 to: tv,
                 checksShouldChange: false,
-                actionName: "Insert Text"
+                actionName: "Insert Text",
+                preservesTouchedSourceReveal: shouldPreserveTouchedSourceReveal(
+                    for: selection,
+                    displayText: tv.string,
+                    displayState: currentState
+                )
             )
         } else {
             applied = applySourceTextEdit(
@@ -141,6 +151,7 @@ extension NativeTextViewCoordinator {
         }
 
         let selection = safeRange(displayRange, inLength: (tv.string as NSString).length)
+        selectionEntryOrigin = .programmatic
         tv.window?.makeFirstResponder(tv)
         tv.setSelectedRange(selection)
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
@@ -219,15 +230,15 @@ extension NativeTextViewCoordinator {
             commitStorageRange = nil
         }
 
-        updateEditorComposition(
-            markedText: markedText,
-            replacementDisplayRange: replacementRange,
-            markedSelection: markedSelection,
-            textView: tv,
-            committing: shouldCommit
-        )
-        tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)
         if shouldCommit {
+            (tv as? NativeTextView)?.clearSyntheticMarkedTextRange()
+            updateEditorComposition(
+                markedText: markedText,
+                replacementDisplayRange: replacementRange,
+                markedSelection: markedSelection,
+                textView: tv,
+                committing: true
+            )
             if let commitStorageRange {
                 applied = applyWYSIWYGStorageEdit(
                     MarkdownTextEdit(
@@ -251,11 +262,39 @@ extension NativeTextViewCoordinator {
                     actionName: "Commit Marked Text"
                 )
             }
-        } else {
-            applied = true
-        }
-        if shouldCommit {
             _ = editorSession.dispatch(.clearComposition)
+        } else {
+            updateEditorComposition(
+                markedText: markedText,
+                replacementDisplayRange: replacementRange,
+                markedSelection: markedSelection,
+                textView: tv
+            )
+            isProgrammaticEdit = true
+            tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)
+            if !tv.hasMarkedText(),
+               let nativeTextView = tv as? NativeTextView {
+                let displayLengthAfterMarkedText = (nativeTextView.string as NSString).length
+                let syntheticRange = safeRange(
+                    NSRange(location: replacementRange.location, length: markedLength),
+                    inLength: displayLengthAfterMarkedText
+                )
+                nativeTextView.installSyntheticMarkedTextRange(syntheticRange)
+                let syntheticSelection = safeRange(
+                    NSRange(
+                        location: syntheticRange.location + markedSelection.location,
+                        length: markedSelection.length
+                    ),
+                    inLength: displayLengthAfterMarkedText
+                )
+                nativeTextView.setSelectedRange(syntheticSelection)
+                if syntheticRange.length > 0 {
+                    let paragraph = (nativeTextView.string as NSString).paragraphRange(for: syntheticRange)
+                    restyleParagraphs([paragraph], in: nativeTextView)
+                }
+            }
+            isProgrammaticEdit = false
+            applied = true
         }
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
         postSimulateMarkedTextCompletion(applied: applied, committed: shouldCommit, beforeSelection: beforeSelection, textView: tv)

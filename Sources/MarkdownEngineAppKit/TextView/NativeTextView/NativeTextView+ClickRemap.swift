@@ -18,7 +18,7 @@ extension NativeTextView {
               let tlm = textLayoutManager, let tcs = textContentStorage else {
             return false
         }
-        let viewPoint = convert(event.locationInWindow, from: nil)
+        let viewPoint = remapContentPoint(for: event)
         let click = CGPoint(
             x: viewPoint.x - textContainerOrigin.x,
             y: viewPoint.y - textContainerOrigin.y
@@ -54,5 +54,12 @@ extension NativeTextView {
         window?.makeFirstResponder(self)
         setSelectedRange(NSRange(location: min(max(fragStart + clampedInFrag, 0), docLen), length: 0))
         return true
+    }
+
+    private func remapContentPoint(for event: NSEvent) -> CGPoint {
+        guard let clipView = enclosingScrollView?.contentView else {
+            return convert(event.locationInWindow, from: nil)
+        }
+        return clipView.convert(event.locationInWindow, from: nil)
     }
 }

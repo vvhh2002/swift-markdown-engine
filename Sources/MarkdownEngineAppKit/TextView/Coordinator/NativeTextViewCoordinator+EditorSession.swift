@@ -85,7 +85,8 @@ extension NativeTextViewCoordinator {
         affectedDisplayRange: NSRange,
         replacement: String,
         source: EditorCommandSource = .typing,
-        reason: String = "nativeTextEdit"
+        reason: String = "nativeTextEdit",
+        preservesTouchedSourceReveal: Bool = false
     ) -> Bool {
         guard textView.undoManager?.isUndoing != true,
               textView.undoManager?.isRedoing != true else {
@@ -96,6 +97,17 @@ extension NativeTextViewCoordinator {
             affectedDisplayRange: affectedDisplayRange,
             replacement: replacement
         )
+        if preservesTouchedSourceReveal,
+           configuration.editingMode == .wysiwyg,
+           displayState?.mode == .wysiwyg {
+            return applyWYSIWYGStorageEdit(
+                nativeEdit.edit,
+                to: textView,
+                checksShouldChange: false,
+                reassertSelectionAsync: true,
+                preservesTouchedSourceReveal: true
+            )
+        }
         let result = dispatchEditorTextEdit(
             nativeEdit.edit,
             source: source,
@@ -103,7 +115,8 @@ extension NativeTextViewCoordinator {
             displayState: displayState,
             displaySelection: textView.selectedRange()
         )
-        return applyEditorSessionResult(result, to: textView, reason: reason)
+        let revealPolicy: MarkdownCaretRevealPolicy? = replacement.count > 1 ? .center : nil
+        return applyEditorSessionResult(result, to: textView, reason: reason, revealPolicy: revealPolicy)
     }
 
     @discardableResult
@@ -198,7 +211,8 @@ extension NativeTextViewCoordinator {
     func applyEditorSessionResult(
         _ result: EditorTransactionResult,
         to textView: NSTextView,
-        reason: String
+        reason: String,
+        revealPolicy: MarkdownCaretRevealPolicy? = nil
     ) -> Bool {
         guard result.didChangeDocument || result.didChangeSelection else { return false }
         if result.didChangeDocument {
@@ -231,7 +245,11 @@ extension NativeTextViewCoordinator {
             document: nextState.parsedDocument
         )
         updateCodeBlockSelection(textView: textView, tokens: nextState.parsedDocument.tokens)
-        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: reason)
+        if let revealPolicy {
+            (textView as? NativeTextView)?.scheduleRevealSelectionInVisibleRect(policy: revealPolicy, reason: reason)
+        } else {
+            (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: reason)
+        }
         textView.undoManager?.removeAllActions()
         return true
     }

@@ -346,14 +346,10 @@ public enum MarkdownTokenizer {
 
     private static func splitTableCells(_ line: String) -> [String]? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("|") else { return nil }
+        guard trimmed.hasPrefix("|"), trimmed.hasSuffix("|") else { return nil }
         var body = trimmed
-        if body.hasPrefix("|") {
-            body.removeFirst()
-        }
-        if body.hasSuffix("|") {
-            body.removeLast()
-        }
+        body.removeFirst()
+        body.removeLast()
         return body
             .split(separator: "|", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

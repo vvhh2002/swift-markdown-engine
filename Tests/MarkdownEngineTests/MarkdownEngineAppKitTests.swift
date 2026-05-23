@@ -105,6 +105,44 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[0].attributes[.spellingState] as? Int == 0)
     }
 
+    @Test func appKitStylerKeepsHeadingStyleWhenWysiwygHeadingShowsSource() throws {
+        let source = "# Title"
+        let document = MarkdownParsedDocument.parse(source)
+        let headingIndex = try #require(document.tokens.firstIndex { $0.kind == .heading })
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex]
+        )
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let headingRange = NSRange(location: 0, length: (displayState.display as NSString).length)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: baseFont.fontName,
+            fontSize: baseFont.pointSize,
+            caretLocation: 2,
+            activeTokenIndices: [headingIndex],
+            precomputedDocument: document,
+            displayState: displayState,
+            configuration: .default
+        )
+
+        #expect(displayState.display == source)
+        let headingFont = try #require(attrs.first {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && $0.attributes[.font] is NSFont
+        }?.attributes[.font] as? NSFont)
+        #expect(headingFont.pointSize > baseFont.pointSize)
+        #expect(attrs.contains {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && $0.attributes[.paragraphStyle] is NSParagraphStyle
+        })
+        #expect(!attrs.contains {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && $0.attributes[.backgroundColor] is NSColor
+        })
+    }
+
     @Test func appKitStylerKeepsCommonMarkListMarkersVisible() {
         let text = "+ First\n* Star\n57. Offset"
         let ranges = MarkdownStyler.styleAttributes(
@@ -2116,9 +2154,113 @@ struct MarkdownEngineAppKitTests {
         #expect(textView.string.contains("Lifecycle blockquote\n> "))
         #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
         let selectedLocation = textView.selectedRange().location
-        let continuedPrefix = (textView.string as NSString).range(of: "\n> ")
+        let textAfterEdit = textView.string as NSString
+        let continuationSearchStart = NSMaxRange((textAfterEdit).range(of: "Lifecycle blockquote"))
+        let continuationSearchRange = NSRange(
+            location: continuationSearchStart,
+            length: max(0, textAfterEdit.length - continuationSearchStart)
+        )
+        let continuedPrefix = textAfterEdit.range(of: "\n> ", options: [], range: continuationSearchRange)
         try #require(continuedPrefix.location != NSNotFound)
         #expect(selectedLocation == NSMaxRange(continuedPrefix))
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewReturnKeepsActiveBlockquoteSourceVisible() throws {
+        var storageText = "Before\n\n> Lifecycle blockquote\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        coordinator.textView = textView
+
+        let blockquoteDisplayRange = (state.display as NSString).range(of: "Lifecycle blockquote")
+        try #require(blockquoteDisplayRange.location != NSNotFound)
+        #expect(coordinator.activateWYSIWYGSourceBlockForEditing(
+            displayRange: NSRange(location: NSMaxRange(blockquoteDisplayRange), length: 0),
+            in: textView
+        ))
+
+        let sourceLine = (textView.string as NSString).range(of: "> Lifecycle blockquote")
+        try #require(sourceLine.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(sourceLine), length: 0))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        textView.insertText("\n", replacementRange: textView.selectedRange())
+
+        #expect(storageText.contains("> Lifecycle blockquote\n> "))
+        #expect(textView.string.contains("Lifecycle blockquote\n> "))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewPasteKeepsActiveMermaidSourceVisible() throws {
+        var storageText = """
+        Before
+
+        ```mermaid
+        graph TD
+          A[Lifecycle] --> B[Mermaid]
+        ```
+
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        var configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        configuration.sourcePreviews = .all
+        coordinator.configuration = configuration
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        coordinator.textView = textView
+
+        let mermaidDisplayRange = (state.display as NSString).range(of: MarkdownDisplayService.objectReplacementCharacter)
+        try #require(mermaidDisplayRange.location != NSNotFound)
+        #expect(coordinator.activateWYSIWYGSourceBlockForEditing(
+            displayRange: NSRange(location: mermaidDisplayRange.location, length: 0),
+            in: textView
+        ))
+        #expect(textView.string.contains("```mermaid"))
+
+        let mermaidContentRange = (textView.string as NSString).range(of: "graph TD")
+        try #require(mermaidContentRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: mermaidContentRange.location, length: 0))
+        textView.insertText("LIFECYCLETEXT", replacementRange: textView.selectedRange())
+
+        #expect(storageText.contains("LIFECYCLETEXT"))
+        #expect(textView.string.contains("```mermaid"))
+        #expect(textView.string.contains("LIFECYCLETEXT"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
     }
 
     @MainActor
@@ -2167,6 +2309,376 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitWysiwygBackspaceAtLineStartAfterImageRevealsImageSource() throws {
+        var storageText = """
+        ![Lifecycle image](https://example.com/lifecycle.png "Lifecycle image")
+        **Lifecycle bold**
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        coordinator.textView = textView
+        let targetDisplayLocation = (state.display as NSString).range(of: "Lifecycle bold").location
+        try #require(targetDisplayLocation != NSNotFound)
+        textView.setSelectedRange(NSRange(location: targetDisplayLocation, length: 0))
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: targetDisplayLocation - 1, length: 1),
+            replacementString: ""
+        )
+
+        #expect(!shouldProceed)
+        #expect(storageText.contains(#"![Lifecycle image](https://example.com/lifecycle.png "Lifecycle image")**Lifecycle bold**"#))
+        #expect(!storageText.contains(#""Lifecycle image")\n**Lifecycle bold**"#))
+        #expect(textView.string.contains("![Lifecycle image]"))
+        #expect(!textView.string.contains(MarkdownDisplayService.objectReplacementCharacter))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == false)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygBackspaceAtActiveBoldLineStartAfterImageRevealsImageSource() throws {
+        var storageText = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |
+        **Lifecycle bold**
+        <!-- navigation-target:bold:12 -->
+
+        ![Lifecycle image](https://octodex.github.com/images/dojocat.jpg "Lifecycle image")
+        **Lifecycle bold**
+        <!-- navigation-target:bold:13 -->
+
+        ---
+        **Lifecycle bold**
+        <!-- navigation-target:bold:14 -->
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let imageIndex = try #require(tokens.firstIndex { $0.kind == .image })
+        let boldIndex = try #require(tokens.indices.first { index in
+            tokens[index].kind == .bold && tokens[index].range.location > tokens[imageIndex].range.location
+        })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [boldIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [boldIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let boldSourceStart = tokens[boldIndex].range.location
+        let boldDisplayStart = activeState.displayLocation(forStorageLocation: boldSourceStart, edge: .start)
+        textView.setSelectedRange(NSRange(location: boldDisplayStart, length: 0))
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: boldDisplayStart - 1, length: 1),
+            replacementString: ""
+        )
+
+        #expect(!shouldProceed)
+        #expect(storageText.contains(#"![Lifecycle image](https://octodex.github.com/images/dojocat.jpg "Lifecycle image")**Lifecycle bold**"#))
+        #expect(textView.string.contains("![Lifecycle image]"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(imageIndex) == true)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDeleteCommandAtActiveBoldLineStartAfterImageRevealsImageSource() throws {
+        var storageText = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |
+        **Lifecycle bold**
+        <!-- navigation-target:bold:12 -->
+
+        ![Lifecycle image](https://octodex.github.com/images/dojocat.jpg "Lifecycle image")
+        **Lifecycle bold**
+        <!-- navigation-target:bold:13 -->
+
+        ---
+        **Lifecycle bold**
+        <!-- navigation-target:bold:14 -->
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let imageIndex = try #require(tokens.firstIndex { $0.kind == .image })
+        let boldIndex = try #require(tokens.indices.first { index in
+            tokens[index].kind == .bold && tokens[index].range.location > tokens[imageIndex].range.location
+        })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [boldIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [boldIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let boldSourceStart = tokens[boldIndex].range.location
+        let boldDisplayStart = activeState.displayLocation(forStorageLocation: boldSourceStart, edge: .start)
+        textView.setSelectedRange(NSRange(location: boldDisplayStart, length: 0))
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+
+        #expect(handled)
+        #expect(storageText.contains(#"![Lifecycle image](https://octodex.github.com/images/dojocat.jpg "Lifecycle image")**Lifecycle bold**"#))
+        #expect(textView.string.contains("![Lifecycle image]"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(imageIndex) == true)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDeleteCommandAtActiveWikiLinkLineStartAfterTableRevealsTableSource() throws {
+        var storageText = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |
+        [[Lifecycle Wiki|lifecycle-wiki]]
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let tableIndex = try #require(tokens.firstIndex { $0.kind == .table })
+        let wikiIndex = try #require(tokens.firstIndex { $0.kind == .wikiLink })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [wikiIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [wikiIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let wikiSourceStart = tokens[wikiIndex].range.location
+        let wikiDisplayStart = activeState.displayLocation(forStorageLocation: wikiSourceStart, edge: .start)
+        textView.setSelectedRange(NSRange(location: wikiDisplayStart, length: 0))
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+
+        #expect(handled)
+        #expect(storageText.contains(#"| engine | 108 |[[Lifecycle Wiki|lifecycle-wiki]]"#))
+        #expect(textView.string.contains("| Option | Value |"))
+        #expect(!textView.string.contains("\tOption\tValue"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDeleteCommandAtActiveHeadingLineStartAfterTableRevealsTableSource() throws {
+        var storageText = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |
+        # Lifecycle H1 Heading
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let tableIndex = try #require(tokens.firstIndex { $0.kind == .table })
+        let headingIndex = try #require(tokens.firstIndex { $0.kind == .heading })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [headingIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let headingSourceStart = tokens[headingIndex].range.location
+        let headingDisplayStart = activeState.displayLocation(forStorageLocation: headingSourceStart, edge: .start)
+        textView.setSelectedRange(NSRange(location: headingDisplayStart, length: 0))
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+        coordinator.selectionEntryOrigin = .keyboard
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(handled)
+        #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
+        #expect(textView.string.contains("| Option | Value |"))
+        #expect(!textView.string.contains("\tOption\tValue"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDeleteCommandInNavigationFixtureAfterTableRevealsTableSource() throws {
+        var storageText = Self.navigationDeleteFixture(for: "heading1")
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let markerRange = (storageText as NSString).range(of: "<!-- navigation-target:heading1:12 -->")
+        try #require(markerRange.location != NSNotFound)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let tableIndex = try #require(tokens.indices.last { index in
+            tokens[index].kind == .table && NSMaxRange(tokens[index].range) < markerRange.location
+        })
+        let headingIndex = try #require(tokens.indices.last { index in
+            tokens[index].kind == .heading && NSMaxRange(tokens[index].range) < markerRange.location
+        })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [headingIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let headingSourceStart = tokens[headingIndex].range.location
+        let headingDisplayStart = activeState.displayLocation(forStorageLocation: headingSourceStart, edge: .start)
+        textView.setSelectedRange(NSRange(location: headingDisplayStart, length: 0))
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+        coordinator.selectionEntryOrigin = .keyboard
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(handled)
+        #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
+        #expect(textView.string.contains("| Option | Value |"))
+        #expect(!textView.string.contains("\tOption\tValue"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDeleteCommandInNavigationFixtureAfterCodeBlockRevealsSourceBeforeOrderedList() throws {
+        var storageText = Self.navigationDeleteFixture(for: "orderedList")
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let markerRange = (storageText as NSString).range(of: "<!-- navigation-target:orderedList:8 -->")
+        try #require(markerRange.location != NSNotFound)
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let codeBlockIndex = try #require(tokens.indices.last(where: { index in
+            tokens[index].kind == .codeBlock && NSMaxRange(tokens[index].range) < markerRange.location
+        }))
+        let codeBlockRange = tokens[codeBlockIndex].range
+        var orderedListCandidate: Int?
+        for index in tokens.indices {
+            let token = tokens[index]
+            if token.kind == .listItem
+                && token.range.location > codeBlockRange.location
+                && token.range.location < markerRange.location {
+                orderedListCandidate = index
+                break
+            }
+        }
+        let orderedListIndex = try #require(orderedListCandidate)
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [orderedListIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [orderedListIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        coordinator.textView = textView
+        textView.delegate = coordinator
+        let orderedListSourceStart = tokens[orderedListIndex].range.location
+        let orderedListDisplayStart = activeState.displayLocation(
+            forStorageLocation: orderedListSourceStart,
+            edge: MarkdownRangeEdge.start
+        )
+        textView.setSelectedRange(NSRange(location: orderedListDisplayStart, length: 0))
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+        coordinator.selectionEntryOrigin = .keyboard
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(handled)
+        #expect(storageText.contains("```7. Lifecycle ordered first"))
+        #expect(textView.string.contains("```swift"))
+        #expect(!textView.string.contains("Preview\n"))
+    }
+
+    @MainActor
     @Test func appKitSelectionKeepsWysiwygTableRenderedForToolbar() throws {
         var storageText = """
         Before
@@ -2197,6 +2709,7 @@ struct MarkdownEngineAppKitTests {
         #expect(!textView.string.contains("| :--- | ----: |"))
         textView.setSelectedRange((state.display as NSString).range(of: "data"))
 
+        coordinator.selectionEntryOrigin = .pointer
         coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
         #expect(textView.string.contains("\tName\tCount"))
@@ -2858,6 +3371,121 @@ struct MarkdownEngineAppKitTests {
 
         #expect(!attrs.isEmpty)
         #expect(renderer.callCount == 1)
+    }
+
+    @Test func appKitNavigationDeleteFixtureKeepsHorizontalRuleAfterWikiLinkAsTarget() throws {
+        let storageText = Self.navigationDeleteFixture(for: "horizontalRule")
+        let nsText = storageText as NSString
+        let targetCluster = "[[Lifecycle Wiki|lifecycle-wiki]]\n***\n<!-- navigation-target:horizontalRule:6 -->"
+        let clusterRange = nsText.range(of: targetCluster)
+        try #require(clusterRange.location != NSNotFound)
+
+        let tokens = MarkdownParsedDocument.parse(storageText).tokens
+        let rule = try #require(tokens.last { token in
+            token.kind == .horizontalRule && NSLocationInRange(token.range.location, clusterRange)
+        })
+
+        #expect(nsText.substring(with: rule.range) == "***")
+        #expect(!tokens.contains { token in
+            token.kind == .heading && NSIntersectionRange(token.range, clusterRange).length > 0
+        })
+    }
+
+    private static func navigationDeleteFixture(for identifier: String) -> String {
+        let testSource = navigationSource(for: identifier)
+        return navigationIdentifiers
+            .filter { $0 != identifier }
+            .enumerated()
+            .map { index, otherIdentifier in
+                """
+                \(navigationSource(for: otherIdentifier))
+                \(testSource)
+                <!-- navigation-target:\(identifier):\(index) -->
+                """
+            }
+            .joined(separator: "\n\n")
+    }
+
+    private static let navigationIdentifiers = [
+        "heading1",
+        "heading2",
+        "bold",
+        "italic",
+        "strikethrough",
+        "link",
+        "wikiLink",
+        "inlineCode",
+        "codeBlock",
+        "blockquote",
+        "unorderedList",
+        "orderedList",
+        "taskList",
+        "table",
+        "image",
+        "horizontalRule",
+        "mermaid"
+    ]
+
+    private static func navigationSource(for identifier: String) -> String {
+        switch identifier {
+        case "heading1":
+            return "# Lifecycle H1 Heading"
+        case "heading2":
+            return "## Lifecycle H2 Heading"
+        case "bold":
+            return "**Lifecycle bold**"
+        case "italic":
+            return "*Lifecycle italic*"
+        case "strikethrough":
+            return "~~Lifecycle strikethrough~~"
+        case "link":
+            return "[Lifecycle link](https://example.com/lifecycle)"
+        case "wikiLink":
+            return "[[Lifecycle Wiki|lifecycle-wiki]]"
+        case "inlineCode":
+            return "Inline `lifecycleCode()` text"
+        case "codeBlock":
+            return """
+            ```swift
+            let lifecycle = "code block"
+            print(lifecycle)
+            ```
+            """
+        case "blockquote":
+            return "> Lifecycle blockquote"
+        case "unorderedList":
+            return """
+            + Lifecycle unordered
+              * Lifecycle nested unordered
+            """
+        case "orderedList":
+            return """
+            7. Lifecycle ordered first
+            1. Lifecycle ordered second
+            """
+        case "taskList":
+            return "- [ ] Lifecycle task"
+        case "table":
+            return """
+            | Option | Value |
+            | :----- | ----: |
+            | data | 42 |
+            | engine | 108 |
+            """
+        case "image":
+            return "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
+        case "horizontalRule":
+            return "***"
+        case "mermaid":
+            return """
+            ```mermaid
+            graph TD
+              A[Lifecycle] --> B[Mermaid]
+            ```
+            """
+        default:
+            fatalError("Unknown navigation source \(identifier)")
+        }
     }
 }
 

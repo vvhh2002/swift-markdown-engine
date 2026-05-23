@@ -225,7 +225,7 @@ public extension MarkdownMarkupKind {
     var isSourceRevealBlockWhenActive: Bool {
         switch self {
         case .heading, .yamlFrontMatter, .tocMarker, .pageBreak, .blockQuote, .callout, .thematicBreak,
-             .htmlBlock, .codeBlock, .mermaidBlock, .listItem:
+             .htmlBlock, .codeBlock, .mermaidBlock, .listItem, .latexBlock:
             return true
         default:
             return false
@@ -236,7 +236,7 @@ public extension MarkdownMarkupKind {
         switch self {
         case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
              .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
-             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode:
+             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .latexInline:
             return true
         default:
             return false

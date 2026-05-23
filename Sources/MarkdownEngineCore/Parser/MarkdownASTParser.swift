@@ -129,7 +129,7 @@ enum MarkdownASTParser {
         options: [.anchorsMatchLines]
     )
     private static let codeBlockRegex = try! NSRegularExpression(
-        pattern: #"^```[ \t]*([A-Za-z0-9_+#.-]*?)[ \t]*\r?\n((?:(?!^```[^\r\n]*$)[\s\S])*?)^(```)[^\r\n]*$"#,
+        pattern: #"^```[ \t]*([A-Za-z0-9_+#.-]*?)[ \t]*\r?\n((?:(?!^```[ \t]*$)[\s\S])*?)^(```)[ \t]*$"#,
         options: [.anchorsMatchLines]
     )
     private static let inlineCodeRegex = try! NSRegularExpression(
@@ -2103,14 +2103,10 @@ enum MarkdownASTParser {
 
     private static func splitTableCells(_ line: String) -> [String]? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("|") else { return nil }
+        guard trimmed.hasPrefix("|"), trimmed.hasSuffix("|") else { return nil }
         var body = trimmed
-        if body.hasPrefix("|") {
-            body.removeFirst()
-        }
-        if body.hasSuffix("|") {
-            body.removeLast()
-        }
+        body.removeFirst()
+        body.removeLast()
         return body
             .split(separator: "|", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

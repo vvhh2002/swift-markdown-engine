@@ -204,16 +204,31 @@ extension NativeTextView {
         let selection = CaretRevealPlanner.clampedRange(range, documentLength: documentLength)
         let queryRange = CaretRevealPlanner.queryRange(for: selection, documentLength: documentLength)
         ensureLayoutForCaretCentering(queryRange)
+        recalcOverscroll(for: scrollView, targetWidth: frame.size.width, debugTag: "reveal")
 
         let lineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: bridge)
         var caretRect = bridge.boundingRect(forCharacterRange: queryRange, in: textContainer)
-        if caretRect.isNull || caretRect.isInfinite || !caretRect.midY.isFinite {
-            caretRect = CGRect(
-                x: 0,
-                y: textContainerInset.height,
-                width: 1,
-                height: lineHeight
+        if displayRangeContainsObjectReplacement(queryRange),
+           let estimatedRect = estimatedContentRect(
+            for: queryRange,
+            lineHeight: lineHeight,
+            using: bridge,
+            usesCurrentParagraph: false
+           ) {
+            caretRect = estimatedRect
+        } else if caretRect.isNull || caretRect.isInfinite || !caretRect.midY.isFinite {
+            caretRect = estimatedContentRect(
+                for: queryRange,
+                lineHeight: lineHeight,
+                using: bridge,
+                usesCurrentParagraph: true
             )
+                ?? CGRect(
+                    x: 0,
+                    y: textContainerInset.height,
+                    width: 1,
+                    height: lineHeight
+                )
         }
         caretRect.origin.x += textContainerOrigin.x
         caretRect.origin.y += textContainerOrigin.y
@@ -319,6 +334,128 @@ extension NativeTextView {
         }
         guard let textRange = NSTextRange(location: start, end: end) else { return }
         textLayoutManager.ensureLayout(for: textRange)
+    }
+
+    private func estimatedContentRect(
+        for range: NSRange,
+        lineHeight: CGFloat,
+        using bridge: LayoutBridge,
+        usesCurrentParagraph: Bool
+    ) -> CGRect? {
+        let nsText = string as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        guard fullRange.length > 0 else { return nil }
+        let location = min(max(range.location, 0), fullRange.length - 1)
+        let length = min(max(range.length, 0), fullRange.length - location)
+        let paragraphRange = nsText.paragraphRange(for: NSRange(location: location, length: length))
+        let safeParagraphRange = NSIntersectionRange(paragraphRange, fullRange)
+
+        if usesCurrentParagraph,
+           let rect = usableContentRect(for: safeParagraphRange, using: bridge) {
+            return rect
+        }
+
+        let previousRect = nearestUsableParagraphContentRect(
+            before: safeParagraphRange.location,
+            in: nsText,
+            fullRange: fullRange,
+            using: bridge
+        )
+        let nextRect = nearestUsableParagraphContentRect(
+            after: NSMaxRange(safeParagraphRange),
+            in: nsText,
+            fullRange: fullRange,
+            using: bridge
+        )
+
+        let y: CGFloat
+        switch (previousRect, nextRect) {
+        case let (previous?, next?) where next.minY > previous.maxY:
+            y = previous.maxY + ((next.minY - previous.maxY - lineHeight) / 2)
+        case let (previous?, _):
+            y = previous.maxY + lineHeight * 0.6
+        case let (_, next?):
+            y = max(0, next.minY - lineHeight * 1.6)
+        default:
+            let prefix = nsText.substring(with: NSRange(location: 0, length: safeParagraphRange.location))
+            y = CGFloat(prefix.filter { $0 == "\n" }.count) * lineHeight
+        }
+
+        return CGRect(
+            x: 0,
+            y: max(0, y),
+            width: max(1, textContainer?.size.width ?? bounds.width),
+            height: lineHeight
+        )
+    }
+
+    private func nearestUsableParagraphContentRect(
+        before location: Int,
+        in text: NSString,
+        fullRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+        while cursor > fullRange.location {
+            let paragraphRange = text.paragraphRange(for: NSRange(location: cursor - 1, length: 0))
+            cursor = paragraphRange.location
+            guard paragraphHasVisibleContent(paragraphRange, in: text),
+                  let rect = usableContentRect(for: paragraphRange, using: bridge) else {
+                continue
+            }
+            return rect
+        }
+        return nil
+    }
+
+    private func nearestUsableParagraphContentRect(
+        after location: Int,
+        in text: NSString,
+        fullRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        var cursor = min(max(location, fullRange.location), NSMaxRange(fullRange))
+        while cursor < NSMaxRange(fullRange) {
+            let paragraphRange = text.paragraphRange(for: NSRange(location: cursor, length: 0))
+            cursor = max(NSMaxRange(paragraphRange), cursor + 1)
+            guard paragraphHasVisibleContent(paragraphRange, in: text),
+                  let rect = usableContentRect(for: paragraphRange, using: bridge) else {
+                continue
+            }
+            return rect
+        }
+        return nil
+    }
+
+    private func paragraphHasVisibleContent(_ range: NSRange, in text: NSString) -> Bool {
+        let fullRange = NSRange(location: 0, length: text.length)
+        let safeRange = NSIntersectionRange(range, fullRange)
+        guard safeRange.length > 0 else { return false }
+        return !text.substring(with: safeRange).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func usableContentRect(for range: NSRange, using bridge: LayoutBridge) -> CGRect? {
+        let fullRange = NSRange(location: 0, length: (string as NSString).length)
+        let safeRange = NSIntersectionRange(range, fullRange)
+        guard safeRange.length > 0,
+              let rect = bridge.contentRect(for: safeRange),
+              rect.origin.x.isFinite,
+              rect.origin.y.isFinite,
+              rect.width.isFinite,
+              rect.height.isFinite,
+              rect.width > 0,
+              rect.height > 0 else {
+            return nil
+        }
+        return rect
+    }
+
+    private func displayRangeContainsObjectReplacement(_ range: NSRange) -> Bool {
+        let nsText = string as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        let safeRange = NSIntersectionRange(range, fullRange)
+        guard safeRange.length > 0 else { return false }
+        return nsText.substring(with: safeRange).contains(MarkdownDisplayService.objectReplacementCharacter)
     }
 
     /// Force TextKit 2 to lay out all fragments within the current visible rect.

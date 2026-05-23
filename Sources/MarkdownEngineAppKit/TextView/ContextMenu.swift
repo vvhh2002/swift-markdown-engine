@@ -453,6 +453,7 @@ extension NativeTextViewWrapper.Coordinator {
         userInfo: [AnyHashable: Any]? = nil
     ) -> Bool {
         guard let tv = textView else { return false }
+        selectionEntryOrigin = .explicitCommand
         if command == .showSource {
             return activateWYSIWYGTableSourceForEditing(in: tv)
         }

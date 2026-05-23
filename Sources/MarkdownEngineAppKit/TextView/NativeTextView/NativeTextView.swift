@@ -51,6 +51,8 @@ final class NativeTextView: NSTextView {
 
     // MARK: Drag-select state
     var dragStartMouseScreenLoc: NSPoint?
+    var lastPointerActivationDetail: String?
+    private var syntheticMarkedTextRange: NSRange?
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -68,6 +70,17 @@ final class NativeTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .keyboard
+        if isPlainDeleteBackwardKey(event),
+           let coordinator = delegate as? NativeTextViewCoordinator,
+           coordinator.textView(self, doCommandBy: #selector(NSResponder.deleteBackward(_:))) {
+            return
+        }
+        if isPlainReturnKey(event),
+           let coordinator = delegate as? NativeTextViewCoordinator,
+           coordinator.handleNewlineCommand(in: self) {
+            return
+        }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "a" {
             selectAll(nil)
@@ -78,6 +91,11 @@ final class NativeTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "v" {
+            paste(nil)
+            return true
+        }
         if modifiers == .command,
            event.charactersIgnoringModifiers?.lowercased() == "z",
            performCoreUndo?() == true {
@@ -104,6 +122,18 @@ final class NativeTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
+    private func isPlainReturnKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard modifiers.isEmpty else { return false }
+        let input = event.charactersIgnoringModifiers
+        return event.keyCode == 36 || event.keyCode == 76 || input == "\r" || input == "\n"
+    }
+
+    private func isPlainDeleteBackwardKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        return modifiers.isEmpty && event.keyCode == 51
+    }
+
     private func isTableRowInsertionShortcut(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let usesCommandOrControl = modifiers == .command || modifiers == .control
@@ -122,6 +152,7 @@ final class NativeTextView: NSTextView {
 
     // AppKit skips textDidChange for setMarkedText, so markdown attrs (heading font, code-block bg) don't reach the marked range — restyle the affected paragraph to fix it.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        clearSyntheticMarkedTextRange()
         if isUnsafeRange(replacementRange) {
             insertTextWithoutAppKitUndoCoalescing(string, replacementRange: sanitizedReplacementRange(replacementRange))
             return
@@ -154,6 +185,7 @@ final class NativeTextView: NSTextView {
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        clearSyntheticMarkedTextRange()
         let effectiveRange = effectiveInsertionRange(replacementRange)
         if applyWYSIWYGSourceRevealInsertion(insertString, replacementRange: effectiveRange) {
             return
@@ -174,6 +206,7 @@ final class NativeTextView: NSTextView {
 
     override func unmarkText() {
         let marked = markedRange()
+        clearSyntheticMarkedTextRange()
         if marked.location != NSNotFound, isUnsafeRange(marked) {
             return
         }
@@ -181,6 +214,35 @@ final class NativeTextView: NSTextView {
         if let coord = delegate as? NativeTextViewCoordinator {
             coord.editorSession.dispatch(.clearComposition)
         }
+    }
+
+    override func hasMarkedText() -> Bool {
+        if let range = syntheticMarkedTextRange,
+           range.location != NSNotFound,
+           range.length > 0 {
+            return true
+        }
+        return super.hasMarkedText()
+    }
+
+    override func markedRange() -> NSRange {
+        if let range = syntheticMarkedTextRange {
+            return range
+        }
+        return super.markedRange()
+    }
+
+    func installSyntheticMarkedTextRange(_ range: NSRange) {
+        guard let safeRange = sanitizedRange(range, textLength: currentTextLength()),
+              safeRange.length > 0 else {
+            syntheticMarkedTextRange = nil
+            return
+        }
+        syntheticMarkedTextRange = safeRange
+    }
+
+    func clearSyntheticMarkedTextRange() {
+        syntheticMarkedTextRange = nil
     }
 
     override func attributedSubstring(
@@ -314,61 +376,44 @@ final class NativeTextView: NSTextView {
 
     private func applyWYSIWYGSourceRevealInsertion(_ insertString: Any, replacementRange: NSRange) -> Bool {
         guard configuration.editingMode == .wysiwyg,
-              let coordinator = delegate as? NativeTextViewCoordinator,
+              let coordinator = delegate as? NativeTextViewCoordinator else {
+            return false
+        }
+        coordinator.synchronizeVisibleSourceRevealTextIfNeeded(
+            self,
+            touchedDisplayRange: replacementRange
+        )
+        guard
               let displayState = coordinator.displayState,
               displayState.mode == .wysiwyg,
-              displayRangeIsInsideActiveSourceReveal(
+              coordinator.displayRangeTouchesActiveSourceReveal(
                   replacementRange,
-                  displayState: displayState,
-                  coordinator: coordinator
+                  displayState: displayState
               ) else {
             return false
         }
 
         let replacement = replacementString(from: insertString)
-        if coordinator.textView(self, shouldChangeTextIn: replacementRange, replacementString: replacement) == false {
-            return true
-        }
-
         let storageRange = displayState.storageRange(forDisplayRange: replacementRange)
-        let insertedLength = (replacement as NSString).length
+        let storageEdit = MarkdownTypingRules.edit(
+            for: displayState.storage,
+            affectedRange: storageRange,
+            replacement: replacement,
+            configuration: coordinator.configuration.coreConfiguration,
+            horizontalRuleFillColumnCount: coordinator.horizontalRuleFillColumnCount(for: self)
+        ) ?? MarkdownTextEdit(
+            range: storageRange,
+            replacement: replacement,
+            selectedRange: NSRange(location: storageRange.location + (replacement as NSString).length, length: 0)
+        )
         return coordinator.applyWYSIWYGStorageEdit(
-            MarkdownTextEdit(
-                range: storageRange,
-                replacement: replacement,
-                selectedRange: NSRange(location: storageRange.location + insertedLength, length: 0)
-            ),
+            storageEdit,
             to: self,
             checksShouldChange: false,
             actionName: "Insert Text",
-            reassertSelectionAsync: true
+            reassertSelectionAsync: true,
+            preservesTouchedSourceReveal: true
         )
-    }
-
-    private func displayRangeIsInsideActiveSourceReveal(
-        _ displayRange: NSRange,
-        displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
-    ) -> Bool {
-        let activeTokens = displayState.activeTokenIndices.union(coordinator.activeTokenIndices)
-        guard !activeTokens.isEmpty else { return false }
-
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
-        return parsed.markup.descendants(includingSelf: true).contains { node in
-            guard node.isSourceRevealWhenActive,
-                  let tokenIndex = node.tokenIndex,
-                  activeTokens.contains(tokenIndex),
-                  let nodeDisplayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
-                return false
-            }
-
-            if displayRange.length == 0 {
-                return displayRange.location >= nodeDisplayRange.location
-                    && displayRange.location <= NSMaxRange(nodeDisplayRange)
-            }
-
-            return NSIntersectionRange(displayRange, nodeDisplayRange).length > 0
-        }
     }
 
     private func replacementString(from insertString: Any) -> String {

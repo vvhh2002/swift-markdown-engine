@@ -112,13 +112,15 @@ public enum MarkdownElementOverlayCoordinator {
                 return nil
             }
 
+            let prefersPreciseRangeRect = node.isSourceRevealInlineWhenActive
             let textRect = viewRect(
                 for: safeDisplayRange,
                 node: node,
                 displayText: nsDisplay,
                 layoutBridge: layoutBridge,
                 options: options,
-                expandsBlockHitArea: false
+                expandsBlockHitArea: false,
+                prefersPreciseRangeRect: prefersPreciseRangeRect
             )
             guard var boxRect = viewRect(
                 for: safeDisplayRange,
@@ -126,7 +128,8 @@ public enum MarkdownElementOverlayCoordinator {
                 displayText: nsDisplay,
                 layoutBridge: layoutBridge,
                 options: options,
-                expandsBlockHitArea: options.expandsBlockHitArea
+                expandsBlockHitArea: options.expandsBlockHitArea,
+                prefersPreciseRangeRect: prefersPreciseRangeRect
             ) else {
                 return nil
             }
@@ -211,15 +214,26 @@ public enum MarkdownElementOverlayCoordinator {
         displayText: NSString,
         layoutBridge: MarkdownTextLayoutBridge,
         options: MarkdownElementOverlayOptions,
-        expandsBlockHitArea: Bool
+        expandsBlockHitArea: Bool,
+        prefersPreciseRangeRect: Bool
     ) -> CGRect? {
         let queryRange = displayRange.length > 0
             ? displayRange
             : NSRange(location: displayRange.location, length: 0)
-        var rect = contentRect(for: queryRange, layoutBridge: layoutBridge, options: options) ?? .zero
+        var rect = contentRect(
+            for: queryRange,
+            layoutBridge: layoutBridge,
+            options: options,
+            prefersPreciseRangeRect: prefersPreciseRangeRect
+        ) ?? .zero
         if !isUsable(rect), displayRange.length > 0 {
             let paragraphRange = displayText.paragraphRange(for: displayRange)
-            rect = contentRect(for: paragraphRange, layoutBridge: layoutBridge, options: options) ?? .zero
+            rect = contentRect(
+                for: paragraphRange,
+                layoutBridge: layoutBridge,
+                options: options,
+                prefersPreciseRangeRect: false
+            ) ?? .zero
         }
         if !isUsable(rect), node.kind == .thematicBreak {
             rect = estimatedSourceBlockLineRect(
@@ -245,9 +259,12 @@ public enum MarkdownElementOverlayCoordinator {
     private static func contentRect(
         for range: NSRange,
         layoutBridge: MarkdownTextLayoutBridge,
-        options: MarkdownElementOverlayOptions
+        options: MarkdownElementOverlayOptions,
+        prefersPreciseRangeRect: Bool
     ) -> CGRect? {
-        guard var rect = layoutBridge.contentRect(for: range),
+        let preciseRect = layoutBridge.contentRect(for: range)
+        let lineRect = lineFragmentUnionRect(for: range, layoutBridge: layoutBridge)
+        guard var rect = (prefersPreciseRangeRect ? (preciseRect ?? lineRect) : (lineRect ?? preciseRect)),
               isUsable(rect) else {
             return nil
         }
@@ -256,6 +273,22 @@ public enum MarkdownElementOverlayCoordinator {
             contentToViewOffset: options.contentToViewOffset
         )
         return rect
+    }
+
+    private static func lineFragmentUnionRect(
+        for range: NSRange,
+        layoutBridge: MarkdownTextLayoutBridge
+    ) -> CGRect? {
+        let rects = layoutBridge.lineFragments(for: range)
+            .map(\.usedRect)
+            .filter(isUsable)
+        guard var union = rects.first else {
+            return nil
+        }
+        for rect in rects.dropFirst() {
+            union = union.union(rect)
+        }
+        return union
     }
 
     private static func estimatedSourceBlockLineRect(
@@ -268,7 +301,12 @@ public enum MarkdownElementOverlayCoordinator {
         guard let paragraphRange = clampedParagraphRange(containing: displayRange, in: displayText) else {
             return nil
         }
-        if let paragraphRect = contentRect(for: paragraphRange, layoutBridge: layoutBridge, options: options),
+        if let paragraphRect = contentRect(
+            for: paragraphRange,
+            layoutBridge: layoutBridge,
+            options: options,
+            prefersPreciseRangeRect: false
+        ),
            isUsable(paragraphRect) {
             return paragraphRect
         }
@@ -303,9 +341,10 @@ public enum MarkdownElementOverlayCoordinator {
             y = options.contentToViewOffset.y + CGFloat(lineIndex) * options.lineHeight
         }
 
+        let originY = options.clampOriginToZero ? max(0, y) : y
         return CGRect(
             x: options.blockOriginX,
-            y: max(0, y),
+            y: originY,
             width: options.blockWidth,
             height: options.lineHeight
         )
@@ -326,7 +365,12 @@ public enum MarkdownElementOverlayCoordinator {
                   paragraphHasVisibleContent(paragraphRange, in: displayText) else {
                 continue
             }
-            if let rect = contentRect(for: paragraphRange, layoutBridge: layoutBridge, options: options),
+            if let rect = contentRect(
+                for: paragraphRange,
+                layoutBridge: layoutBridge,
+                options: options,
+                prefersPreciseRangeRect: false
+            ),
                isUsable(rect) {
                 return rect
             }
@@ -349,7 +393,12 @@ public enum MarkdownElementOverlayCoordinator {
                   paragraphHasVisibleContent(paragraphRange, in: displayText) else {
                 continue
             }
-            if let rect = contentRect(for: paragraphRange, layoutBridge: layoutBridge, options: options),
+            if let rect = contentRect(
+                for: paragraphRange,
+                layoutBridge: layoutBridge,
+                options: options,
+                prefersPreciseRangeRect: false
+            ),
                isUsable(rect) {
                 return rect
             }

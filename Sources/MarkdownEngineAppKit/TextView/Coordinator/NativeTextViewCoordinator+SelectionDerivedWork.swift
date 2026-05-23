@@ -304,6 +304,9 @@ extension NativeTextViewCoordinator {
         ) else {
             return nil
         }
+        if tableSourceRevealIsVisible(for: context.tableRange, displayState: displayState, document: document) {
+            return nil
+        }
         if tableSourcePreviewIsVisible(for: context.tableRange, displayState: displayState) {
             return nil
         }
@@ -321,6 +324,28 @@ extension NativeTextViewCoordinator {
             displayRange: displayRange,
             context: context
         )
+    }
+
+    private static func tableSourceRevealIsVisible(
+        for tableRange: NSRange,
+        displayState: MarkdownDisplayState?,
+        document: MarkdownParsedDocument
+    ) -> Bool {
+        guard let displayState,
+              displayState.mode == .wysiwyg else {
+            return false
+        }
+        guard !displayState.sourceRevealTokenIndices.isEmpty else {
+            return false
+        }
+        return document.markup.descendants(includingSelf: true).contains { node in
+            guard case .table = node.kind,
+                  node.range == tableRange,
+                  let tokenIndex = node.tokenIndex else {
+                return false
+            }
+            return displayState.sourceRevealTokenIndices.contains(tokenIndex)
+        }
     }
 
     private static func tableSourcePreviewIsVisible(

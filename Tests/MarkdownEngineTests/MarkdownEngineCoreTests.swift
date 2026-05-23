@@ -229,6 +229,42 @@ struct MarkdownEngineCoreTests {
         #expect(blockquote.textRect != nil)
     }
 
+    @Test func elementOverlayCoordinatorUsesPreciseInlineTextRects() throws {
+        let storage = "Inline `lifecycleCode()` text"
+        let state = MarkdownDisplayService.makeDisplayState(from: storage, mode: .wysiwyg)
+        let document = MarkdownParsedDocument.parse(storage)
+        let inlineToken = try #require(document.tokens.first { $0.kind == .inlineCode })
+        let displayRange = try #require(state.mergedDisplayRange(intersectingStorageRange: inlineToken.range))
+        let fullDisplayRange = NSRange(location: 0, length: (state.display as NSString).length)
+        let inlineRect = CGRect(x: 74, y: 20, width: 118, height: 24)
+        let lineRect = CGRect(x: 10, y: 20, width: 220, height: 24)
+        let bridge = FixedLayoutBridge(
+            documentLength: fullDisplayRange.length,
+            contentRects: [
+                displayRange: inlineRect,
+                fullDisplayRange: lineRect
+            ],
+            lineFragmentRects: [fullDisplayRange: lineRect]
+        )
+
+        let boxes = MarkdownElementOverlayCoordinator.renderedElementBoxes(
+            displayState: state,
+            document: document,
+            layoutBridge: bridge,
+            options: MarkdownElementOverlayOptions(
+                contentToViewOffset: .zero,
+                blockOriginX: 4,
+                blockWidth: 200,
+                lineHeight: 20,
+                includeTextRect: true
+            )
+        )
+
+        let inlineCode = try #require(boxes.first { $0.kind == "inlineCode" })
+        #expect(inlineCode.textRect == inlineRect)
+        #expect(inlineCode.boxRect.width < lineRect.width)
+    }
+
     @Test func elementOverlayCoordinatorKeepsRenderedTableBoxesWithoutSourceReveal() throws {
         let storage = """
         | Name | Count |
@@ -472,6 +508,7 @@ struct MarkdownEngineCoreTests {
         #expect(!MarkdownMarkupKind.strong.isSourceRevealBlockWhenActive)
         #expect(!MarkdownMarkupKind.image.isSourceRevealBlockWhenActive)
         #expect(!MarkdownMarkupKind.latexInline.isSourceRevealBlockWhenActive)
+        #expect(MarkdownMarkupKind.latexBlock.isSourceRevealBlockWhenActive)
     }
 
     @Test func markupKindsDeclareSourceRevealInlineNodes() {
@@ -489,9 +526,9 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownMarkupKind.image.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.imageEmbed.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.inlineCode.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.latexInline.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.strong.isSourceRevealWhenActive)
         #expect(MarkdownMarkupKind.heading(level: 1).isSourceRevealWhenActive)
-        #expect(!MarkdownMarkupKind.latexInline.isSourceRevealInlineWhenActive)
     }
 
     @Test func tokenizerParsesStandardMarkdownImagesAndReferenceDefinitions() throws {
@@ -615,6 +652,25 @@ struct MarkdownEngineCoreTests {
 
         #expect(rules.count == 3)
         #expect(rules.map(\.range.location) == [0, 4, 10])
+    }
+
+    @Test func parserKeepsAsteriskHorizontalRuleAfterInlineLineAsThematicBreak() throws {
+        let text = """
+        [[Lifecycle Wiki|lifecycle-wiki]]
+        ***
+        """
+        let parsed = MarkdownParsedDocument.parse(text)
+        let rule = try #require(parsed.tokens.first { $0.kind == .horizontalRule })
+        let nodes = parsed.markup.descendants(includingSelf: true)
+        let nsText = text as NSString
+
+        #expect(nsText.substring(with: rule.range) == "***")
+        #expect(nodes.contains { $0.kind == .paragraph })
+        #expect(nodes.contains { $0.kind == .thematicBreak })
+        #expect(!nodes.contains { node in
+            if case .heading = node.kind { return true }
+            return false
+        })
     }
 
     @Test func tokenizerParsesBlockQuotesOutsideCodeBlocks() throws {
@@ -789,15 +845,7 @@ struct MarkdownEngineCoreTests {
         Content from cell 1 | Content from cell 2
         Content in the first column | Content in the second column
         """
-        let noLeadingToken = try #require(MarkdownTokenizer.parseTokens(in: noLeadingPipe).first { $0.kind == .table })
-        let noLeadingStructure = try #require(MarkdownTokenizer.tableStructure(from: noLeadingToken, in: noLeadingPipe))
-        let noLeadingText = noLeadingPipe as NSString
-
-        #expect(noLeadingStructure.columns.map(\.alignment) == [.none, .none])
-        #expect(noLeadingStructure.rows.count == 3)
-        #expect(noLeadingStructure.rows.allSatisfy { $0.cells.count == 2 })
-        #expect(noLeadingText.substring(with: noLeadingStructure.rows[0].cells[0].contentRange) == "First Header")
-        #expect(noLeadingText.substring(with: noLeadingStructure.rows[2].cells[1].contentRange) == "Content in the second column")
+        #expect(!MarkdownTokenizer.parseTokens(in: noLeadingPipe).contains { $0.kind == .table })
 
         let mixedAlignment = """
         | Default | Left  | Right | Center |
@@ -1482,6 +1530,53 @@ struct MarkdownEngineCoreTests {
         #expect(sourceRevealed.display.contains("| :--- | ----: |"))
     }
 
+    @Test func wysiwygSourceRevealStylePlanRemovesTableSemanticsWithoutSourcePreview() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let tableToken = try #require(tokens.first { $0.kind == .table })
+        let tableIndex = try #require(tokens.firstIndex { $0.kind == .table })
+        let configuration = MarkdownCoreConfiguration(
+            editingMode: .wysiwyg,
+            sourcePreviews: .disabled
+        )
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .wysiwyg,
+            sourceRevealTokenIndices: [tableIndex],
+            configuration: configuration
+        )
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            tokens: tokens,
+            configuration: configuration
+        )
+        let sourceDisplayRanges = state.displayRanges(intersectingStorageRange: tableToken.range)
+
+        #expect(plans.contains { plan in
+            sourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            } && plan.styles.contains(.font(.code))
+        })
+        #expect(plans.contains { plan in
+            sourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            } && plan.styles.contains(.codeBlockBackground)
+                && plan.styles.contains(.paragraph(.codeBlock))
+        })
+        #expect(!plans.contains { plan in
+            sourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            } && plan.styles.contains {
+                if case .table = $0 { return true }
+                return false
+            }
+        })
+    }
+
     @Test func wysiwygDisplayStateShowsActiveMermaidSource() throws {
         let text = """
         ```mermaid
@@ -1663,7 +1758,7 @@ struct MarkdownEngineCoreTests {
         ) == NSRange(location: NSMaxRange(previewSegment.displayRange), length: 0))
     }
 
-    @Test func sourcePreviewDisplayStateWorksForExplicitWysiwygSourceReveal() throws {
+    @Test func wysiwygSourceRevealDoesNotShowSourcePreview() throws {
         let text = """
         | A | B |
         |---|---|
@@ -1681,31 +1776,27 @@ struct MarkdownEngineCoreTests {
             sourceRevealTokenIndices: [tableIndex],
             configuration: configuration
         )
-        let previewSegment = try #require(state.segments.first { segment in
-            if case .sourcePreview = segment.kind { return true }
-            return false
-        })
         let plans = MarkdownStylePlanner.makePlan(
             displayState: state,
             tokens: tokens,
             configuration: configuration
         )
 
-        #expect(state.display.hasPrefix("Preview\n\tA\tB\n\t1\t2\n\n| A | B |"))
-        #expect(state.storageRange(forDisplayRange: previewSegment.displayRange) == NSRange(location: 0, length: 0))
-        #expect(plans.contains {
-            $0.range.location > previewSegment.displayRange.location && $0.styles.contains(.table(.table))
-        })
-        #expect(plans.contains {
-            $0.range.location >= previewSegment.displayRange.location && $0.styles.contains { style in
+        #expect(state.display.hasPrefix("| A | B |"))
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
+        #expect(!plans.contains {
+            $0.styles.contains { style in
                 if case .imageAttachment(.sourcePreviewLabel("Preview")) = style { return true }
                 return false
             }
         })
         #expect(plans.contains {
-            $0.styles.contains(.font(.code))
-                && $0.styles.contains(.codeBlockBackground)
+            $0.styles.contains(.codeBlockBackground)
                 && $0.styles.contains(.paragraph(.codeBlock))
+        })
+        #expect(plans.contains {
+            $0.styles.contains(.font(.code))
         })
         let sourceDisplayRanges = state.displayRanges(intersectingStorageRange: tokens[tableIndex].range)
         #expect(!plans.contains { plan in
@@ -1716,6 +1807,63 @@ struct MarkdownEngineCoreTests {
                 return false
             }
         })
+    }
+
+    @Test func sourcePreviewDisplayStateCanSuppressExplicitWysiwygSourceRevealPreview() throws {
+        let cases: [(text: String, kind: MarkdownTokenKind, sourceProbe: String)] = [
+            (
+                """
+                | A | B |
+                |---|---|
+                | 1 | 2 |
+                """,
+                .table,
+                "| A | B |"
+            ),
+            (
+                "![Alt](https://example.com/image.png)",
+                .image,
+                "![Alt](https://example.com/image.png)"
+            ),
+            (
+                """
+                ```swift
+                let value = 1
+                ```
+                """,
+                .codeBlock,
+                "```swift"
+            ),
+            (
+                """
+                ```mermaid
+                graph TD
+                ```
+                """,
+                .mermaidBlock,
+                "```mermaid"
+            )
+        ]
+        let configuration = MarkdownCoreConfiguration(
+            editingMode: .wysiwyg,
+            sourcePreviews: .all
+        )
+
+        for item in cases {
+            let tokens = MarkdownTokenizer.parseTokens(in: item.text)
+            let tokenIndex = try #require(tokens.firstIndex { $0.kind == item.kind })
+            let state = MarkdownDisplayService.makeDisplayState(
+                from: item.text,
+                mode: .wysiwyg,
+                sourceRevealTokenIndices: [tokenIndex],
+                sourcePreviewSuppressedTokenIndices: [tokenIndex],
+                configuration: configuration
+            )
+
+            #expect(state.display.contains(item.sourceProbe))
+            #expect(!state.containsSourcePreviews)
+            #expect(state.sourcePreviewRequests.isEmpty)
+        }
     }
 
     @Test func sourcePreviewStylePlanKeepsTableSourceCodeStyledWithoutTableSemantics() throws {
@@ -2433,19 +2581,39 @@ struct MarkdownEngineCoreTests {
         let taskRange = nsText.range(of: "- [x] Done")
         let tableRange = nsText.range(of: "| Name | Count |")
 
-        for range in [headingRange, taskRange] {
-            #expect(plans.contains {
-                NSIntersectionRange($0.range, range).length > 0
-                    && $0.styles.contains(.codeBlockBackground)
-                    && $0.styles.contains(.paragraph(.codeBlock))
-                    && $0.styles.contains(.spellingSuppressed)
-            })
-            #expect(plans.contains {
-                NSIntersectionRange($0.range, range).length > 0
-                    && $0.styles.contains(.font(.code))
-                    && $0.styles.contains(.spellingSuppressed)
-            })
-        }
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && $0.styles.contains(.paragraph(.heading(level: 1)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && $0.styles.contains(.font(.heading(level: 1)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            $0.range == NSRange(location: headingRange.location, length: 1)
+                && $0.styles.contains(.headingMarker)
+                && $0.styles.contains(.font(.heading(level: 1)))
+        })
+        #expect(!plans.contains {
+            NSIntersectionRange($0.range, headingRange).length > 0
+                && ($0.styles.contains(.font(.code))
+                    || $0.styles.contains(.paragraph(.codeBlock))
+                    || $0.styles.contains(.codeBlockBackground))
+        })
+
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, taskRange).length > 0
+                && $0.styles.contains(.codeBlockBackground)
+                && $0.styles.contains(.paragraph(.codeBlock))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, taskRange).length > 0
+                && $0.styles.contains(.font(.code))
+                && $0.styles.contains(.spellingSuppressed)
+        })
 
         #expect(!plans.flatMap(\.styles).contains(.imageAttachment(.taskCheckbox(checked: true))))
         #expect(plans.contains {
@@ -4451,6 +4619,86 @@ struct MarkdownEngineCoreTests {
         #expect(nodes.contains { $0.kind == .linkReferenceDefinition(id: "id") })
     }
 
+    @Test func parserRequiresStrictLineLevelCodeFenceClosing() throws {
+        let invalid = """
+        ```
+        test
+        ```test1
+        """
+        let invalidDocument = MarkdownParsedDocument.parse(invalid)
+
+        #expect(!invalidDocument.tokens.contains { $0.kind == .codeBlock })
+        #expect(!invalidDocument.markup.descendants(includingSelf: true).contains {
+            if case .codeBlock = $0.kind { return true }
+            return false
+        })
+
+        let valid = """
+        ```
+        test
+        ```
+        test1
+        """
+        let validDocument = MarkdownParsedDocument.parse(valid)
+        let codeToken = try #require(validDocument.tokens.first { $0.kind == .codeBlock })
+        let nsValid = valid as NSString
+
+        #expect(nsValid.substring(with: codeToken.contentRange) == "test\n")
+        #expect(validDocument.markup.children.contains { $0.kind == .paragraph })
+    }
+
+    @Test func parserRequiresStrictLineLevelTableStructure() throws {
+        let invalidDelimiter = """
+        | Name | Count |
+        | --- | nope |
+        | A | 1 |
+        """
+        let headerOnly = """
+        | Name | Count |
+        A plain line
+        """
+        let valid = """
+        | Name | Count |
+        | --- | ---: |
+        | A | 1 |
+        """
+
+        #expect(!MarkdownParsedDocument.parse(invalidDelimiter).tokens.contains { $0.kind == .table })
+        #expect(!MarkdownParsedDocument.parse(headerOnly).tokens.contains { $0.kind == .table })
+
+        let validDocument = MarkdownParsedDocument.parse(valid)
+        let tableToken = try #require(validDocument.tokens.first { $0.kind == .table })
+        let nsValid = valid as NSString
+        #expect(nsValid.substring(with: tableToken.range).contains("| --- | ---: |"))
+
+        let tableThenWiki = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |
+        [[Lifecycle Wiki|lifecycle-wiki]]
+        """
+        let tableThenWikiDocument = MarkdownParsedDocument.parse(tableThenWiki)
+        let tableBeforeWiki = try #require(tableThenWikiDocument.tokens.first { $0.kind == .table })
+        let wikiAfterTable = try #require(tableThenWikiDocument.tokens.first { $0.kind == .wikiLink })
+        let nsTableThenWiki = tableThenWiki as NSString
+
+        #expect(NSMaxRange(tableBeforeWiki.range) <= wikiAfterTable.range.location)
+        #expect(!nsTableThenWiki.substring(with: tableBeforeWiki.range).contains("[[Lifecycle Wiki"))
+
+        let joinedMalformedRow = """
+        | Option | Value |
+        | :----- | ----: |
+        | data | 42 |
+        | engine | 108 |[[Lifecycle Wiki|lifecycle-wiki]]
+        """
+        let joinedDocument = MarkdownParsedDocument.parse(joinedMalformedRow)
+        let joinedTable = try #require(joinedDocument.tokens.first { $0.kind == .table })
+        let nsJoined = joinedMalformedRow as NSString
+
+        #expect(!nsJoined.substring(with: joinedTable.range).contains("[[Lifecycle Wiki"))
+    }
+
     @Test func editingRulesUseMarkupTreeInMarkdownItCompatibilitySample() throws {
         let text = Self.markdownItCompatibilitySample
         let nsText = text as NSString
@@ -5159,6 +5407,7 @@ private final class FixedLayoutBridge: MarkdownTextLayoutBridge {
     var viewportBounds: CGRect
     var caretRects: [Int: CGRect]
     var contentRects: [NSRange: CGRect]
+    var lineFragmentRects: [NSRange: CGRect]
     var hitLocations: [(CGPoint, Int)]
 
     init(
@@ -5166,12 +5415,14 @@ private final class FixedLayoutBridge: MarkdownTextLayoutBridge {
         viewportBounds: CGRect = CGRect(x: 0, y: 0, width: 320, height: 480),
         caretRects: [Int: CGRect] = [:],
         contentRects: [NSRange: CGRect] = [:],
+        lineFragmentRects: [NSRange: CGRect] = [:],
         hitLocations: [(CGPoint, Int)] = []
     ) {
         self.documentLength = documentLength
         self.viewportBounds = viewportBounds
         self.caretRects = caretRects
         self.contentRects = contentRects
+        self.lineFragmentRects = lineFragmentRects
         self.hitLocations = hitLocations
     }
 
@@ -5195,6 +5446,14 @@ private final class FixedLayoutBridge: MarkdownTextLayoutBridge {
     }
 
     func lineFragments(for characterRange: NSRange) -> [MarkdownLineFragment] {
+        if let rect = lineFragmentRects[characterRange] {
+            return [MarkdownLineFragment(characterRange: characterRange, usedRect: rect, typographicBounds: rect)]
+        }
+        if let match = lineFragmentRects.first(where: { key, _ in
+            NSIntersectionRange(key, characterRange).length > 0
+        }) {
+            return [MarkdownLineFragment(characterRange: characterRange, usedRect: match.value, typographicBounds: match.value)]
+        }
         guard let rect = contentRect(for: characterRange) else { return [] }
         return [MarkdownLineFragment(characterRange: characterRange, usedRect: rect, typographicBounds: rect)]
     }

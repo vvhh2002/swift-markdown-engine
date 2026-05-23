@@ -25,6 +25,7 @@ extension NativeTextView {
             textLayoutManager.textViewportLayoutController.layoutViewport()
         }
         let localPoint = convert(event.locationInWindow, from: nil)
+        let visualPoint = taskCheckboxViewportPoint(for: event) ?? localPoint
         let containerPoint = CGPoint(
             x: localPoint.x - textContainerOrigin.x,
             y: localPoint.y - textContainerOrigin.y
@@ -37,10 +38,10 @@ extension NativeTextView {
             fractionOfDistanceBetweenInsertionPoints: &fraction
         )
 
-        if selectActiveTaskListItemEndIfHit(localPoint: localPoint, displayLocation: index, bridge: bridge) {
+        if selectActiveTaskListItemEndIfHit(localPoint: visualPoint, displayLocation: index, bridge: bridge) {
             return true
         }
-        if activateInactiveTaskListItemEndIfHit(localPoint: localPoint, displayLocation: index, bridge: bridge) {
+        if activateInactiveTaskListItemEndIfHit(localPoint: visualPoint, displayLocation: index, bridge: bridge) {
             return true
         }
 
@@ -61,10 +62,10 @@ extension NativeTextView {
                 width: min(max(checkboxRect.height + 12, 28), 44),
                 height: checkboxRect.height + 12
             )
-            guard hitRect.contains(localPoint) else {
+            guard hitRect.contains(visualPoint) else {
                 return activateTaskListItemSourceIfHitOutsideCheckbox(
                     displayLocation: effectiveRange.location,
-                    localPoint: localPoint,
+                    localPoint: visualPoint,
                     bridge: bridge
                 ) ? true : nil
             }
@@ -84,6 +85,15 @@ extension NativeTextView {
             return true
         }
         return true
+    }
+
+    private func taskCheckboxViewportPoint(for event: NSEvent) -> CGPoint? {
+        guard let clipView = enclosingScrollView?.contentView else { return nil }
+        let pointInClipBounds = clipView.convert(event.locationInWindow, from: nil)
+        return CGPoint(
+            x: pointInClipBounds.x - clipView.bounds.origin.x,
+            y: pointInClipBounds.y - clipView.bounds.origin.y
+        )
     }
 
     private func selectActiveTaskListItemEndIfHit(
@@ -108,8 +118,18 @@ extension NativeTextView {
                   let hitRect = taskListItemEndHitRect(for: displayRange, using: bridge) else {
                 continue
             }
+            guard containsDisplayLocation(displayLocation, in: displayRange) else {
+                continue
+            }
+            if pointFallsInSourceEndBand(localPoint, displayRange: displayRange, bridge: bridge) {
+                return selectTaskListItemSourceEnd(
+                    displayRange: displayRange,
+                    coordinator: coordinator
+                )
+            }
             if containsDisplayLocation(displayLocation, in: displayRange),
-               pointHorizontallyFallsWithinEndHit(localPoint, in: hitRect) {
+               (pointHorizontallyFallsWithinEndHit(localPoint, in: hitRect)
+                   || pointFallsAfterSourceEnd(localPoint, displayRange: displayRange, bridge: bridge)) {
                 return selectTaskListItemSourceEnd(
                     displayRange: displayRange,
                     coordinator: coordinator
@@ -152,36 +172,34 @@ extension NativeTextView {
             }
             return (displayRange, hitRect)
         }
-
-        if let characterHit = taskEndHits.first(where: {
+        let displayLocationHits = taskEndHits.filter {
             containsDisplayLocation(displayLocation, in: $0.displayRange)
-                && pointHorizontallyFallsWithinEndHit(localPoint, in: $0.hitRect)
+        }
+
+        if let directEndBandHit = displayLocationHits.first(where: {
+            pointFallsInSourceEndBand(localPoint, displayRange: $0.displayRange, bridge: bridge)
+        }) {
+            return activateInactiveTaskListItemEnd(directEndBandHit.displayRange, coordinator: coordinator)
+        }
+
+        if let lineEndHit = displayLocationHits.first(where: {
+            pointFallsInTaskLineEndBand(localPoint, displayRange: $0.displayRange, bridge: bridge)
+        }) {
+            return activateInactiveTaskListItemEnd(lineEndHit.displayRange, coordinator: coordinator)
+        }
+
+        if let characterHit = displayLocationHits.first(where: {
+            pointHorizontallyFallsWithinEndHit(localPoint, in: $0.hitRect)
+                || pointFallsAfterSourceEnd(localPoint, displayRange: $0.displayRange, bridge: bridge)
         }) {
             return activateInactiveTaskListItemEnd(characterHit.displayRange, coordinator: coordinator)
         }
 
-        if let directHit = taskEndHits.first(where: { containsPointConsideringScroll(localPoint, in: $0.hitRect) }) {
+        if let directHit = displayLocationHits.first(where: { containsPointConsideringScroll(localPoint, in: $0.hitRect) }) {
             return activateInactiveTaskListItemEnd(directHit.displayRange, coordinator: coordinator)
         }
 
-        guard !sourceRevealBlockEndDirectlyContains(
-            localPoint,
-            excludingTaskListItems: true,
-            parsed: parsed,
-            displayState: displayState,
-            bridge: bridge
-        ) else {
-            return false
-        }
-
-        guard let scrollAdjustedHit = nearestTaskListItemEndHit(
-            localPoint: localPoint,
-            candidates: taskEndHits
-        ) else {
-            return false
-        }
-
-        return activateInactiveTaskListItemEnd(scrollAdjustedHit, coordinator: coordinator)
+        return false
     }
 
     private func containsDisplayLocation(_ location: Int, in range: NSRange) -> Bool {
@@ -218,24 +236,8 @@ extension NativeTextView {
                   let hitRect = sourceRevealBlockEndHitRect(for: displayRange, using: bridge) else {
                 return false
             }
-            return containsPointConsideringScroll(localPoint, in: hitRect)
+            return hitRect.contains(localPoint)
         }
-    }
-
-    private func nearestTaskListItemEndHit(
-        localPoint: CGPoint,
-        candidates: [(displayRange: NSRange, hitRect: CGRect)]
-    ) -> NSRange? {
-        var best: (displayRange: NSRange, distance: CGFloat)?
-        for candidate in candidates {
-            guard let distance = nearestVerticalDistance(from: localPoint, to: candidate.hitRect) else {
-                continue
-            }
-            if best == nil || distance < best!.distance {
-                best = (candidate.displayRange, distance)
-            }
-        }
-        return best?.displayRange
     }
 
     private func sourceRevealBlockEndHitRect(
@@ -243,7 +245,7 @@ extension NativeTextView {
         using bridge: LayoutBridge
     ) -> CGRect? {
         guard displayRange.length > 0,
-              let rect = viewRect(forCharacterRange: displayRange, using: bridge),
+              let rect = sourceEndAnchorRect(for: displayRange, using: bridge),
               rect.isNull == false,
               rect.isInfinite == false,
               rect.width.isFinite,
@@ -342,7 +344,7 @@ extension NativeTextView {
         guard displayRange.length > 0 else {
             return nil
         }
-        var rect = viewRect(forCharacterRange: displayRange, using: bridge) ?? .zero
+        var rect = sourceEndAnchorRect(for: displayRange, using: bridge) ?? .zero
         if rect.isNull
             || rect.isInfinite
             || !rect.width.isFinite
@@ -373,6 +375,88 @@ extension NativeTextView {
         return rect
     }
 
+    private func sourceEndAnchorRect(
+        for displayRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        let displayText = string as NSString
+        let displayLength = displayText.length
+        let lower = min(max(displayRange.location, 0), displayLength)
+        var cursor = min(max(NSMaxRange(displayRange), lower), displayLength)
+        while cursor > lower {
+            let candidate = NSRange(location: cursor - 1, length: 1)
+            let value = displayText.substring(with: candidate)
+            cursor -= 1
+            guard value != "\n", value != "\r" else {
+                continue
+            }
+            if let rect = viewRect(forCharacterRange: candidate, using: bridge),
+               rect.isNull == false,
+               rect.isInfinite == false,
+               rect.width.isFinite,
+               rect.height.isFinite,
+               rect.width > 0,
+               rect.height > 0 {
+                if rect.width > max(baseFont.pointSize * 3, 40),
+                   let estimated = estimatedSourceEndAnchorRect(for: displayRange, using: bridge) {
+                    return estimated
+                }
+                return rect
+            }
+        }
+        if let estimated = estimatedSourceEndAnchorRect(for: displayRange, using: bridge) {
+            return estimated
+        }
+        return viewRect(forCharacterRange: displayRange, using: bridge)
+    }
+
+    private func estimatedSourceEndAnchorRect(
+        for displayRange: NSRange,
+        using bridge: LayoutBridge
+    ) -> CGRect? {
+        let displayText = string as NSString
+        let displayLength = displayText.length
+        guard displayLength > 0,
+              displayRange.location >= 0,
+              displayRange.location < displayLength else {
+            return nil
+        }
+
+        let paragraphRange = displayText.paragraphRange(
+            for: NSRange(
+                location: displayRange.location,
+                length: min(max(displayRange.length, 0), displayLength - displayRange.location)
+            )
+        )
+        let lineStart = max(paragraphRange.location, displayRange.location)
+        let lineEnd = min(NSMaxRange(displayRange), NSMaxRange(paragraphRange), displayLength)
+        guard lineEnd > lineStart else { return nil }
+
+        let linePrefix = displayText.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
+        let attributes: [NSAttributedString.Key: Any] = [.font: baseFont]
+        let measuredWidth = ceil((linePrefix as NSString).size(withAttributes: attributes).width)
+        let lineAnchorRange = NSRange(location: lineStart, length: min(1, displayLength - lineStart))
+        let lineRect = viewRect(forCharacterRange: lineAnchorRange, using: bridge)
+            ?? viewRect(forCharacterRange: paragraphRange, using: bridge)
+        guard let lineRect,
+              lineRect.isNull == false,
+              lineRect.isInfinite == false,
+              lineRect.origin.x.isFinite,
+              lineRect.origin.y.isFinite,
+              lineRect.height.isFinite,
+              lineRect.height > 0 else {
+            return nil
+        }
+
+        let height = max(lineRect.height, baseFont.pointSize + 4)
+        return CGRect(
+            x: lineRect.minX + measuredWidth,
+            y: lineRect.midY - (height / 2),
+            width: 1,
+            height: height
+        )
+    }
+
     private func visibleTextEndX(forWidth visibleWidth: CGFloat) -> CGFloat {
         let contentOffsetX = enclosingScrollView?.contentView.bounds.origin.x ?? 0
         let containerWidth = textContainer?.containerSize.width ?? 0
@@ -385,21 +469,7 @@ extension NativeTextView {
     }
 
     private func containsPointConsideringScroll(_ point: CGPoint, in rect: CGRect) -> Bool {
-        if rect.contains(point) {
-            return true
-        }
-        guard let scrollView = enclosingScrollView else {
-            return false
-        }
-
-        let offset = scrollView.contentView.bounds.origin
-        let plusOffset = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
-        if rect.contains(plusOffset) {
-            return true
-        }
-
-        let minusOffset = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
-        return rect.contains(minusOffset)
+        rect.contains(point)
     }
 
     private func pointHorizontallyFallsWithinEndHit(_ point: CGPoint, in rect: CGRect) -> Bool {
@@ -411,54 +481,74 @@ extension NativeTextView {
             return false
         }
 
-        let candidates: [CGFloat]
-        if let scrollView = enclosingScrollView {
-            let offsetX = scrollView.contentView.bounds.origin.x
-            candidates = [point.x, point.x + offsetX, point.x - offsetX]
-        } else {
-            candidates = [point.x]
-        }
-        return candidates.contains { x in
-            x >= rect.minX - 8 && x <= rect.maxX + 8
-        }
+        return point.x >= rect.minX - 8 && point.x <= rect.maxX + 8
     }
 
-    private func nearestVerticalDistance(from point: CGPoint, to rect: CGRect) -> CGFloat? {
-        guard rect.isNull == false,
-              rect.isInfinite == false,
-              rect.origin.x.isFinite,
-              rect.origin.y.isFinite,
-              rect.width.isFinite,
-              rect.height.isFinite,
-              rect.width > 0,
-              rect.height > 0 else {
-            return nil
+    private func pointFallsAfterSourceEnd(
+        _ point: CGPoint,
+        displayRange: NSRange,
+        bridge: LayoutBridge
+    ) -> Bool {
+        guard let anchorRect = sourceEndAnchorRect(for: displayRange, using: bridge),
+              anchorRect.isNull == false,
+              anchorRect.isInfinite == false,
+              anchorRect.origin.x.isFinite,
+              anchorRect.width.isFinite,
+              anchorRect.width > 0 else {
+            return false
         }
 
-        let candidates: [CGPoint]
-        if let scrollView = enclosingScrollView {
-            let offset = scrollView.contentView.bounds.origin
-            candidates = [
-                point,
-                CGPoint(x: point.x + offset.x, y: point.y + offset.y),
-                CGPoint(x: point.x - offset.x, y: point.y - offset.y)
-            ]
-        } else {
-            candidates = [point]
+        return point.x >= anchorRect.maxX - 8
+    }
+
+    private func pointFallsInTaskLineEndBand(
+        _ point: CGPoint,
+        displayRange: NSRange,
+        bridge: LayoutBridge
+    ) -> Bool {
+        guard let lineRect = viewRect(forCharacterRange: displayRange, using: bridge),
+              lineRect.isNull == false,
+              lineRect.isInfinite == false,
+              lineRect.origin.x.isFinite,
+              lineRect.origin.y.isFinite,
+              lineRect.width.isFinite,
+              lineRect.height.isFinite,
+              lineRect.width > 0,
+              lineRect.height > 0 else {
+            return false
         }
 
-        let horizontalSlop: CGFloat = 8
+        let verticalTolerance = max(lineRect.height / 2, 24)
+        guard abs(point.y - lineRect.midY) <= verticalTolerance else {
+            return false
+        }
         let visibleWidth = enclosingScrollView?.contentView.bounds.width ?? visibleRect.width
-        let visibleEndX = max(rect.maxX, visibleTextEndX(forWidth: visibleWidth))
-        let verticalTolerance = max(rect.height / 2, 44)
-        let distances = candidates.compactMap { candidate -> CGFloat? in
-            guard candidate.x >= rect.minX - horizontalSlop,
-                  candidate.x <= visibleEndX + horizontalSlop else {
-                return nil
-            }
-            let distance = abs(candidate.y - rect.midY)
-            return distance <= verticalTolerance ? distance : nil
-        }
-        return distances.min()
+        let visibleEndX = max(lineRect.maxX + 44, visibleTextEndX(forWidth: visibleWidth))
+        return point.x >= lineRect.maxX - 16 && point.x <= visibleEndX + 8
     }
+
+    private func pointFallsInSourceEndBand(
+        _ point: CGPoint,
+        displayRange: NSRange,
+        bridge: LayoutBridge
+    ) -> Bool {
+        guard let anchorRect = sourceEndAnchorRect(for: displayRange, using: bridge),
+              anchorRect.isNull == false,
+              anchorRect.isInfinite == false,
+              anchorRect.origin.x.isFinite,
+              anchorRect.origin.y.isFinite,
+              anchorRect.width.isFinite,
+              anchorRect.height.isFinite,
+              anchorRect.width > 0,
+              anchorRect.height > 0 else {
+            return false
+        }
+
+        let verticalTolerance = max(anchorRect.height / 2, 44)
+        guard abs(point.y - anchorRect.midY) <= verticalTolerance else {
+            return false
+        }
+        return pointFallsAfterSourceEnd(point, displayRange: displayRange, bridge: bridge)
+    }
+
 }

@@ -99,6 +99,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingEditedRange: NSRange? = nil
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
+    var selectionEntryOrigin: SelectionEntryOrigin = .programmatic
 
     var cachedCodeBlockTokens: [(index: Int, token: MarkdownToken)] = []
     var editorSession = EditorSession(text: "")
@@ -108,6 +109,19 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var selectionDerivedWorkTask: Task<Void, Never>?
 
     typealias ParsedDocument = MarkdownParsedDocumentSnapshot
+
+    enum SelectionEntryOrigin: String {
+        case keyboard
+        case pointer
+        case programmatic
+        case explicitCommand
+    }
+
+    enum WYSIWYGElementEditState {
+        case rendered
+        case sourceReveal
+        case structuredEdit
+    }
 
     enum InlineTokenContext {
         case wikiLink(token: MarkdownToken)

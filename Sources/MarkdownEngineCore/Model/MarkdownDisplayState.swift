@@ -73,6 +73,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
     public let activeTokenIndices: Set<Int>
     public let sourceRevealTokenIndices: Set<Int>
+    public let sourcePreviewSuppressedTokenIndices: Set<Int>
     public let documentModel: MarkdownDocumentModel
 
     public init(
@@ -83,6 +84,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:],
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel? = nil
     ) {
         self.mode = mode
@@ -92,6 +94,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         self.wikiLinkMetadata = wikiLinkMetadata
         self.activeTokenIndices = activeTokenIndices
         self.sourceRevealTokenIndices = sourceRevealTokenIndices
+        self.sourcePreviewSuppressedTokenIndices = sourcePreviewSuppressedTokenIndices
         self.documentModel = documentModel ?? MarkdownDocumentModel.build(from: storage)
     }
 
@@ -385,6 +388,7 @@ public enum MarkdownDisplayService {
         let listMarkerReplacements: [String: String]
         let activeTokenIndices: Set<Int>
         let sourceRevealTokenIndices: Set<Int>
+        let sourcePreviewSuppressedTokenIndices: Set<Int>
         let emojiResolver: (any EmojiShortcodeResolver)?
         let documentURL: URL?
         let sourcePreviews: MarkdownSourcePreviewOptions
@@ -542,7 +546,7 @@ public enum MarkdownDisplayService {
                 }
 
             case .wysiwyg:
-                if isActiveSourceRevealInline(node) {
+                if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
                     if node.kind == .wikiLink,
                        let idTail = wikiLinkIdentifierTailRange(for: node) {
                         operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
@@ -639,6 +643,7 @@ public enum MarkdownDisplayService {
 
         private mutating func appendSourcePreviewIfNeeded(for node: MarkdownMarkupNode) {
             guard sourcePreviews.isEnabled,
+                  !sourcePreviewIsSuppressed(for: node),
                   sourcePreviewShouldBeVisible(for: node),
                   let request = sourcePreviewRequest(for: node),
                   let replacement = sourcePreviewReplacement(for: request, node: node),
@@ -663,15 +668,17 @@ public enum MarkdownDisplayService {
             ))
         }
 
+        private func sourcePreviewIsSuppressed(for node: MarkdownMarkupNode) -> Bool {
+            guard let tokenIndex = node.tokenIndex else { return false }
+            return sourcePreviewSuppressedTokenIndices.contains(tokenIndex)
+        }
+
         private func sourcePreviewShouldBeVisible(for node: MarkdownMarkupNode) -> Bool {
             switch mode {
             case .source:
                 return true
             case .wysiwyg:
-                if node.isSourceRevealBlockWhenActive || sourceRevealTokenIndices.contains(node.tokenIndex ?? -1) {
-                    return isActiveSourceRevealBlock(node)
-                }
-                return isActiveSourceRevealInline(node)
+                return false
             }
         }
 
@@ -928,7 +935,7 @@ public enum MarkdownDisplayService {
                   let tokenIndex = node.tokenIndex else {
                 return false
             }
-            return activeTokenIndices.contains(tokenIndex)
+            return (activeTokenIndices.contains(tokenIndex) || sourceRevealTokenIndices.contains(tokenIndex))
                 && node.isSourceRevealInlineWhenActive
         }
 
@@ -939,6 +946,7 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode = .source,
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         configuration: MarkdownCoreConfiguration = .default,
         emojiResolver: (any EmojiShortcodeResolver)? = nil,
         documentURL: URL? = nil
@@ -963,6 +971,7 @@ public enum MarkdownDisplayService {
             markup: document.markup,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
             documentModel: documentModel,
             emojiResolver: emojiResolver,
@@ -977,6 +986,7 @@ public enum MarkdownDisplayService {
             wikiLinkMetadata: metadata,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
     }
@@ -1025,6 +1035,7 @@ public enum MarkdownDisplayService {
             mode: previousState.mode,
             activeTokenIndices: previousState.activeTokenIndices,
             sourceRevealTokenIndices: previousState.sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: previousState.sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
             emojiResolver: emojiResolver,
             documentURL: documentURL
@@ -1073,6 +1084,7 @@ public enum MarkdownDisplayService {
         markup: MarkdownMarkupNode,
         activeTokenIndices: Set<Int>,
         sourceRevealTokenIndices: Set<Int>,
+        sourcePreviewSuppressedTokenIndices: Set<Int>,
         configuration: MarkdownCoreConfiguration,
         documentModel: MarkdownDocumentModel,
         emojiResolver: (any EmojiShortcodeResolver)?,
@@ -1090,6 +1102,7 @@ public enum MarkdownDisplayService {
             listMarkerReplacements: listMarkerReplacements,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             emojiResolver: emojiResolver,
             documentURL: documentURL,
             sourcePreviews: configuration.sourcePreviews
@@ -1103,6 +1116,7 @@ public enum MarkdownDisplayService {
             mode: mode,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
     }
@@ -1220,6 +1234,7 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode,
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel
     ) -> MarkdownDisplayState {
         let nsStorage = storageText as NSString
@@ -1302,6 +1317,7 @@ public enum MarkdownDisplayService {
             segments: segments,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
     }

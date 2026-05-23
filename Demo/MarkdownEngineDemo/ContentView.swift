@@ -17,7 +17,11 @@ struct ContentView: View {
     @State private var caretCenteringDebug = "Caret center: pending"
     @State private var editStateLifecycleDebug = "Edit lifecycle: pending"
     @State private var renderedElementBoxesDebug = "Render boxes: pending"
+    @State private var renderedElementDebugFrames: [RenderedElementDebugFrame] = []
+    @State private var navigationSelectionDebug = "Selection: pending"
+    @State private var pointerClickDebug = "Pointer click: pending"
     @State private var tableSelection: TableSelection?
+    @State private var navigationTargetIndex = 0
 
     private let configuration = DemoMarkdownFixture.editorConfiguration
     private var isCaretCenteringUITest: Bool {
@@ -32,6 +36,15 @@ struct ContentView: View {
     }
     private var isDefaultElementEndClickUITest: Bool {
         ProcessInfo.processInfo.arguments.contains("--ui-testing-default-element-end-click")
+    }
+    private var isNavigationUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--ui-testing-navigation") }
+    }
+    private var navigationElementCaseIdentifier: String? {
+        if let identifier = argumentValue(prefix: "--ui-testing-navigation-delete-case=") {
+            return identifier
+        }
+        return argumentValue(prefix: "--ui-testing-navigation-left-case=")
     }
     private var defaultElementEndClickCaseIdentifier: String? {
         ProcessInfo.processInfo.arguments
@@ -54,6 +67,8 @@ struct ContentView: View {
             || isEmptyLineInputUITest
             || isSelectAllDeleteUITest
             || isDefaultElementEndClickUITest
+            || isNavigationUITest
+            || ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click")
     }
     private var isDeletePreviousElementUITest: Bool {
         deletePreviousElementCaseIdentifier != nil
@@ -106,15 +121,17 @@ struct ContentView: View {
             let location = notification.userInfo?["selectionLocation"] as? Int ?? -1
             let length = notification.userInfo?["selectionLength"] as? Int ?? -1
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
-            editStateLifecycleDebug = "Edit lifecycle: selection completed applied=\(applied) selection=\(location),\(length) length=\(textLength)"
+            let navigationContext = isNavigationUITest ? " navigationIndex=\(navigationTargetIndex)" : ""
+            editStateLifecycleDebug = "Edit lifecycle: selection completed\(navigationContext) applied=\(applied) selection=\(location),\(length) length=\(textLength)"
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateRevealRangeDidComplete)) { notification in
-            guard isDefaultElementEndClickUITest else { return }
+            guard isEditStateLifecycleUITest else { return }
             let applied = notification.userInfo?["applied"] as? Bool ?? false
             let location = notification.userInfo?["rangeLocation"] as? Int ?? -1
             let length = notification.userInfo?["rangeLength"] as? Int ?? -1
             let textLength = notification.userInfo?["textLength"] as? Int ?? -1
-            editStateLifecycleDebug = "Edit lifecycle: reveal completed applied=\(applied) range=\(location),\(length) length=\(textLength)"
+            let navigationContext = isNavigationUITest ? " navigationIndex=\(navigationTargetIndex)" : ""
+            editStateLifecycleDebug = "Edit lifecycle: reveal completed\(navigationContext) applied=\(applied) range=\(location),\(length) length=\(textLength)"
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMarkdownFixture.editStateMarkedTextDidComplete)) { notification in
             guard isEditStateLifecycleUITest else { return }
@@ -135,7 +152,41 @@ struct ContentView: View {
             let reason = notification.userInfo?["reason"] as? String ?? "unknown"
             let count = notification.userInfo?["count"] as? Int ?? 0
             let boxes = notification.userInfo?["boxes"] as? String ?? ""
-            renderedElementBoxesDebug = "Render boxes: reason=\(reason) count=\(count)\n\(boxes)"
+            renderedElementDebugFrames = RenderedElementDebugFrame.parse(boxes)
+            let visibleWidth = notification.userInfo?["visibleWidth"] as? Double ?? .nan
+            let visibleHeight = notification.userInfo?["visibleHeight"] as? Double ?? .nan
+            let scrollX = notification.userInfo?["scrollX"] as? Double ?? .nan
+            let scrollY = notification.userInfo?["scrollY"] as? Double ?? .nan
+            let visibleWindowX = notification.userInfo?["visibleWindowX"] as? Double ?? .nan
+            let visibleWindowY = notification.userInfo?["visibleWindowY"] as? Double ?? .nan
+            let visibleWindowWidth = notification.userInfo?["visibleWindowWidth"] as? Double ?? .nan
+            let visibleWindowHeight = notification.userInfo?["visibleWindowHeight"] as? Double ?? .nan
+            renderedElementBoxesDebug = String(
+                format: "Render boxes: reason=%@ count=%d visible=0.0,0.0,%.1f,%.1f scroll=%.1f,%.1f visibleWindow=%.1f,%.1f,%.1f,%.1f\n%@",
+                reason,
+                count,
+                visibleWidth,
+                visibleHeight,
+                scrollX,
+                scrollY,
+                visibleWindowX,
+                visibleWindowY,
+                visibleWindowWidth,
+                visibleWindowHeight,
+                boxes
+            )
+            let displayLocation = notification.userInfo?["displaySelectionLocation"] as? Int ?? -1
+            let displayLength = notification.userInfo?["displaySelectionLength"] as? Int ?? -1
+            let storageLocation = notification.userInfo?["storageSelectionLocation"] as? Int ?? -1
+            let storageLength = notification.userInfo?["storageSelectionLength"] as? Int ?? -1
+            let storageTextLength = notification.userInfo?["storageLength"] as? Int ?? -1
+            let displayTextLength = notification.userInfo?["displayLength"] as? Int ?? -1
+            let entryOrigin = notification.userInfo?["selectionEntryOrigin"] as? String ?? "unknown"
+            navigationSelectionDebug = "Selection: display=\(displayLocation),\(displayLength) storage=\(storageLocation),\(storageLength) origin=\(entryOrigin) lengths=\(displayTextLength),\(storageTextLength)"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineAppKitPointerClickDebug"))) { notification in
+            guard isEditStateLifecycleUITest else { return }
+            pointerClickDebug = notification.userInfo?["debug"] as? String ?? "Pointer click: missing"
         }
     }
 
@@ -187,6 +238,13 @@ struct ContentView: View {
                         y: max(8, tableSelection.rect.minY - 40)
                     )
                     .zIndex(10)
+                }
+
+                if isEditStateLifecycleUITest {
+                    RenderedElementDebugOverlay(frames: renderedElementDebugFrames)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .zIndex(9)
                 }
             }
         }
@@ -246,13 +304,19 @@ struct ContentView: View {
                         .accessibilityIdentifier("markdown-demo-render-box-debug")
 
                     VStack(alignment: .leading, spacing: 6) {
-                        if isDeletePreviousElementUITest {
+                        if isNavigationUITest {
+                            navigationTargetRevealButton
+                            navigationTargetNextButton
+                            navigationClearStateButton
+                            navigationResetFixtureButton
+                        } else if isDeletePreviousElementUITest {
                             deletePreviousTargetSelectionButton
                         } else if isDefaultElementEndClickUITest {
                             defaultElementEndClickClearStateButton
                             defaultElementEndClickRevealButton
                             defaultElementEndClickActivateButton
                         } else {
+                            editStateTargetRevealButton
                             if isEmptyLineInputUITest {
                                 emptyLineTargetSelectionButton
                             } else {
@@ -261,6 +325,11 @@ struct ContentView: View {
                             markedTextButton
                             if isEmptyLineInputUITest {
                                 committedMarkedTextButton
+                            } else {
+                                lifecycleInsertTextButton
+                                lifecycleInsertElementButton
+                                lifecycleInsertMoveButton
+                                lifecycleInsertClickButton
                             }
                             if editStateLifecycleCaseIdentifier == "blockquote" {
                                 blockquoteEndSelectionButton
@@ -307,6 +376,32 @@ struct ContentView: View {
                             .accessibilityValue(defaultElementEndClickStorageDebugText)
                             .accessibilityIdentifier("markdown-demo-default-element-end-click-debug")
                     }
+
+                    if isNavigationUITest {
+                        Text(navigationSelectionDebug)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(navigationSelectionDebug)
+                            .accessibilityValue(navigationSelectionDebug)
+                            .accessibilityIdentifier("markdown-demo-selection-debug")
+
+                        Text(pointerClickDebug)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(pointerClickDebug)
+                            .accessibilityValue(pointerClickDebug)
+                            .accessibilityIdentifier("markdown-demo-pointer-click-debug")
+
+                        Text(navigationStorageDebugText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(5)
+                            .accessibilityLabel(navigationStorageDebugText)
+                            .accessibilityValue(navigationStorageDebugText)
+                            .accessibilityIdentifier("markdown-demo-navigation-debug")
+                    }
                 }
 
                 ForEach(DemoMarkdownTag.allCases) { tag in
@@ -348,6 +443,42 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-action-lifecycle-select-blockquote-end")
     }
 
+    private var navigationTargetRevealButton: some View {
+        Button("Nav Reveal") {
+            requestNavigationTargetReveal()
+        }
+        .accessibilityIdentifier("markdown-action-navigation-reveal-target")
+    }
+
+    private var navigationTargetNextButton: some View {
+        Button("Nav Next") {
+            navigationTargetIndex += 1
+            requestNavigationTargetReveal()
+        }
+        .accessibilityIdentifier("markdown-action-navigation-next-target")
+    }
+
+    private var navigationClearStateButton: some View {
+        Button("Nav Clear") {
+            requestNavigationClearState()
+        }
+        .accessibilityIdentifier("markdown-action-navigation-clear-state")
+    }
+
+    private var navigationResetFixtureButton: some View {
+        Button("Nav Reset") {
+            resetDocument()
+        }
+        .accessibilityIdentifier("markdown-action-navigation-reset-fixture")
+    }
+
+    private var editStateTargetRevealButton: some View {
+        Button("Element Reveal") {
+            requestEditStateTargetReveal()
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-reveal-target")
+    }
+
     private var markedTextTargetSelectionButton: some View {
         Button("IME Target") {
             requestMarkedTextTargetSelection()
@@ -380,6 +511,50 @@ struct ContentView: View {
             )
         }
         .accessibilityIdentifier("markdown-action-lifecycle-simulate-ime-commit")
+    }
+
+    private var lifecycleInsertTextButton: some View {
+        lifecycleInsertButton(
+            title: "Insert Text",
+            identifier: "markdown-action-lifecycle-insert-text",
+            text: " LIFECYCLETEXT "
+        )
+    }
+
+    private var lifecycleInsertElementButton: some View {
+        lifecycleInsertButton(
+            title: "Insert Element",
+            identifier: "markdown-action-lifecycle-insert-element",
+            text: " **LIFECYCLEELEMENT** "
+        )
+    }
+
+    private var lifecycleInsertMoveButton: some View {
+        lifecycleInsertButton(
+            title: "Insert Move",
+            identifier: "markdown-action-lifecycle-insert-move",
+            text: "LIFECYCLEMOVE"
+        )
+    }
+
+    private var lifecycleInsertClickButton: some View {
+        lifecycleInsertButton(
+            title: "Insert Click",
+            identifier: "markdown-action-lifecycle-insert-click",
+            text: "LIFECYCLECLICK"
+        )
+    }
+
+    private func lifecycleInsertButton(title: String, identifier: String, text: String) -> some View {
+        Button(title) {
+            editStateLifecycleDebug = "Edit lifecycle: requested insert \(text)"
+            NotificationCenter.default.post(
+                name: DemoMarkdownFixture.editStateInsertTextRequest,
+                object: nil,
+                userInfo: ["text": text]
+            )
+        }
+        .accessibilityIdentifier(identifier)
     }
 
     private var emptyLineTargetSelectionButton: some View {
@@ -573,6 +748,73 @@ struct ContentView: View {
         )
     }
 
+    private func requestNavigationTargetReveal() {
+        guard let identifier = navigationElementCaseIdentifier else {
+            editStateLifecycleDebug = "Edit lifecycle: navigation target unavailable"
+            return
+        }
+        guard let targetRange = DemoMarkdownFixture.navigationTargetRange(
+            in: text,
+            for: identifier,
+            occurrenceIndex: navigationTargetIndex
+        ) else {
+            editStateLifecycleDebug = "Edit lifecycle: navigation target missing index=\(navigationTargetIndex)"
+            return
+        }
+
+        editStateLifecycleDebug = "Edit lifecycle: navigation reveal requested index=\(navigationTargetIndex) range=\(targetRange.location),\(targetRange.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateRevealRangeRequest,
+            object: nil,
+            userInfo: [
+                "range": targetRange,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestNavigationClearState() {
+        let nsText = text as NSString
+        let separatorRange = nsText.range(of: "\n\n")
+        let location = separatorRange.location == NSNotFound
+            ? 0
+            : min(separatorRange.location + 1, nsText.length)
+        let target = NSRange(location: location, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: navigation clear requested selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestEditStateTargetReveal() {
+        guard let identifier = editStateLifecycleCaseIdentifier,
+              let source = DemoMarkdownFixture.editStateSource(for: identifier) else {
+            editStateLifecycleDebug = "Edit lifecycle: target unavailable"
+            return
+        }
+        let nsText = text as NSString
+        let range = nsText.range(of: source)
+        guard range.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: target missing"
+            return
+        }
+
+        editStateLifecycleDebug = "Edit lifecycle: reveal requested range=\(range.location),\(range.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateRevealRangeRequest,
+            object: nil,
+            userInfo: [
+                "range": range,
+                "coordinateSpace": "storage"
+            ]
+        )
+    }
+
     private var characterCountText: String {
         "Characters: \((text as NSString).length)"
     }
@@ -593,13 +835,31 @@ struct ContentView: View {
         "Default element end click: text=\(escapedDebugText(text))"
     }
 
+    private var navigationStorageDebugText: String {
+        "Navigation: text=\(escapedDebugText(text))"
+    }
+
     private func escapedDebugText(_ value: String) -> String {
         value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\n", with: "\\n")
     }
 
+    private func argumentValue(prefix: String) -> String? {
+        ProcessInfo.processInfo.arguments
+            .first { $0.hasPrefix(prefix) }?
+            .replacingOccurrences(of: prefix, with: "")
+    }
+
     private func resetDocument() {
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+           let fixture = DemoMarkdownFixture.uiTestingFixture(for: ProcessInfo.processInfo.arguments) {
+            text = fixture.document
+            status = fixture.status
+            tableSelection = nil
+            return
+        }
+
         if let caseIdentifier = deletePreviousElementCaseIdentifier,
            let fixture = DemoMarkdownFixture.deletePreviousElementDocument(for: caseIdentifier) {
             text = fixture
@@ -702,7 +962,7 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
         case .taskList: return "[ ]"
         case .table: return "| |"
         case .image: return "![ ]"
-        case .horizontalRule: return "---"
+        case .horizontalRule: return "***"
         case .mermaid: return "mmd"
         }
     }
@@ -772,7 +1032,7 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
         case .image:
             return "![Inserted image](https://octodex.github.com/images/dojocat.jpg \"Inserted image\")"
         case .horizontalRule:
-            return "---"
+            return "***"
         case .mermaid:
             return """
             ```mermaid
@@ -784,16 +1044,100 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
     }
 }
 
+private struct RenderedElementDebugFrame: Identifiable, Equatable {
+    let id: String
+    let kind: String
+    let active: Bool
+    let rect: CGRect
+
+    static func parse(_ rawValue: String) -> [RenderedElementDebugFrame] {
+        rawValue
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .compactMap { parseLine(String($0)) }
+    }
+
+    private static func parseLine(_ line: String) -> RenderedElementDebugFrame? {
+        guard line.hasPrefix("kind=") else { return nil }
+        let fields = Dictionary(
+            uniqueKeysWithValues: line.split(separator: ";").compactMap { part -> (String, String)? in
+                guard let equals = part.firstIndex(of: "=") else { return nil }
+                return (
+                    String(part[..<equals]),
+                    String(part[part.index(after: equals)...])
+                )
+            }
+        )
+        guard let kind = fields["kind"],
+              let boxValue = fields["box"],
+              let rect = parseRect(boxValue) else {
+            return nil
+        }
+        let active = fields["active"] == "1"
+        let token = fields["token"] ?? "-"
+        let displayRange = fields["displayRange"] ?? "-"
+        let id = "\(kind):\(token):\(displayRange):\(rect.minX):\(rect.minY):\(rect.width):\(rect.height)"
+        return RenderedElementDebugFrame(id: id, kind: kind, active: active, rect: rect)
+    }
+
+    private static func parseRect(_ value: String) -> CGRect? {
+        let numbers = value.split(separator: ",").compactMap { Double($0) }
+        guard numbers.count == 4,
+              numbers.allSatisfy(\.isFinite),
+              numbers[2] > 0,
+              numbers[3] > 0 else {
+            return nil
+        }
+        return CGRect(
+            x: numbers[0],
+            y: numbers[1],
+            width: numbers[2],
+            height: numbers[3]
+        )
+    }
+}
+
+private struct RenderedElementDebugOverlay: View {
+    let frames: [RenderedElementDebugFrame]
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(frames) { frame in
+                Rectangle()
+                    .fill(fillColor(for: frame))
+                    .overlay(
+                        Rectangle()
+                            .stroke(strokeColor(for: frame), lineWidth: frame.active ? 2 : 1)
+                    )
+                    .frame(width: frame.rect.width, height: frame.rect.height)
+                    .position(x: frame.rect.midX, y: frame.rect.midY)
+            }
+        }
+    }
+
+    private func strokeColor(for frame: RenderedElementDebugFrame) -> Color {
+        frame.active ? .red : .cyan.opacity(0.75)
+    }
+
+    private func fillColor(for frame: RenderedElementDebugFrame) -> Color {
+        frame.active ? .red.opacity(0.08) : .clear
+    }
+}
+
 private enum DemoMarkdownFixture {
     static let editorConfiguration: MarkdownEditorConfiguration = {
         var configuration = MarkdownEditorConfiguration.default
         configuration.editingMode = .wysiwyg
-        configuration.sourcePreviews = .all
+        configuration.sourcePreviews = isNavigationUITest ? .disabled : .all
         configuration.textInsets = TextInsets(horizontal: 24, vertical: 22)
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
-        configuration.services.images = URLLoadingEmbeddedImageProvider()
-        configuration.services.syntaxHighlighter = HighlighterSwiftBridge(mode: .asynchronous)
+        if isNavigationUITest {
+            configuration.services.images = NoOpEmbeddedImageProvider()
+            configuration.services.syntaxHighlighter = PlainTextSyntaxHighlighter()
+        } else {
+            configuration.services.images = URLLoadingEmbeddedImageProvider()
+            configuration.services.syntaxHighlighter = HighlighterSwiftBridge(mode: .asynchronous)
+        }
         configuration.services.bus = MarkdownEditorBus(
             applyTableEditRequest: tableEditRequest,
             insertTextRequest: editStateInsertTextRequest,
@@ -823,6 +1167,30 @@ private enum DemoMarkdownFixture {
     static let emptyLineInputBeforeLine = "Before empty line input"
     static let emptyLineInputAfterLine = "After empty line input"
     static let defaultElementEndClickMarker = "DEFAULTENDCLICK"
+
+    private static var isNavigationUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--ui-testing-navigation") }
+    }
+
+    private static let navigationElementIdentifiers = [
+        "heading1",
+        "heading2",
+        "bold",
+        "italic",
+        "strikethrough",
+        "link",
+        "wikiLink",
+        "inlineCode",
+        "codeBlock",
+        "blockquote",
+        "unorderedList",
+        "orderedList",
+        "taskList",
+        "table",
+        "image",
+        "horizontalRule",
+        "mermaid"
+    ]
 
     static func startupDocument(for arguments: [String]) -> String {
         if let fixture = uiTestingFixture(for: arguments) {
@@ -865,7 +1233,7 @@ private enum DemoMarkdownFixture {
     - [ ] Open task
     - [x] Done task
 
-    ---
+    ***
 
     ```swift
     let sample = "code block"
@@ -1021,7 +1389,7 @@ private enum DemoMarkdownFixture {
     static let horizontalRuleClickDocument = """
     Before horizontal rule
 
-    ---
+    ***
 
     After horizontal rule
     """
@@ -1097,7 +1465,7 @@ private enum DemoMarkdownFixture {
         case "image":
             return "![Lifecycle image](https://octodex.github.com/images/dojocat.jpg \"Lifecycle image\")"
         case "horizontalRule":
-            return "---"
+            return "***"
         case "mermaid":
             return """
             ```mermaid
@@ -1137,7 +1505,7 @@ private enum DemoMarkdownFixture {
         case "taskList":
             return "- [ ] Open task"
         case "horizontalRule":
-            return "---"
+            return "***"
         case "codeBlock":
             return """
             ```swift
@@ -1175,7 +1543,7 @@ private enum DemoMarkdownFixture {
         case "table":
             return "Option"
         case "horizontalRule":
-            return "---"
+            return "***"
         case "mermaid":
             return "Lifecycle"
         default:
@@ -1212,6 +1580,115 @@ private enum DemoMarkdownFixture {
         """
     }
 
+    static func navigationDeleteDocument(for identifier: String, otherIdentifier: String?) -> String? {
+        navigationCombinationDocument(for: identifier, otherIdentifier: otherIdentifier, testElementFirst: false)
+    }
+
+    static func navigationLeftDocument(for identifier: String, otherIdentifier: String?) -> String? {
+        navigationCombinationDocument(for: identifier, otherIdentifier: otherIdentifier, testElementFirst: true)
+    }
+
+    static func navigationArrowUpDocument() -> String {
+        navigationElementIdentifiers
+            .compactMap { editStateSource(for: $0) }
+            .joined(separator: "\n\n")
+    }
+
+    static func navigationTargetRange(
+        in document: String,
+        for identifier: String,
+        occurrenceIndex: Int
+    ) -> NSRange? {
+        guard occurrenceIndex >= 0 else {
+            return nil
+        }
+        let nsDocument = document as NSString
+        guard let source = editStateSource(for: identifier),
+              let sourceStart = source
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .first
+                .map(String.init) else {
+            return nil
+        }
+        let marker = navigationTargetMarker(for: identifier, occurrenceIndex: occurrenceIndex)
+        let markerRange = nsDocument.range(of: marker)
+        if markerRange.location != NSNotFound {
+            let searchLimit = NSRange(location: 0, length: markerRange.location)
+            var searchRange = searchLimit
+            var lastSourceRange: NSRange?
+            while searchRange.length > 0 {
+                let found = nsDocument.range(of: sourceStart, options: [], range: searchRange)
+                guard found.location != NSNotFound else {
+                    break
+                }
+                lastSourceRange = found
+                let nextLocation = found.location + max(found.length, 1)
+                searchRange = NSRange(
+                    location: nextLocation,
+                    length: max(0, markerRange.location - nextLocation)
+                )
+            }
+            return lastSourceRange ?? markerRange
+        }
+
+        var searchRange = NSRange(location: 0, length: nsDocument.length)
+        var remaining = occurrenceIndex
+        while searchRange.length > 0 {
+            let found = nsDocument.range(of: sourceStart, options: [], range: searchRange)
+            guard found.location != NSNotFound else {
+                return nil
+            }
+            if remaining == 0 {
+                return found
+            }
+            remaining -= 1
+            let nextLocation = found.location + max(found.length, 1)
+            searchRange = NSRange(
+                location: nextLocation,
+                length: max(0, nsDocument.length - nextLocation)
+            )
+        }
+        return nil
+    }
+
+    static func navigationTargetMarker(for identifier: String, occurrenceIndex: Int) -> String {
+        "<!-- navigation-target:\(identifier):\(occurrenceIndex) -->"
+    }
+
+    private static func navigationCombinationDocument(
+        for identifier: String,
+        otherIdentifier: String?,
+        testElementFirst: Bool
+    ) -> String? {
+        guard let testSource = editStateSource(for: identifier) else {
+            return nil
+        }
+        let otherIdentifiers: [String]
+        if let otherIdentifier, otherIdentifier != identifier {
+            otherIdentifiers = [otherIdentifier]
+        } else {
+            otherIdentifiers = navigationElementIdentifiers.filter { $0 != identifier }
+        }
+
+        let sections = otherIdentifiers.enumerated().compactMap { index, otherIdentifier -> String? in
+            guard let otherSource = editStateSource(for: otherIdentifier) else {
+                return nil
+            }
+            let target = """
+            \(testSource)
+            \(navigationTargetMarker(for: identifier, occurrenceIndex: index))
+            """
+            if testElementFirst {
+                return "\(target)\n\n\(otherSource)"
+            }
+            return "\(otherSource)\n\(target)"
+        }
+        guard !sections.isEmpty else {
+            return nil
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
     static func uiTestingFixture(for arguments: [String]) -> (document: String, status: String)? {
         if arguments.contains("--ui-testing-code-block-click") {
             return (codeBlockClickDocument, "Ready")
@@ -1228,6 +1705,23 @@ private enum DemoMarkdownFixture {
         if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-sample-fixture="),
            let document = sampleRepresentativeDocument(for: identifier) {
             return (document, "Sample Fixture \(identifier)")
+        }
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-navigation-delete-case="),
+           let document = navigationDeleteDocument(
+               for: identifier,
+               otherIdentifier: argumentValue(in: arguments, prefix: "--ui-testing-navigation-other-case=")
+           ) {
+            return (document, "Navigation Delete Fixture \(identifier)")
+        }
+        if let identifier = argumentValue(in: arguments, prefix: "--ui-testing-navigation-left-case="),
+           let document = navigationLeftDocument(
+               for: identifier,
+               otherIdentifier: argumentValue(in: arguments, prefix: "--ui-testing-navigation-other-case=")
+           ) {
+            return (document, "Navigation Left Fixture \(identifier)")
+        }
+        if arguments.contains("--ui-testing-navigation-up") {
+            return (navigationArrowUpDocument(), "Navigation Up Fixture")
         }
         if arguments.contains("--ui-testing-empty-line-between-elements-input") {
             let beforeIdentifier = argumentValue(

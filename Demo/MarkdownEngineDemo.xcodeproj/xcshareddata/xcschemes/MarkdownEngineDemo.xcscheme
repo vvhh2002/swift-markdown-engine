@@ -42,9 +42,42 @@
             parallelizable = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "1A2B3C0000000000000008EE"
-               BuildableName = "MarkdownEngineDemoUITests.xctest"
-               BlueprintName = "MarkdownEngineDemoUITests"
+               BlueprintIdentifier = "1A2B3C0000000000000011EE"
+               BuildableName = "MarkdownEngineElementActivationUITests.xctest"
+               BlueprintName = "MarkdownEngineElementActivationUITests"
+               ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "1A2B3C0000000000000012EE"
+               BuildableName = "MarkdownEngineDeletePreviousUITests.xctest"
+               BlueprintName = "MarkdownEngineDeletePreviousUITests"
+               ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "1A2B3C0000000000000013EE"
+               BuildableName = "MarkdownEngineMoveLeftUITests.xctest"
+               BlueprintName = "MarkdownEngineMoveLeftUITests"
+               ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "1A2B3C0000000000000014EE"
+               BuildableName = "MarkdownEngineArrowUpNavigationUITests.xctest"
+               BlueprintName = "MarkdownEngineArrowUpNavigationUITests"
                ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
             </BuildableReference>
          </TestableReference>

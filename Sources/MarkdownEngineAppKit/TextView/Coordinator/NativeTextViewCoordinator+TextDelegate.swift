@@ -40,6 +40,14 @@ extension NativeTextViewCoordinator {
 
     public func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
+        if isProgrammaticEdit {
+            let rawSelection = tv.selectedRange()
+            let fullLength = (tv.string as NSString).length
+            previousCaretLocation = min(rawSelection.location, fullLength)
+            pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
+            return
+        }
         let wtActive = isWritingToolsActive
         if configuration.editingMode == .wysiwyg,
            tv.string.contains("```") || displayState?.display.contains("```") == true {
@@ -290,7 +298,12 @@ extension NativeTextViewCoordinator {
             previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
             return
         }
-        let currentEventType = NSApp.currentEvent?.type
+        let currentEventType = NSApplication.shared.currentEvent?.type
+        if currentEventType == .keyDown {
+            selectionEntryOrigin = .keyboard
+        } else if currentEventType == .leftMouseDown || currentEventType == .leftMouseUp {
+            selectionEntryOrigin = .pointer
+        }
         if normalizeSourcePreviewSelectionIfNeeded(
             textView: tv,
             selection: selRange,
@@ -313,6 +326,14 @@ extension NativeTextViewCoordinator {
         let sourceNSString = sourceText as NSString
         let sourceSelectionRange = storageSelectionRange(forDisplaySelection: selRange)
         let parsed = parsedDocument(for: sourceText)
+        if activateTableSourceRevealForKeyboardSelectionIfNeeded(
+            textView: tv,
+            sourceSelection: sourceSelectionRange,
+            parsed: parsed,
+            eventType: currentEventType
+        ) {
+            return
+        }
         let tokens = parsed.tokens
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
@@ -377,6 +398,7 @@ extension NativeTextViewCoordinator {
                 imageEmbedPreviewIsAllowed: false,
                 refreshCodeBlockSelections: true
             )
+            publishRenderedElementBoxesDebug(from: tv, reason: "selection")
             return
         }
         let caretLoc = selRange.location
@@ -452,6 +474,7 @@ extension NativeTextViewCoordinator {
                 refreshCodeBlockSelections: !shouldSkipSelectionRestyle
             )
             updateTableSelection(textView: tv)
+            publishRenderedElementBoxesDebug(from: tv, reason: "selection")
             return
         }
 
@@ -496,6 +519,60 @@ extension NativeTextViewCoordinator {
             refreshCodeBlockSelections: !shouldSkipSelectionRestyle
         )
         updateTableSelection(textView: tv)
+        publishRenderedElementBoxesDebug(from: tv, reason: "selection")
+    }
+
+    private func activateTableSourceRevealForKeyboardSelectionIfNeeded(
+        textView: NSTextView,
+        sourceSelection: NSRange,
+        parsed: ParsedDocument,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg else {
+            return false
+        }
+        let origin: SelectionEntryOrigin = eventType == .keyDown ? .keyboard : selectionEntryOrigin
+        guard origin == .keyboard || origin == .programmatic || origin == .explicitCommand else {
+            return false
+        }
+        guard let context = MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: sourceSelection
+        ) else {
+            return false
+        }
+        guard !tableSourceRevealIsVisible(
+            tableRange: context.tableRange,
+            displayState: currentState,
+            markup: parsed.markup
+        ) else {
+            return false
+        }
+        return activateWYSIWYGTableSourceForEditing(
+            tableRange: context.tableRange,
+            sourceSelection: sourceSelection,
+            in: textView
+        )
+    }
+
+    private func tableSourceRevealIsVisible(
+        tableRange: NSRange,
+        displayState: MarkdownDisplayState,
+        markup: MarkdownMarkupNode
+    ) -> Bool {
+        guard !displayState.sourceRevealTokenIndices.isEmpty else {
+            return false
+        }
+        return markup.descendants(includingSelf: true).contains { node in
+            guard case .table = node.kind,
+                  node.range == tableRange,
+                  let tokenIndex = node.tokenIndex else {
+                return false
+            }
+            return displayState.sourceRevealTokenIndices.contains(tokenIndex)
+        }
     }
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -516,6 +593,12 @@ extension NativeTextViewCoordinator {
             pendingPreEditActiveTokenIndices = nil
             return true
         }
+        if configuration.editingMode == .wysiwyg {
+            synchronizeVisibleSourceRevealTextIfNeeded(
+                textView,
+                touchedDisplayRange: affectedCharRange
+            )
+        }
         let sourceText = styleSourceText(for: textView.string)
         let parsed = parsedDocument(for: sourceText)
         pendingPreEditActiveTokenIndices = MarkdownDetection.computeActiveTokenIndices(
@@ -524,6 +607,17 @@ extension NativeTextViewCoordinator {
             in: sourceText as NSString
         )
         if configuration.editingMode == .wysiwyg {
+            let preservesTouchedSourceReveal = shouldPreserveTouchedSourceReveal(
+                for: affectedCharRange,
+                displayText: textView.string
+            )
+            if activatePreviousSourceRevealForLineStartBackspace(
+                textView: textView,
+                affectedCharRange: affectedCharRange,
+                replacementString: replacementString
+            ) {
+                return false
+            }
             if let edit = wysiwygLineStartBackspaceEdit(
                 textView: textView,
                 affectedCharRange: affectedCharRange,
@@ -533,7 +627,8 @@ extension NativeTextViewCoordinator {
                     edit,
                     to: textView,
                     checksShouldChange: false,
-                    reassertSelectionAsync: true
+                    reassertSelectionAsync: true,
+                    preservesTouchedSourceReveal: preservesTouchedSourceReveal
                 )
                 return false
             }
@@ -549,7 +644,8 @@ extension NativeTextViewCoordinator {
                     edit,
                     to: textView,
                     checksShouldChange: false,
-                    reassertSelectionAsync: true
+                    reassertSelectionAsync: true,
+                    preservesTouchedSourceReveal: preservesTouchedSourceReveal
                 )
                 return false
             }
@@ -557,7 +653,8 @@ extension NativeTextViewCoordinator {
                 textView: textView,
                 affectedDisplayRange: affectedCharRange,
                 replacement: replacementString ?? "",
-                reason: "typing"
+                reason: "typing",
+                preservesTouchedSourceReveal: preservesTouchedSourceReveal
             )
             return false
         }
@@ -613,6 +710,323 @@ extension NativeTextViewCoordinator {
         return false
     }
 
+    private func activatePreviousSourceRevealForLineStartBackspace(
+        textView: NSTextView,
+        affectedCharRange: NSRange,
+        replacementString: String?
+    ) -> Bool {
+        guard (replacementString ?? "").isEmpty,
+              affectedCharRange.length == 1 else {
+            return false
+        }
+
+        let selection = textView.selectedRange()
+        guard selection.length == 0,
+              affectedCharRange.location < selection.location,
+              selection.location > 0 else {
+            return false
+        }
+
+        let sourceText = styleSourceText(for: textView.string)
+        let nsSourceText = sourceText as NSString
+        let sourceSelection = storageSelectionRange(forDisplaySelection: selection)
+        let sourceLineStart = lineStart(containing: sourceSelection.location, in: nsSourceText)
+        let isVisibleLineStart = isVisibleLineStartBackspace(
+            sourceLineStart: sourceLineStart,
+            sourceSelection: sourceSelection,
+            displaySelection: selection,
+            sourceText: nsSourceText
+        )
+        guard isVisibleLineStart,
+              sourceLineStart > 0 else {
+            return false
+        }
+        let parsed = parsedDocument(for: sourceText)
+        let previousSourceRange: NSRange
+        var forcedSourceRevealTokenIndices: Set<Int> = []
+        if let tableRange = previousAdjacentTableRange(
+            before: sourceLineStart,
+            in: parsed.markup,
+            sourceText: nsSourceText
+        ) {
+            previousSourceRange = tableRange
+            if let tokenIndex = parsed.markup.descendants(includingSelf: true).first(where: { node in
+                guard case .table = node.kind else { return false }
+                return node.range == tableRange
+            })?.tokenIndex {
+                forcedSourceRevealTokenIndices.insert(tokenIndex)
+            }
+        } else if let candidate = previousAdjacentSourceRevealCandidate(
+            before: sourceLineStart,
+            in: parsed,
+            sourceText: nsSourceText
+        ) {
+            previousSourceRange = candidate.range
+            if let tokenIndex = candidate.tokenIndex {
+                forcedSourceRevealTokenIndices.insert(tokenIndex)
+            }
+        } else {
+            return false
+        }
+
+        let newlineRange = NSRange(location: sourceLineStart - 1, length: 1)
+        let previousSourceEnd = NSMaxRange(previousSourceRange)
+        let newlineFollowsPrevious = newlineRange.location == previousSourceEnd
+        let newlineAtPreviousTrailingBoundary = previousSourceEnd == sourceLineStart
+            && NSLocationInRange(newlineRange.location, previousSourceRange)
+        guard (newlineFollowsPrevious || newlineAtPreviousTrailingBoundary),
+              NSMaxRange(newlineRange) <= nsSourceText.length,
+              nsSourceText.substring(with: newlineRange) == "\n" else {
+            return false
+        }
+        let nextSourceText = nsSourceText.replacingCharacters(in: newlineRange, with: "")
+        let nextParsed = parsedDocument(for: nextSourceText)
+        forcedSourceRevealTokenIndices.formUnion(
+            previousSourceRevealTokenIndices(
+                matching: previousSourceRange,
+                in: nextParsed
+            )
+        )
+
+        let edit = MarkdownTextEdit(
+            range: newlineRange,
+            replacement: "",
+            selectedRange: NSRange(location: newlineRange.location, length: 0)
+        )
+        return applyWYSIWYGStorageEdit(
+            edit,
+            to: textView,
+            checksShouldChange: false,
+            reassertSelectionAsync: true,
+            preservesTouchedSourceReveal: true,
+            forcedSourceRevealTokenIndices: forcedSourceRevealTokenIndices,
+            suppressesForcedSourceRevealPreview: true
+        )
+    }
+
+    private func previousSourceRevealTokenIndices(
+        matching previousSourceRange: NSRange,
+        in parsed: MarkdownParsedDocumentSnapshot
+    ) -> Set<Int> {
+        var tokenIndices: Set<Int> = []
+        for node in parsed.markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  shouldRevealPreviousSourceAfterDelete(node.kind),
+                  sourceRange(node.range, preservesStartOf: previousSourceRange) else {
+                continue
+            }
+            tokenIndices.insert(tokenIndex)
+        }
+        for (tokenIndex, token) in parsed.tokens.enumerated() {
+            guard shouldRevealPreviousSourceAfterDelete(token.kind),
+                  sourceRange(token.range, preservesStartOf: previousSourceRange) else {
+                continue
+            }
+            tokenIndices.insert(tokenIndex)
+        }
+        return tokenIndices
+    }
+
+    private func shouldRevealPreviousSourceAfterDelete(_ kind: MarkdownMarkupKind) -> Bool {
+        if case .table = kind {
+            return true
+        }
+        return shouldActivatePreviousSourceRevealOnDelete(kind)
+    }
+
+    private func shouldRevealPreviousSourceAfterDelete(_ kind: MarkdownTokenKind) -> Bool {
+        if kind == .table {
+            return true
+        }
+        return shouldActivatePreviousSourceRevealOnDelete(kind)
+    }
+
+    private func sourceRange(_ range: NSRange, preservesStartOf previousSourceRange: NSRange) -> Bool {
+        range.location == previousSourceRange.location
+            && NSIntersectionRange(range, previousSourceRange).length > 0
+    }
+
+    private func isVisibleLineStartBackspace(
+        sourceLineStart: Int,
+        sourceSelection: NSRange,
+        displaySelection: NSRange,
+        sourceText: NSString
+    ) -> Bool {
+        guard sourceSelection.length == 0 else { return false }
+        if sourceSelection.location == sourceLineStart {
+            return true
+        }
+        guard sourceSelection.location > sourceLineStart,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg else {
+            return false
+        }
+
+        let lineStartDisplayLocation = currentState.displayLocation(
+            forStorageLocation: sourceLineStart,
+            edge: .start
+        )
+        let sourceSelectionDisplayLocation = currentState.displayLocation(
+            forStorageLocation: sourceSelection.location,
+            edge: .start
+        )
+        if lineStartDisplayLocation == displaySelection.location
+            && sourceSelectionDisplayLocation == displaySelection.location
+        {
+            return true
+        }
+
+        let prefixLength = sourceSelection.location - sourceLineStart
+        guard prefixLength > 0,
+              prefixLength <= 16,
+              NSMaxRange(NSRange(location: sourceLineStart, length: prefixLength)) <= sourceText.length else {
+            return false
+        }
+        let prefix = sourceText.substring(with: NSRange(location: sourceLineStart, length: prefixLength))
+        return isMarkdownLineStartMarkerPrefix(prefix)
+    }
+
+    private func isMarkdownLineStartMarkerPrefix(_ prefix: String) -> Bool {
+        let allowedScalars = CharacterSet(charactersIn: "#>*_~`[]()!+-=.:0123456789")
+            .union(.whitespaces)
+        return !prefix.isEmpty
+            && prefix.unicodeScalars.allSatisfy { allowedScalars.contains($0) }
+            && prefix.rangeOfCharacter(from: .letters) == nil
+    }
+
+    private func lineStart(containing location: Int, in text: NSString) -> Int {
+        let safeLocation = min(max(0, location), text.length)
+        guard safeLocation > 0 else {
+            return 0
+        }
+        let prefixRange = NSRange(location: 0, length: safeLocation)
+        let prefix = text.substring(with: prefixRange) as NSString
+        let newlineRange = prefix.range(of: "\n", options: .backwards)
+        guard newlineRange.location != NSNotFound else {
+            return 0
+        }
+        return NSMaxRange(newlineRange)
+    }
+
+    private func previousAdjacentTableRange(
+        before location: Int,
+        in markup: MarkdownMarkupNode,
+        sourceText: NSString
+    ) -> NSRange? {
+        var bestRange: NSRange?
+        for node in markup.descendants(includingSelf: true) {
+            guard case .table = node.kind else {
+                continue
+            }
+            let tableEnd = NSMaxRange(node.range)
+            guard tableEnd <= location,
+                  tableEnd <= sourceText.length else {
+                continue
+            }
+            let gapRange = NSRange(location: tableEnd, length: max(0, location - tableEnd))
+            guard NSMaxRange(gapRange) <= sourceText.length else {
+                continue
+            }
+            let gap = sourceText.substring(with: gapRange)
+            guard gap.allSatisfy(\.isWhitespace) else {
+                continue
+            }
+            if bestRange.map({ NSMaxRange($0) < tableEnd }) ?? true {
+                bestRange = node.range
+            }
+        }
+        return bestRange
+    }
+
+    private func previousAdjacentSourceRevealCandidate(
+        before location: Int,
+        in parsed: MarkdownParsedDocumentSnapshot,
+        sourceText: NSString
+    ) -> (range: NSRange, tokenIndex: Int?)? {
+        var best: (range: NSRange, tokenIndex: Int?)?
+
+        for node in parsed.markup.descendants(includingSelf: true) {
+            guard shouldActivatePreviousSourceRevealOnDelete(node.kind) else {
+                continue
+            }
+            if isAdjacentPreviousSourceRange(node.range, before: location, in: sourceText),
+               previousSourceRevealCandidate(
+                range: node.range,
+                tokenIndex: node.tokenIndex,
+                isBetterThan: best
+               ) {
+                best = (node.range, node.tokenIndex)
+            }
+        }
+
+        for (index, token) in parsed.tokens.enumerated() {
+            guard shouldActivatePreviousSourceRevealOnDelete(token.kind) else {
+                continue
+            }
+            if isAdjacentPreviousSourceRange(token.range, before: location, in: sourceText),
+               previousSourceRevealCandidate(
+                range: token.range,
+                tokenIndex: index,
+                isBetterThan: best
+               ) {
+                best = (token.range, index)
+            }
+        }
+
+        return best
+    }
+
+    private func previousSourceRevealCandidate(
+        range: NSRange,
+        tokenIndex: Int?,
+        isBetterThan current: (range: NSRange, tokenIndex: Int?)?
+    ) -> Bool {
+        guard let current else { return true }
+        let rangeEnd = NSMaxRange(range)
+        let currentEnd = NSMaxRange(current.range)
+        if rangeEnd != currentEnd {
+            return rangeEnd > currentEnd
+        }
+        return current.tokenIndex == nil && tokenIndex != nil
+    }
+
+    private func shouldActivatePreviousSourceRevealOnDelete(_ kind: MarkdownMarkupKind) -> Bool {
+        switch kind {
+        case .codeBlock, .mermaidBlock, .image, .htmlImage, .imageEmbed, .thematicBreak,
+             .htmlBlock, .htmlMedia, .latexBlock:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func shouldActivatePreviousSourceRevealOnDelete(_ kind: MarkdownTokenKind) -> Bool {
+        switch kind {
+        case .codeBlock, .mermaidBlock, .image, .imageEmbed, .horizontalRule,
+             .htmlBlock, .htmlMedia, .blockLatex:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func isAdjacentPreviousSourceRange(
+        _ range: NSRange,
+        before location: Int,
+        in sourceText: NSString
+    ) -> Bool {
+        let rangeEnd = NSMaxRange(range)
+        guard rangeEnd <= location,
+              rangeEnd <= sourceText.length else {
+            return false
+        }
+        let gapRange = NSRange(location: rangeEnd, length: max(0, location - rangeEnd))
+        guard NSMaxRange(gapRange) <= sourceText.length else {
+            return false
+        }
+        return sourceText.substring(with: gapRange).allSatisfy(\.isWhitespace)
+    }
+
     private func wysiwygLineStartBackspaceEdit(
         textView: NSTextView,
         affectedCharRange: NSRange,
@@ -630,17 +1044,17 @@ extension NativeTextViewCoordinator {
             return nil
         }
 
-        let displayText = textView.string as NSString
-        let previousDisplayRange = NSRange(location: selection.location - 1, length: 1)
-        guard NSMaxRange(previousDisplayRange) <= displayText.length,
-              displayText.substring(with: previousDisplayRange) == "\n" else {
+        let sourceText = styleSourceText(for: textView.string) as NSString
+        let sourceSelection = storageSelectionRange(forDisplaySelection: selection)
+        let sourceLineStart = lineStart(containing: sourceSelection.location, in: sourceText)
+        guard sourceSelection.length == 0,
+              sourceSelection.location == sourceLineStart,
+              sourceLineStart > 0 else {
             return nil
         }
 
-        let storageRange = storageSelectionRange(forDisplaySelection: previousDisplayRange)
-        let sourceText = styleSourceText(for: textView.string) as NSString
-        guard storageRange.length > 0,
-              NSMaxRange(storageRange) <= sourceText.length,
+        let storageRange = NSRange(location: sourceLineStart - 1, length: 1)
+        guard NSMaxRange(storageRange) <= sourceText.length,
               sourceText.substring(with: storageRange) == "\n" else {
             return nil
         }
@@ -652,7 +1066,143 @@ extension NativeTextViewCoordinator {
         )
     }
 
+    private func isNewlineCommand(_ commandSelector: Selector) -> Bool {
+        commandSelector == #selector(NSResponder.insertNewline(_:))
+            || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
+            || commandSelector == #selector(NSResponder.insertParagraphSeparator(_:))
+    }
+
+    func handleNewlineCommand(in textView: NSTextView) -> Bool {
+        let displayLength = (textView.string as NSString).length
+        let displaySelection = clampedCommandRange(textView.selectedRange(), inLength: displayLength)
+        let sourceText = styleSourceText(for: textView.string)
+        let sourceSelection = storageSelectionRange(forDisplaySelection: displaySelection)
+        guard let edit = MarkdownTypingRules.edit(
+            for: sourceText,
+            affectedRange: sourceSelection,
+            replacement: "\n",
+            configuration: configuration.coreConfiguration,
+            horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+        ) else {
+            return false
+        }
+
+        if configuration.editingMode == .wysiwyg {
+            return applyWYSIWYGStorageEdit(
+                edit,
+                to: textView,
+                checksShouldChange: false,
+                reassertSelectionAsync: true,
+                preservesTouchedSourceReveal: shouldPreserveTouchedSourceReveal(
+                    for: displaySelection,
+                    displayText: textView.string
+                )
+            )
+        }
+        return applySourceTextEdit(
+            edit,
+            to: textView,
+            checksShouldChange: false
+        )
+    }
+
+    private enum WYSIWYGSourceMovementCommand {
+        case left
+        case right
+        case lineStart
+        case lineEnd
+        case documentStart
+        case documentEnd
+    }
+
+    private func wysiwygSourceMovementCommand(for selector: Selector) -> WYSIWYGSourceMovementCommand? {
+        switch selector {
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveBackward(_:)):
+            return .left
+        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveForward(_:)):
+            return .right
+        case #selector(NSResponder.moveToBeginningOfLine(_:)):
+            return .lineStart
+        case #selector(NSResponder.moveToEndOfLine(_:)):
+            return .lineEnd
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)):
+            return .documentStart
+        case #selector(NSResponder.moveToEndOfDocument(_:)):
+            return .documentEnd
+        default:
+            return nil
+        }
+    }
+
+    private func handleWYSIWYGSourceMovement(
+        _ command: WYSIWYGSourceMovementCommand,
+        in textView: NSTextView
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let currentState = displayState,
+              currentState.mode == .wysiwyg,
+              currentState.display == textView.string,
+              !textView.hasMarkedText() else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let displaySelection = clampedCommandRange(textView.selectedRange(), inLength: displayLength)
+        let sourceText = currentState.storage as NSString
+        let sourceLength = sourceText.length
+        let sourceSelection = currentState.storageRange(forDisplayRange: displaySelection)
+        let currentLocation = min(max(sourceSelection.location, 0), sourceLength)
+        let currentEnd = min(max(NSMaxRange(sourceSelection), 0), sourceLength)
+        let targetLocation: Int
+
+        switch command {
+        case .left:
+            targetLocation = displaySelection.length > 0 || sourceSelection.length > 0
+                ? currentLocation
+                : max(0, currentLocation - 1)
+        case .right:
+            targetLocation = displaySelection.length > 0 || sourceSelection.length > 0
+                ? currentEnd
+                : min(sourceLength, currentEnd + 1)
+        case .lineStart:
+            targetLocation = sourceLineRange(containing: currentLocation, in: sourceText).location
+        case .lineEnd:
+            targetLocation = sourceLineEnd(containing: currentLocation, in: sourceText)
+        case .documentStart:
+            targetLocation = 0
+        case .documentEnd:
+            targetLocation = sourceLength
+        }
+
+        selectionEntryOrigin = .keyboard
+        return applyWYSIWYGSourceSelection(
+            NSRange(location: targetLocation, length: 0),
+            entryOrigin: .keyboard,
+            to: textView
+        )
+    }
+
+    private func sourceLineRange(containing location: Int, in text: NSString) -> NSRange {
+        guard text.length > 0 else { return NSRange(location: 0, length: 0) }
+        let safeLocation = min(max(location, 0), max(0, text.length - 1))
+        return text.lineRange(for: NSRange(location: safeLocation, length: 0))
+    }
+
+    private func sourceLineEnd(containing location: Int, in text: NSString) -> Int {
+        let lineRange = sourceLineRange(containing: location, in: text)
+        var end = min(NSMaxRange(lineRange), text.length)
+        if end > lineRange.location,
+           end <= text.length,
+           text.substring(with: NSRange(location: end - 1, length: 1)) == "\n" {
+            end -= 1
+        }
+        return end
+    }
+
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if NSApplication.shared.currentEvent?.type == .keyDown {
+            selectionEntryOrigin = .keyboard
+        }
         if commandSelector == Selector(("undo:")) {
             return performCoreUndo(in: textView)
         }
@@ -662,6 +1212,10 @@ extension NativeTextViewCoordinator {
         if commandSelector == #selector(NSText.selectAll(_:)) {
             let displayLength = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: 0, length: displayLength))
+            return true
+        }
+        if let sourceMovementCommand = wysiwygSourceMovementCommand(for: commandSelector),
+           handleWYSIWYGSourceMovement(sourceMovementCommand, in: textView) {
             return true
         }
         if commandSelector == #selector(NSResponder.moveUp(_:)) {
@@ -674,10 +1228,44 @@ extension NativeTextViewCoordinator {
                 return true
             }
         }
+        if isNewlineCommand(commandSelector),
+           handleNewlineCommand(in: textView) {
+            return true
+        }
         if commandSelector == #selector(NSResponder.deleteBackward(_:))
             || commandSelector == #selector(NSResponder.deleteForward(_:)) {
             let displayLength = (textView.string as NSString).length
             let displaySelection = clampedCommandRange(textView.selectedRange(), inLength: displayLength)
+            if commandSelector == #selector(NSResponder.deleteBackward(_:)),
+               displaySelection.length == 0,
+               configuration.editingMode == .wysiwyg,
+               displaySelection.location > 0 {
+                let affectedDisplayRange = NSRange(location: displaySelection.location - 1, length: 1)
+                if activatePreviousSourceRevealForLineStartBackspace(
+                    textView: textView,
+                    affectedCharRange: affectedDisplayRange,
+                    replacementString: nil
+                ) {
+                    return true
+                }
+                if let edit = wysiwygLineStartBackspaceEdit(
+                    textView: textView,
+                    affectedCharRange: affectedDisplayRange,
+                    replacementString: nil
+                ) {
+                    _ = applyWYSIWYGStorageEdit(
+                        edit,
+                        to: textView,
+                        checksShouldChange: false,
+                        reassertSelectionAsync: true,
+                        preservesTouchedSourceReveal: shouldPreserveTouchedSourceReveal(
+                            for: affectedDisplayRange,
+                            displayText: textView.string
+                        )
+                    )
+                    return true
+                }
+            }
             if displaySelection.length > 0 {
                 if configuration.editingMode == .wysiwyg {
                     let storageSelection: NSRange
@@ -825,7 +1413,7 @@ extension NativeTextViewCoordinator {
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         if configuration.editingMode == .wysiwyg,
-           NSApp.currentEvent?.modifierFlags.contains(.command) != true {
+           NSApplication.shared.currentEvent?.modifierFlags.contains(.command) != true {
             focusClickedLinkForEditing(in: textView, at: charIndex)
             return true
         }

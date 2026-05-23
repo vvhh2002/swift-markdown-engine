@@ -20,13 +20,23 @@ extension NativeTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
+        lastPointerActivationDetail = nil
+        let clickDebug = pointerClickDebugSnapshot(for: event)
         if let toggled = toggleTaskCheckboxIfHit(event: event), toggled {
+            publishPointerClickDebug(clickDebug, outcome: "taskCheckbox")
+            return
+        }
+        if activateWYSIWYGInlineSourceStartIfHit(event: event) {
+            publishPointerClickDebug(clickDebug, outcome: "inlineSourceStart")
             return
         }
         if activateWYSIWYGCodeBlockIfHit(event: event) {
+            publishPointerClickDebug(clickDebug, outcome: "sourceBlock")
             return
         }
         if remapClickInParagraphSpacing(event: event) {
+            publishPointerClickDebug(clickDebug, outcome: "paragraphSpacingRemap")
             return
         }
         dragStartMouseScreenLoc = NSEvent.mouseLocation
@@ -40,6 +50,83 @@ extension NativeTextView {
         }
 
         super.mouseDown(with: event)
+        publishPointerClickDebug(clickDebug, outcome: "super")
+    }
+
+    private func pointerClickDebugSnapshot(for event: NSEvent) -> String {
+        let beforeSelection = selectedRange()
+        let windowPoint = event.locationInWindow
+        let localPoint = convert(windowPoint, from: nil)
+        let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
+        let clipBoundsPoint = enclosingScrollView?.contentView.convert(windowPoint, from: nil)
+        let viewportPoint = clipBoundsPoint.map {
+            CGPoint(x: $0.x - scrollOffset.x, y: $0.y - scrollOffset.y)
+        }
+        let contentPoint = CGPoint(
+            x: localPoint.x - textContainerOrigin.x,
+            y: localPoint.y - textContainerOrigin.y
+        )
+        let viewportContentPoint = viewportPoint.map {
+            CGPoint(
+                x: $0.x - textContainerOrigin.x,
+                y: $0.y - textContainerOrigin.y
+            )
+        }
+        var fraction: CGFloat = 0
+        var viewportFraction: CGFloat = 0
+        let contentHitIndex: Int
+        let viewportHitIndex: Int
+        let contentCaretIndex: Int
+        let viewportCaretIndex: Int
+        if let layoutBridge, let textContainer {
+            contentHitIndex = layoutBridge.characterIndex(
+                for: contentPoint,
+                in: textContainer,
+                fractionOfDistanceBetweenInsertionPoints: &fraction
+            )
+            contentCaretIndex = layoutBridge.characterIndex(at: contentPoint) ?? NSNotFound
+            if let viewportContentPoint {
+                viewportHitIndex = layoutBridge.characterIndex(
+                    for: viewportContentPoint,
+                    in: textContainer,
+                    fractionOfDistanceBetweenInsertionPoints: &viewportFraction
+                )
+                viewportCaretIndex = layoutBridge.characterIndex(at: viewportContentPoint) ?? NSNotFound
+            } else {
+                viewportHitIndex = NSNotFound
+                viewportCaretIndex = NSNotFound
+            }
+        } else {
+            contentHitIndex = NSNotFound
+            viewportHitIndex = NSNotFound
+            contentCaretIndex = NSNotFound
+            viewportCaretIndex = NSNotFound
+        }
+
+        return "Pointer click: window=\(formatDebugPoint(windowPoint)) local=\(formatDebugPoint(localPoint)) clip=\(clipBoundsPoint.map(formatDebugPoint) ?? "nil") viewport=\(viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(contentPoint)) viewportContent=\(viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(scrollOffset)) contentHitIndex=\(contentHitIndex) contentCaretIndex=\(contentCaretIndex) contentFraction=\(formatDebugNumber(fraction)) viewportHitIndex=\(viewportHitIndex) viewportCaretIndex=\(viewportCaretIndex) viewportFraction=\(formatDebugNumber(viewportFraction)) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
+    }
+
+    private func publishPointerClickDebug(_ snapshot: String, outcome: String) {
+        guard configuration.services.bus.renderedElementBoxesDidChange != nil else {
+            return
+        }
+        let afterSelection = selectedRange()
+        let activationDetail = lastPointerActivationDetail.map { " activation=\($0)" } ?? ""
+        let debug = "\(snapshot) outcome=\(outcome)\(activationDetail) afterSelection=\(afterSelection.location),\(afterSelection.length)"
+        print("[MarkdownPointerClick] \(debug)")
+        NotificationCenter.default.post(
+            name: Notification.Name("MarkdownEngineAppKitPointerClickDebug"),
+            object: self,
+            userInfo: ["debug": debug]
+        )
+    }
+
+    private func formatDebugPoint(_ point: CGPoint) -> String {
+        "\(formatDebugNumber(point.x)),\(formatDebugNumber(point.y))"
+    }
+
+    private func formatDebugNumber(_ value: CGFloat) -> String {
+        String(format: "%.1f", Double(value))
     }
 
     func performDragBoostTick() {

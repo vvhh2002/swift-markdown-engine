@@ -11,11 +11,39 @@
 		1A2B3C0000000000000005BB /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000005AA /* ContentView.swift */; };
 		1A2B3C0000000000000007CC /* MarkdownEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C0000000000000007BB /* MarkdownEngine */; };
 		1A2B3C0000000000000007EE /* MarkdownEngineCodeBlocks in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C0000000000000007DD /* MarkdownEngineCodeBlocks */; };
-		1A2B3C0000000000000008BB /* MarkdownEngineDemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000008AA /* MarkdownEngineDemoUITests.swift */; };
+		1A2B3C0000000000000011B1 /* MarkdownEngineMacUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */; };
+		1A2B3C0000000000000011BB /* MarkdownEngineElementActivationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000011AA /* MarkdownEngineElementActivationUITests.swift */; };
+		1A2B3C0000000000000012B1 /* MarkdownEngineMacUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */; };
+		1A2B3C0000000000000012BB /* MarkdownEngineDeletePreviousUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000012AA /* MarkdownEngineDeletePreviousUITests.swift */; };
+		1A2B3C0000000000000013B1 /* MarkdownEngineMacUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */; };
+		1A2B3C0000000000000013BB /* MarkdownEngineMoveLeftUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000013AA /* MarkdownEngineMoveLeftUITests.swift */; };
+		1A2B3C0000000000000014B1 /* MarkdownEngineMacUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */; };
+		1A2B3C0000000000000014BB /* MarkdownEngineArrowUpNavigationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C0000000000000014AA /* MarkdownEngineArrowUpNavigationUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		1A2B3C000000000000000AAB /* PBXContainerItemProxy */ = {
+		1A2B3C0000000000000011AB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1A2B3C0000000000000001AA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A2B3C0000000000000001EE;
+			remoteInfo = MarkdownEngineDemo;
+		};
+		1A2B3C0000000000000012AB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1A2B3C0000000000000001AA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A2B3C0000000000000001EE;
+			remoteInfo = MarkdownEngineDemo;
+		};
+		1A2B3C0000000000000013AB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1A2B3C0000000000000001AA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A2B3C0000000000000001EE;
+			remoteInfo = MarkdownEngineDemo;
+		};
+		1A2B3C0000000000000014AB /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 1A2B3C0000000000000001AA /* Project object */;
 			proxyType = 1;
@@ -28,8 +56,15 @@
 		1A2B3C0000000000000003DD /* MarkdownEngineDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MarkdownEngineDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A2B3C0000000000000004AA /* MarkdownEngineDemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineDemoApp.swift; sourceTree = "<group>"; };
 		1A2B3C0000000000000005AA /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		1A2B3C0000000000000008AA /* MarkdownEngineDemoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineDemoUITests.swift; sourceTree = "<group>"; };
-		1A2B3C0000000000000008DD /* MarkdownEngineDemoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarkdownEngineDemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineMacUITestSupport.swift; sourceTree = "<group>"; };
+		1A2B3C0000000000000011AA /* MarkdownEngineElementActivationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineElementActivationUITests.swift; sourceTree = "<group>"; };
+		1A2B3C0000000000000011DD /* MarkdownEngineElementActivationUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarkdownEngineElementActivationUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A2B3C0000000000000012AA /* MarkdownEngineDeletePreviousUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineDeletePreviousUITests.swift; sourceTree = "<group>"; };
+		1A2B3C0000000000000012DD /* MarkdownEngineDeletePreviousUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarkdownEngineDeletePreviousUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A2B3C0000000000000013AA /* MarkdownEngineMoveLeftUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineMoveLeftUITests.swift; sourceTree = "<group>"; };
+		1A2B3C0000000000000013DD /* MarkdownEngineMoveLeftUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarkdownEngineMoveLeftUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A2B3C0000000000000014AA /* MarkdownEngineArrowUpNavigationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEngineArrowUpNavigationUITests.swift; sourceTree = "<group>"; };
+		1A2B3C0000000000000014DD /* MarkdownEngineArrowUpNavigationUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarkdownEngineArrowUpNavigationUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,7 +77,28 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		1A2B3C0000000000000009BB /* Frameworks */ = {
+		1A2B3C0000000000000011FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000012FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000013FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000014FB /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -56,7 +112,11 @@
 			isa = PBXGroup;
 			children = (
 				1A2B3C0000000000000001DD /* MarkdownEngineDemo */,
-				1A2B3C0000000000000008CC /* MarkdownEngineDemoUITests */,
+				1A2B3C0000000000000010CC /* MarkdownEngineMacUITestSupport */,
+				1A2B3C0000000000000011CC /* MarkdownEngineElementActivationUITests */,
+				1A2B3C0000000000000012CC /* MarkdownEngineDeletePreviousUITests */,
+				1A2B3C0000000000000013CC /* MarkdownEngineMoveLeftUITests */,
+				1A2B3C0000000000000014CC /* MarkdownEngineArrowUpNavigationUITests */,
 				1A2B3C0000000000000001CC /* Products */,
 			);
 			sourceTree = "<group>";
@@ -65,7 +125,10 @@
 			isa = PBXGroup;
 			children = (
 				1A2B3C0000000000000003DD /* MarkdownEngineDemo.app */,
-				1A2B3C0000000000000008DD /* MarkdownEngineDemoUITests.xctest */,
+				1A2B3C0000000000000011DD /* MarkdownEngineElementActivationUITests.xctest */,
+				1A2B3C0000000000000012DD /* MarkdownEngineDeletePreviousUITests.xctest */,
+				1A2B3C0000000000000013DD /* MarkdownEngineMoveLeftUITests.xctest */,
+				1A2B3C0000000000000014DD /* MarkdownEngineArrowUpNavigationUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -79,12 +142,44 @@
 			path = MarkdownEngineDemo;
 			sourceTree = "<group>";
 		};
-		1A2B3C0000000000000008CC /* MarkdownEngineDemoUITests */ = {
+		1A2B3C0000000000000010CC /* MarkdownEngineMacUITestSupport */ = {
 			isa = PBXGroup;
 			children = (
-				1A2B3C0000000000000008AA /* MarkdownEngineDemoUITests.swift */,
+				1A2B3C0000000000000010AA /* MarkdownEngineMacUITestSupport.swift */,
 			);
-			path = MarkdownEngineDemoUITests;
+			path = MarkdownEngineMacUITestSupport;
+			sourceTree = "<group>";
+		};
+		1A2B3C0000000000000011CC /* MarkdownEngineElementActivationUITests */ = {
+			isa = PBXGroup;
+			children = (
+				1A2B3C0000000000000011AA /* MarkdownEngineElementActivationUITests.swift */,
+			);
+			path = MarkdownEngineElementActivationUITests;
+			sourceTree = "<group>";
+		};
+		1A2B3C0000000000000012CC /* MarkdownEngineDeletePreviousUITests */ = {
+			isa = PBXGroup;
+			children = (
+				1A2B3C0000000000000012AA /* MarkdownEngineDeletePreviousUITests.swift */,
+			);
+			path = MarkdownEngineDeletePreviousUITests;
+			sourceTree = "<group>";
+		};
+		1A2B3C0000000000000013CC /* MarkdownEngineMoveLeftUITests */ = {
+			isa = PBXGroup;
+			children = (
+				1A2B3C0000000000000013AA /* MarkdownEngineMoveLeftUITests.swift */,
+			);
+			path = MarkdownEngineMoveLeftUITests;
+			sourceTree = "<group>";
+		};
+		1A2B3C0000000000000014CC /* MarkdownEngineArrowUpNavigationUITests */ = {
+			isa = PBXGroup;
+			children = (
+				1A2B3C0000000000000014AA /* MarkdownEngineArrowUpNavigationUITests.swift */,
+			);
+			path = MarkdownEngineArrowUpNavigationUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -111,22 +206,76 @@
 			productReference = 1A2B3C0000000000000003DD /* MarkdownEngineDemo.app */;
 			productType = "com.apple.product-type.application";
 		};
-		1A2B3C0000000000000008EE /* MarkdownEngineDemoUITests */ = {
+		1A2B3C0000000000000011EE /* MarkdownEngineElementActivationUITests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 1A2B3C0000000000000008FF /* Build configuration list for PBXNativeTarget "MarkdownEngineDemoUITests" */;
+			buildConfigurationList = 1A2B3C0000000000000011FF /* Build configuration list for PBXNativeTarget "MarkdownEngineElementActivationUITests" */;
 			buildPhases = (
-				1A2B3C0000000000000009AA /* Sources */,
-				1A2B3C0000000000000009BB /* Frameworks */,
-				1A2B3C0000000000000009CC /* Resources */,
+				1A2B3C0000000000000011SA /* Sources */,
+				1A2B3C0000000000000011FB /* Frameworks */,
+				1A2B3C0000000000000011RB /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				1A2B3C000000000000000AAA /* PBXTargetDependency */,
+				1A2B3C0000000000000011AD /* PBXTargetDependency */,
 			);
-			name = MarkdownEngineDemoUITests;
-			productName = MarkdownEngineDemoUITests;
-			productReference = 1A2B3C0000000000000008DD /* MarkdownEngineDemoUITests.xctest */;
+			name = MarkdownEngineElementActivationUITests;
+			productName = MarkdownEngineElementActivationUITests;
+			productReference = 1A2B3C0000000000000011DD /* MarkdownEngineElementActivationUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		1A2B3C0000000000000012EE /* MarkdownEngineDeletePreviousUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A2B3C0000000000000012FF /* Build configuration list for PBXNativeTarget "MarkdownEngineDeletePreviousUITests" */;
+			buildPhases = (
+				1A2B3C0000000000000012SA /* Sources */,
+				1A2B3C0000000000000012FB /* Frameworks */,
+				1A2B3C0000000000000012RB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1A2B3C0000000000000012AD /* PBXTargetDependency */,
+			);
+			name = MarkdownEngineDeletePreviousUITests;
+			productName = MarkdownEngineDeletePreviousUITests;
+			productReference = 1A2B3C0000000000000012DD /* MarkdownEngineDeletePreviousUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		1A2B3C0000000000000013EE /* MarkdownEngineMoveLeftUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A2B3C0000000000000013FF /* Build configuration list for PBXNativeTarget "MarkdownEngineMoveLeftUITests" */;
+			buildPhases = (
+				1A2B3C0000000000000013SA /* Sources */,
+				1A2B3C0000000000000013FB /* Frameworks */,
+				1A2B3C0000000000000013RB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1A2B3C0000000000000013AD /* PBXTargetDependency */,
+			);
+			name = MarkdownEngineMoveLeftUITests;
+			productName = MarkdownEngineMoveLeftUITests;
+			productReference = 1A2B3C0000000000000013DD /* MarkdownEngineMoveLeftUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		1A2B3C0000000000000014EE /* MarkdownEngineArrowUpNavigationUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A2B3C0000000000000014FF /* Build configuration list for PBXNativeTarget "MarkdownEngineArrowUpNavigationUITests" */;
+			buildPhases = (
+				1A2B3C0000000000000014SA /* Sources */,
+				1A2B3C0000000000000014FB /* Frameworks */,
+				1A2B3C0000000000000014RB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1A2B3C0000000000000014AD /* PBXTargetDependency */,
+			);
+			name = MarkdownEngineArrowUpNavigationUITests;
+			productName = MarkdownEngineArrowUpNavigationUITests;
+			productReference = 1A2B3C0000000000000014DD /* MarkdownEngineArrowUpNavigationUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
@@ -142,12 +291,24 @@
 					1A2B3C0000000000000001EE = {
 						CreatedOnToolsVersion = 15.0;
 					};
-					1A2B3C0000000000000008EE = {
-						CreatedOnToolsVersion = 15.0;
-						TestTargetID = 1A2B3C0000000000000001EE;
+						1A2B3C0000000000000011EE = {
+							CreatedOnToolsVersion = 15.0;
+							TestTargetID = 1A2B3C0000000000000001EE;
+						};
+						1A2B3C0000000000000012EE = {
+							CreatedOnToolsVersion = 15.0;
+							TestTargetID = 1A2B3C0000000000000001EE;
+						};
+						1A2B3C0000000000000013EE = {
+							CreatedOnToolsVersion = 15.0;
+							TestTargetID = 1A2B3C0000000000000001EE;
+						};
+						1A2B3C0000000000000014EE = {
+							CreatedOnToolsVersion = 15.0;
+							TestTargetID = 1A2B3C0000000000000001EE;
+						};
 					};
 				};
-			};
 			buildConfigurationList = 1A2B3C0000000000000002AA /* Build configuration list for PBXProject "MarkdownEngineDemo" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
@@ -165,7 +326,10 @@
 			projectRoot = "";
 			targets = (
 				1A2B3C0000000000000001EE /* MarkdownEngineDemo */,
-				1A2B3C0000000000000008EE /* MarkdownEngineDemoUITests */,
+				1A2B3C0000000000000011EE /* MarkdownEngineElementActivationUITests */,
+				1A2B3C0000000000000012EE /* MarkdownEngineDeletePreviousUITests */,
+				1A2B3C0000000000000013EE /* MarkdownEngineMoveLeftUITests */,
+				1A2B3C0000000000000014EE /* MarkdownEngineArrowUpNavigationUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -178,7 +342,28 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		1A2B3C0000000000000009CC /* Resources */ = {
+		1A2B3C0000000000000011RB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000012RB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000013RB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000014RB /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -197,21 +382,64 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		1A2B3C0000000000000009AA /* Sources */ = {
+		1A2B3C0000000000000011SA /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1A2B3C0000000000000008BB /* MarkdownEngineDemoUITests.swift in Sources */,
+				1A2B3C0000000000000011B1 /* MarkdownEngineMacUITestSupport.swift in Sources */,
+				1A2B3C0000000000000011BB /* MarkdownEngineElementActivationUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000012SA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A2B3C0000000000000012B1 /* MarkdownEngineMacUITestSupport.swift in Sources */,
+				1A2B3C0000000000000012BB /* MarkdownEngineDeletePreviousUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000013SA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A2B3C0000000000000013B1 /* MarkdownEngineMacUITestSupport.swift in Sources */,
+				1A2B3C0000000000000013BB /* MarkdownEngineMoveLeftUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A2B3C0000000000000014SA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A2B3C0000000000000014B1 /* MarkdownEngineMacUITestSupport.swift in Sources */,
+				1A2B3C0000000000000014BB /* MarkdownEngineArrowUpNavigationUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		1A2B3C000000000000000AAA /* PBXTargetDependency */ = {
+		1A2B3C0000000000000011AD /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 1A2B3C0000000000000001EE /* MarkdownEngineDemo */;
-			targetProxy = 1A2B3C000000000000000AAB /* PBXContainerItemProxy */;
+			targetProxy = 1A2B3C0000000000000011AB /* PBXContainerItemProxy */;
+		};
+		1A2B3C0000000000000012AD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1A2B3C0000000000000001EE /* MarkdownEngineDemo */;
+			targetProxy = 1A2B3C0000000000000012AB /* PBXContainerItemProxy */;
+		};
+		1A2B3C0000000000000013AD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1A2B3C0000000000000001EE /* MarkdownEngineDemo */;
+			targetProxy = 1A2B3C0000000000000013AB /* PBXContainerItemProxy */;
+		};
+		1A2B3C0000000000000014AD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1A2B3C0000000000000001EE /* MarkdownEngineDemo */;
+			targetProxy = 1A2B3C0000000000000014AB /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -392,7 +620,7 @@
 			};
 			name = Release;
 		};
-		1A2B3C0000000000000009DD /* Debug */ = {
+		1A2B3C0000000000000011D0 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
@@ -406,7 +634,7 @@
 					"@loader_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineDemoUITests";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineElementActivationUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
@@ -414,7 +642,7 @@
 			};
 			name = Debug;
 		};
-		1A2B3C0000000000000009EE /* Release */ = {
+		1A2B3C0000000000000011E0 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
@@ -428,7 +656,139 @@
 					"@loader_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineDemoUITests";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineElementActivationUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Release;
+		};
+		1A2B3C0000000000000012D0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineDeletePreviousUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Debug;
+		};
+		1A2B3C0000000000000012E0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineDeletePreviousUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Release;
+		};
+		1A2B3C0000000000000013D0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineMoveLeftUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Debug;
+		};
+		1A2B3C0000000000000013E0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineMoveLeftUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Release;
+		};
+		1A2B3C0000000000000014D0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineArrowUpNavigationUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkdownEngineDemo;
+			};
+			name = Debug;
+		};
+		1A2B3C0000000000000014E0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VQD82VA762;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.nodes-app.MarkdownEngineArrowUpNavigationUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
@@ -457,11 +817,38 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		1A2B3C0000000000000008FF /* Build configuration list for PBXNativeTarget "MarkdownEngineDemoUITests" */ = {
+		1A2B3C0000000000000011FF /* Build configuration list for PBXNativeTarget "MarkdownEngineElementActivationUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				1A2B3C0000000000000009DD /* Debug */,
-				1A2B3C0000000000000009EE /* Release */,
+				1A2B3C0000000000000011D0 /* Debug */,
+				1A2B3C0000000000000011E0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A2B3C0000000000000012FF /* Build configuration list for PBXNativeTarget "MarkdownEngineDeletePreviousUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A2B3C0000000000000012D0 /* Debug */,
+				1A2B3C0000000000000012E0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A2B3C0000000000000013FF /* Build configuration list for PBXNativeTarget "MarkdownEngineMoveLeftUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A2B3C0000000000000013D0 /* Debug */,
+				1A2B3C0000000000000013E0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A2B3C0000000000000014FF /* Build configuration list for PBXNativeTarget "MarkdownEngineArrowUpNavigationUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A2B3C0000000000000014D0 /* Debug */,
+				1A2B3C0000000000000014E0 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
