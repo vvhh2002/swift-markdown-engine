@@ -9,6 +9,8 @@ Package.resolved
 # Xcode
 xcuserdata/
 DerivedData/
+build/
+**/build/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
 

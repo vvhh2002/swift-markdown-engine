@@ -134,8 +134,17 @@ struct MarkdownExtensionSyntaxCoreTests {
         #expect(state.display.contains(#"<img src="ignored.png">"#))
     }
 
+    @Test func standaloneImageParagraphsReceiveCenteredImageBlockStyle() {
+        let standalonePlans = MarkdownStylePlanner.makePlan(text: "![Alt](image.png)")
+        let inlinePlans = MarkdownStylePlanner.makePlan(text: "Before ![Alt](image.png) after")
+
+        #expect(standalonePlans.contains { $0.styles.contains(.paragraph(.imageBlock)) })
+        #expect(!inlinePlans.contains { $0.styles.contains(.paragraph(.imageBlock)) })
+    }
+
     @Test func mediaHtmlTagsProduceSafePlaceholderSegments() throws {
         let text = """
+        <audio src="sound.mp3" title="Sound"></audio>
         <video src="movie.mp4" title="Demo"></video>
         <iframe src="https://example.com/embed"></iframe>
 
@@ -160,14 +169,16 @@ struct MarkdownExtensionSyntaxCoreTests {
             return nil
         }
 
-        #expect(mediaTokens.count == 2)
+        #expect(mediaTokens.count == 3)
         #expect(requests == [
+            MarkdownHTMLMediaRequest(kind: .audio, source: "sound.mp3", title: "Sound"),
             MarkdownHTMLMediaRequest(kind: .video, source: "movie.mp4", title: "Demo"),
             MarkdownHTMLMediaRequest(kind: .iframe, source: "https://example.com/embed")
         ])
         #expect(mediaAtoms == requests)
         #expect(mediaStyles == requests)
         #expect(!state.display.contains("<video"))
+        #expect(!state.display.contains("<audio"))
         #expect(!state.display.contains("https://example.com/embed"))
         #expect(state.display.contains(#"<iframe src="ignored"></iframe>"#))
     }
@@ -326,10 +337,10 @@ struct MarkdownExtensionSyntaxCoreTests {
 
         #expect(toc.markerRanges.count == 1)
         #expect(pageBreak.markerRanges.count == 1)
-        #expect(state.display.contains("Table of Contents"))
+        #expect(state.display.contains(MarkdownDisplayService.objectReplacementCharacter))
         #expect(tocRequests.count == 1)
         #expect(tocRequests.first?.items.isEmpty == true)
-        #expect(atomRoles.contains(.horizontalRule))
+        #expect(atomRoles.contains(.pageBreak))
     }
 
     @Test func tokenizerParsesGithubAlertCallouts() throws {
@@ -484,10 +495,12 @@ struct MarkdownExtensionSyntaxCoreTests {
 
         #expect(outline.items.map(\.slug) == ["intro-link", "details"])
         #expect(firstHeading.title == "Intro Link")
-        #expect(nsDisplay.substring(with: tocDisplayRange) == "Table of Contents")
+        #expect(nsDisplay.substring(with: tocDisplayRange) == MarkdownDisplayService.objectReplacementCharacter)
         #expect(nsDisplay.substring(with: headingDisplayRange) == "Intro Link")
         #expect(tocSegment.displayRange == tocDisplayRange)
         #expect(tocRequest.marker.storageRange == tocMarker.storageRange)
+        #expect(tocRequest.identity.contains("\(tocMarker.storageRange.location):\(tocMarker.storageRange.length)"))
+        #expect(tocRequest.fingerprint.contains("intro-link"))
         #expect(tocRequest.items.map(\.title) == ["Intro Link", "Details"])
         #expect(tocRequest.items.map(\.slug) == ["intro-link", "details"])
         #expect(outline.item(forInternalLinkDestination: "#details")?.title == "Details")
@@ -523,8 +536,9 @@ struct MarkdownExtensionSyntaxCoreTests {
         #expect(updatedState.outline.items.map(\.title) == ["New Title", "Details"])
         #expect(firstTOCRequest.items.map(\.title) == ["Old Title"])
         #expect(updatedTOCRequest.items.map(\.title) == ["New Title", "Details"])
-        #expect((firstState.display as NSString).substring(with: firstTOC) == "Table of Contents")
-        #expect((updatedState.display as NSString).substring(with: updatedTOC) == "Table of Contents")
+        #expect(firstTOCRequest.fingerprint != updatedTOCRequest.fingerprint)
+        #expect((firstState.display as NSString).substring(with: firstTOC) == MarkdownDisplayService.objectReplacementCharacter)
+        #expect((updatedState.display as NSString).substring(with: updatedTOC) == MarkdownDisplayService.objectReplacementCharacter)
     }
 
 
@@ -1035,7 +1049,11 @@ struct MarkdownExtensionSyntaxCoreTests {
         let styles = plans.flatMap(\.styles)
 
         #expect(styles.contains(.spellingSuppressed))
-        #expect(styles.contains(.horizontalRule))
+        #expect(styles.contains(.imageAttachment(.pageBreak)))
+        #expect(styles.contains {
+            if case .imageAttachment(.tableOfContents) = $0 { return true }
+            return false
+        })
         #expect(styles.contains(.font(.code)))
         #expect(styles.contains(.mutedText))
     }

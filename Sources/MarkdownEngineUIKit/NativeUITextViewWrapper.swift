@@ -20,6 +20,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onLinkClick: ((String) -> Void)?
     public var onCaretRectChange: ((CGRect) -> Void)?
+    public var onSelectionRangeChange: ((NSRange) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
     public var onTableSelectionChange: ((TableSelection?) -> Void)?
@@ -35,6 +36,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         onPasteImage: ((UIPasteboard) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
+        onSelectionRangeChange: ((NSRange) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onTableSelectionChange: ((TableSelection?) -> Void)? = nil
@@ -49,6 +51,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         self.onPasteImage = onPasteImage
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = onCaretRectChange
+        self.onSelectionRangeChange = onSelectionRangeChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onTableSelectionChange = onTableSelectionChange
@@ -57,6 +60,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public func makeUIView(context: Context) -> NativeUITextView {
         let textView = NativeUITextView(frame: .zero, textContainer: nil)
         textView.accessibilityIdentifier = "markdown-native-text-view"
+        textView.accessibilityLabel = "Markdown Editor"
+        textView.accessibilityHint = "Edit Markdown content."
         textView.delegate = context.coordinator
         textView.performMarkdownBacktab = { [weak textView, weak coordinator = context.coordinator] in
             guard let textView, let coordinator else { return }
@@ -77,6 +82,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         textView.applyCorePasteEdit = { [weak textView, weak coordinator = context.coordinator] edit in
             guard let textView, let coordinator else { return false }
             return coordinator.applyPasteEdit(edit, in: textView)
+        }
+        textView.markdownClipboardSourceProvider = { [weak coordinator = context.coordinator] displayRange, displayText in
+            coordinator?.markdownSourceForClipboard(displayRange: displayRange, displayText: displayText)
         }
         textView.handleVerticalArrowKey = { [weak textView, weak coordinator = context.coordinator] keyCode in
             guard let textView, let coordinator else { return false }
@@ -125,6 +133,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             configuration: configuration.core
         )
         context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onSelectionRangeChange = onSelectionRangeChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.onTableSelectionChange = onTableSelectionChange
@@ -147,6 +156,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         uiView.onPasteImage = onPasteImage
         context.coordinator.onLinkClick = onLinkClick
         context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onSelectionRangeChange = onSelectionRangeChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.onTableSelectionChange = onTableSelectionChange
@@ -177,6 +187,11 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         let editingModeChanged = context.coordinator.displayState?.mode != configuration.core.editingMode
+        let sourceSelectionToRestore: NSRange? = {
+            guard editingModeChanged else { return nil }
+            return context.coordinator.displayState?.storageRange(forDisplayRange: uiView.selectedRange)
+                ?? uiView.selectedRange
+        }()
         if !context.coordinator.isApplyingText,
            isDocumentSwitch || context.coordinator.lastSyncedText != text || editingModeChanged {
             let displayState = MarkdownDisplayService.makeDisplayState(
@@ -189,6 +204,15 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
             context.coordinator.lastSyncedText = text
             UIKitRenderAdapter.applyDisplayText(displayState.display, to: uiView)
+            if let sourceSelectionToRestore {
+                let displaySelection = displayState.displayRange(forStorageRange: sourceSelectionToRestore)
+                let displayLength = (displayState.display as NSString).length
+                let location = min(max(0, displaySelection.location), displayLength)
+                uiView.selectedRange = NSRange(
+                    location: location,
+                    length: min(max(0, displaySelection.length), max(0, displayLength - location))
+                )
+            }
             if shouldCenterExternalAppend {
                 let displayLength = (displayState.display as NSString).length
                 uiView.becomeFirstResponder()
@@ -211,6 +235,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             text: $text,
             isWikiLinkActive: $isWikiLinkActive,
             onLinkClick: onLinkClick,
+            onSelectionRangeChange: onSelectionRangeChange,
             onInlineSelectionChange: onInlineSelectionChange
         )
     }
@@ -245,6 +270,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         var isApplyingText = false
         var onLinkClick: ((String) -> Void)?
         var onCaretRectChange: ((CGRect) -> Void)?
+        var onSelectionRangeChange: ((NSRange) -> Void)?
         var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
         var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
         var onTableSelectionChange: ((TableSelection?) -> Void)?
@@ -254,6 +280,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         private var busObserverTokens: [NSObjectProtocol] = []
         private var highlighterAppearanceObserverToken: NSObjectProtocol?
         private var imageProviderObserverToken: NSObjectProtocol?
+        private var diagramRendererObserverToken: NSObjectProtocol?
         private var configuration: MarkdownEditorConfiguration = .default
         private var findHighlightRanges: [NSRange] = []
         private var currentFindHighlightIndex: Int?
@@ -269,11 +296,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             text: Binding<String>,
             isWikiLinkActive: Binding<Bool>,
             onLinkClick: ((String) -> Void)?,
+            onSelectionRangeChange: ((NSRange) -> Void)? = nil,
             onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
         ) {
             self._text = text
             self._isWikiLinkActive = isWikiLinkActive
             self.onLinkClick = onLinkClick
+            self.onSelectionRangeChange = onSelectionRangeChange
             self.onInlineSelectionChange = onInlineSelectionChange
             self.editorSession = EditorSession(text: text.wrappedValue)
         }
@@ -283,12 +312,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             unsubscribeFromBusNotifications()
             unsubscribeFromHighlighterAppearanceNotification()
             unsubscribeFromImageProviderNotification()
+            unsubscribeFromDiagramRendererNotification()
         }
 
         func configure(configuration: MarkdownEditorConfiguration, textView: NativeUITextView) {
             unsubscribeFromBusNotifications()
             unsubscribeFromHighlighterAppearanceNotification()
             unsubscribeFromImageProviderNotification()
+            unsubscribeFromDiagramRendererNotification()
             self.configuration = configuration
             updateSyntaxHighlighterAppearance(for: textView)
             let center = NotificationCenter.default
@@ -637,6 +668,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 ) { [weak self, weak textView] notification in
                     guard let self, let textView else { return }
                     self.handleImageProviderChange(notification, in: textView)
+                }
+            }
+
+            if let name = configuration.services.diagrams.renderDidChangeNotification {
+                diagramRendererObserverToken = center.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self, weak textView] notification in
+                    guard let self, let textView else { return }
+                    self.handleDiagramRendererChange(notification, in: textView)
                 }
             }
         }
@@ -1400,6 +1442,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             postSelectionStates(result.selectionContext, from: textView)
+            onSelectionRangeChange?(snapshot.selection.storageRange)
 
             let caretRect: CGRect?
             if let range = result.inlineSelectionState?.selection.displayRange,
@@ -1590,6 +1633,29 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 source: .paste,
                 reason: "paste"
             )
+        }
+
+        func markdownSourceForClipboard(displayRange: NSRange, displayText: String) -> String? {
+            guard displayRange.location != NSNotFound, displayRange.length > 0 else { return nil }
+            let sourceText: String
+            let sourceRange: NSRange
+            if let displayState {
+                sourceText = editorSession.state.sourceText
+                let displayLength = (displayText as NSString).length
+                if displayRange.location == 0, NSMaxRange(displayRange) >= displayLength {
+                    return sourceText
+                }
+                sourceRange = displayState.storageRange(forDisplayRange: displayRange)
+            } else {
+                sourceText = displayText
+                sourceRange = displayRange
+            }
+            let nsSource = sourceText as NSString
+            guard sourceRange.location >= 0,
+                  sourceRange.location < nsSource.length else { return nil }
+            let safeLength = min(sourceRange.length, nsSource.length - sourceRange.location)
+            guard safeLength > 0 else { return nil }
+            return nsSource.substring(with: NSRange(location: sourceRange.location, length: safeLength))
         }
 
         func handleVerticalArrowKey(_ keyCode: UIKeyboardHIDUsage, in textView: NativeUITextView) -> Bool {
@@ -1986,32 +2052,16 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                     )
                 }
             } else {
-                if let displayState,
-                   displayState.mode == .source,
-                   displayState.containsSourcePreviews {
-                    storageState = MarkdownDisplayService.makeStorageState(
-                        from: textView.text ?? "",
-                        previousState: displayState,
-                        configuration: textView.markdownConfiguration.core,
-                        emojiResolver: textView.markdownConfiguration.services.emoji
-                    )
-                } else {
-                    let wikiState = WikiLinkService.makeStorageState(
-                        from: textView.text ?? "",
-                        existingMetadata: wikiLinkMetadata,
-                        storedIdentifierProvider: { [weak textView] contentRange in
-                            guard let textStorage = textView?.textStorage,
-                                  contentRange.length > 0 else { return nil }
-                            return textStorage.attribute(.wikiLinkID, at: contentRange.location, effectiveRange: nil) as? String
-                        }
-                    )
-                    storageState = MarkdownDisplayService.makeDisplayState(
-                        from: wikiState.storage,
-                        mode: .source,
-                        configuration: textView.markdownConfiguration.core,
-                        emojiResolver: textView.markdownConfiguration.services.emoji
-                    )
-                }
+                let text = textView.text ?? ""
+                let sourceText = displayState?.display == text
+                    ? displayState?.storage ?? text
+                    : text
+                storageState = MarkdownDisplayService.makeDisplayState(
+                    from: sourceText,
+                    mode: .source,
+                    configuration: textView.markdownConfiguration.core,
+                    emojiResolver: textView.markdownConfiguration.services.emoji
+                )
             }
             if textView.markdownConfiguration.core.editingMode == .wysiwyg {
                 let parsedDocument = parsedDocument(for: storageState.storage)
@@ -2070,8 +2120,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             if displayState.mode == .wysiwyg {
                 return displayState.storage
             }
-            if displayState.containsSourcePreviews,
-               displayState.display == displayText {
+            if displayState.display == displayText {
                 return displayState.storage
             }
             return displayText
@@ -2107,7 +2156,8 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
-            guard let displayState else { return selection }
+            guard let displayState,
+                  displayState.mode == .wysiwyg else { return selection }
             return displayState.storageRange(forDisplayRange: selection)
         }
 
@@ -3227,6 +3277,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             parsedDocument: MarkdownParsedDocument? = nil,
             configuration: MarkdownCoreConfiguration = .default
         ) -> TableSelectionCandidate? {
+            guard configuration.editingMode == .wysiwyg else {
+                return nil
+            }
             let document = MarkdownDocumentQuery.document(
                 text: sourceText,
                 document: parsedDocument,
@@ -3424,6 +3477,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             imageProviderObserverToken = nil
         }
 
+        private func unsubscribeFromDiagramRendererNotification() {
+            if let diagramRendererObserverToken {
+                NotificationCenter.default.removeObserver(diagramRendererObserverToken)
+            }
+            diagramRendererObserverToken = nil
+        }
+
         private func handleHighlighterAppearanceChange(_ notification: Notification, in textView: NativeUITextView) {
             if let sender = notification.object as? UITextView, sender !== textView {
                 return
@@ -3432,6 +3492,12 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
 
         private func handleImageProviderChange(_ notification: Notification, in textView: NativeUITextView) {
+            restyle(textView)
+            updateInlineSelectionState(in: textView)
+            updateCodeBlockSelections(in: textView)
+        }
+
+        private func handleDiagramRendererChange(_ notification: Notification, in textView: NativeUITextView) {
             restyle(textView)
             updateInlineSelectionState(in: textView)
             updateCodeBlockSelections(in: textView)

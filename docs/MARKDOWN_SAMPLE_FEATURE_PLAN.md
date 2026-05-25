@@ -24,7 +24,7 @@
 - Phase 6 Core alias 已落地：diagram fence aliases (`flow`, `sequence`, `seq`) 进入现有 Mermaid diagram attachment 管线并通过 `MarkdownDiagramKind` 暴露 alias kind；fenced math aliases (`math`, `katex`, `latex`) 进入现有 LaTeX block attachment 管线，并保留原始 info string 供 renderer 使用。
 - Phase 6 LaTeX delimiter 已落地：`\(...\)` 进入 inline LaTeX attachment 管线，`\[...\]` 进入 block LaTeX attachment 管线；`$$...$$` 按行边界判定，独占行时为 block，段落内为 inline，并避免在 inline code 中误解析。
 - Phase 7 table UX parity 已完成：Core 表格编辑规则覆盖 header-only creation、显式 show source、row/column insert/delete/move/resize、alignment 与 table availability；AppKit/UIKit 暴露匹配的 table menu/toolbar/keyboard command surface，table toolbar 采用主行 + 单个分级弹出子行；fixture-derived tests 覆盖 no-leading-pipe tables、mixed alignment、inline Markdown cells 与 CJK cell content。
-- Phase 8 full fixture automation 已完成：Core fixture harness 会递归解析 `fixtures/sample` 并校验 representative fixture feature summary counts；macOS 与 iOS Demo 均提供 `--ui-testing-sample-fixture=<id>` test hook，UI tests 会加载 `Markdown test.md`、`markdown格式测试.md`、`typora/Markdown Reference.md`、`typora/Table Editing.md`、`typora/Draw Diagrams With Markdown.md`、`typora/Use Images in Typora.md` 对应的代表性样本。
+- Phase 8 full fixture automation 已完成：Core fixture harness 会递归解析 `fixtures/sample` 并校验 representative fixture feature summary counts；macOS 与 iOS Demo 均提供 `--ui-testing-sample-fixture=<id>` test hook，UI tests 会加载 `Markdown test.md`、`markdown格式测试.md`、`editor-reference/Markdown Reference.md`、`editor-reference/Table Editing.md`、`editor-reference/Draw Diagrams With Markdown.md`、`editor-reference/Use Images.md` 对应的代表性样本。
 - Source preview parity 已落地：`MarkdownSourcePreviewOptions` 可在 source mode 或 WYSIWYG 显式源码 reveal 中，为图片、Mermaid、表格、raw HTML、LaTeX 插入非消费型 preview segment；preview 支持 `aboveSource` / `belowSource` 位置，左上角 preview 标识渲染为与主体外框连通的 Tab 容器，默认 label 通过 host app 的 `MarkdownSourcePreview.Label` 本地化 key 读取，缺省回退为 `Preview`，也可通过 `MarkdownSourcePreviewOptions(label:)` 显式覆盖。预览内容绘制在容器内，容器背景与源码块背景一致，并与对应源码块保留一行外部间距。macOS/iOS 会手工绘制居中的 Tab label，原始 label 仅作为布局/range 标记保留，预览内容相对容器左侧增加内边距。macOS preview 容器会跨 TextKit layout fragment 统计 attachment 内容范围，扩展绘制 surface 避免左右描边被裁切，并在 attachment fragment 后重绘描边且不重复绘制 label，保证大图也完整包入容器；上下方向键导航会跳过 preview segment，避免光标停留在预览容器内。图片/Mermaid/LaTeX 复用宿主 renderer，表格使用与 WYSIWYG 一致的 tabular preview；表格 source-preview 模式不会发布 table toolbar selection，避免 toolbar 覆盖预览/源码。HTML 使用安全纯文本 preview，不执行脚本或 iframe 内容。macOS/iOS Demo 默认启用该能力。
 - 对应单元测试已落地：`Tests/MarkdownEngineTests/MarkdownExtensionSyntaxCoreTests.swift` 覆盖识别、WYSIWYG 投影、样式计划，以及 code/inline code 内不误解析。
 - 当前 SwiftPM 验证：`swift test` 通过 289 个测试。
@@ -36,19 +36,19 @@
 
 - `fixtures/sample/Markdown test.md`
 - `fixtures/sample/markdown格式测试.md`
-- `fixtures/sample/typora/Markdown Reference.md`
-- `fixtures/sample/typora/Table Editing.md`
-- `fixtures/sample/typora/Use Images in Typora.md`
-- `fixtures/sample/typora/Draw Diagrams With Markdown.md`
-- `fixtures/sample/typora/Quick Start.md`
-- `fixtures/sample/typora/Code Fences Language Support.md`
-- `fixtures/sample/typora/Custom Font.md`
-- `fixtures/sample/typora/Custom Shortcut Keys.md`
-- `fixtures/sample/typora/Custom Themes.md`
-- `fixtures/sample/typora/Auto Save, Version Control and Recovery.md`
-- `fixtures/sample/typora/Install and Use Pandoc.md`
-- `fixtures/sample/typora/Use Typora From Shell or cmd.md`
-- `fixtures/sample/typora/Change Log.md`
+- `fixtures/sample/editor-reference/Markdown Reference.md`
+- `fixtures/sample/editor-reference/Table Editing.md`
+- `fixtures/sample/editor-reference/Use Images.md`
+- `fixtures/sample/editor-reference/Draw Diagrams With Markdown.md`
+- `fixtures/sample/editor-reference/Quick Start.md`
+- `fixtures/sample/editor-reference/Code Fences Language Support.md`
+- `fixtures/sample/editor-reference/Custom Font.md`
+- `fixtures/sample/editor-reference/Custom Shortcut Keys.md`
+- `fixtures/sample/editor-reference/Custom Themes.md`
+- `fixtures/sample/editor-reference/Auto Save, Version Control and Recovery.md`
+- `fixtures/sample/editor-reference/Install and Use Pandoc.md`
+- `fixtures/sample/editor-reference/Use Markdown Editor From Shell or cmd.md`
+- `fixtures/sample/editor-reference/Change Log.md`
 
 Legal, privacy, credits, shell integration, Pandoc export, auto-save/version-control, publishing, and application preference documents are useful product references, but they are not direct engine feature requirements unless called out below.
 
@@ -68,6 +68,7 @@ AppKit/UIKit adapters own:
 - Attachments, overlays, toolbars, edit menus, and text-view behavior.
 - Image/LaTeX/diagram renderer integration through services.
 - Platform parity tests for source reveal, selection, paste, keyboard, and rendering.
+- 普通文本复制粘贴的保真规则见 `docs/COPY_PASTE_POLICY.md`：选区开头或结尾的空格、制表符、换行等不可见字符不得被自动裁剪。
 
 Host apps own:
 
@@ -441,10 +442,10 @@ Core fixture tests:
 - Assert expected feature summary counts for representative fixtures:
   - `Markdown test.md`
   - `markdown格式测试.md`
-  - `typora/Markdown Reference.md`
-  - `typora/Table Editing.md`
-  - `typora/Draw Diagrams With Markdown.md`
-  - `typora/Use Images in Typora.md`
+  - `editor-reference/Markdown Reference.md`
+  - `editor-reference/Table Editing.md`
+  - `editor-reference/Draw Diagrams With Markdown.md`
+  - `editor-reference/Use Images.md`
 
 AppKit automated tests:
 

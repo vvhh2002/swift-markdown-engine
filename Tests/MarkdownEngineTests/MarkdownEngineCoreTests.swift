@@ -1243,20 +1243,50 @@ struct MarkdownEngineCoreTests {
         #expect(result.metadata.values.first?.id == "node-1")
     }
 
-    @Test func sourceDisplayStatePreservesWikiLinkStorageIDsAcrossDisplayEdits() {
+    @Test func sourceDisplayStateKeepsWikiLinkStorageIDsVisibleAcrossEdits() {
         let initial = MarkdownDisplayService.makeDisplayState(
             from: "Open [[Old|node-1]] today",
             mode: .source
         )
-        #expect(initial.display == "Open [[Old]] today")
+        #expect(initial.display == "Open [[Old|node-1]] today")
         #expect(initial.wikiLinkMetadata.values.first?.id == "node-1")
+        #expect(initial.segments.allSatisfy {
+            $0.kind == .text && $0.displayRange == $0.storageRange
+        })
 
         let edited = MarkdownDisplayService.makeStorageState(
-            from: "Open [[New]] today",
+            from: "Open [[New|node-1]] today",
             previousState: initial
         )
         #expect(edited.storage == "Open [[New|node-1]] today")
-        #expect(edited.display == "Open [[New]] today")
+        #expect(edited.display == "Open [[New|node-1]] today")
+    }
+
+    @Test func sourceDisplayStateEqualsStorageForMarkdownElements() {
+        let cases = [
+            "# Heading\n\nText",
+            "[site](https://example.com) and [[Node|node-id]]",
+            "![Alt](https://example.com/image.png)",
+            "| A | B |\n|---|---|\n| 1 | 2 |",
+            "```mermaid\ngraph TD\n```",
+            "<div>HTML</div>",
+            "$$\nx + y\n$$"
+        ]
+
+        for text in cases {
+            let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .source)
+            let fullRange = NSRange(location: 0, length: (text as NSString).length)
+
+            #expect(state.storage == text)
+            #expect(state.display == text)
+            #expect(state.storageRange(forDisplayRange: fullRange) == fullRange)
+            #expect(state.displayRange(forStorageRange: fullRange) == fullRange)
+            #expect(!state.containsSourcePreviews)
+            #expect(state.sourcePreviewRequests.isEmpty)
+            #expect(state.segments.allSatisfy {
+                $0.kind == .text && $0.displayRange == $0.storageRange
+            })
+        }
     }
 
     @Test func wysiwygDisplayStateHidesMarkdownMarkersAndKeepsSourceMapping() {
@@ -1530,7 +1560,7 @@ struct MarkdownEngineCoreTests {
         #expect(sourceRevealed.display.contains("| :--- | ----: |"))
     }
 
-    @Test func wysiwygSourceRevealStylePlanRemovesTableSemanticsWithoutSourcePreview() throws {
+    @Test func wysiwygSourceRevealStylePlanPreservesTableSemanticsWithoutSourcePreview() throws {
         let text = """
         | Name | Count |
         | :--- | ----: |
@@ -1559,22 +1589,80 @@ struct MarkdownEngineCoreTests {
         #expect(plans.contains { plan in
             sourceDisplayRanges.contains { sourceRange in
                 NSIntersectionRange(plan.range, sourceRange).length > 0
-            } && plan.styles.contains(.font(.code))
+            } && plan.styles.contains(.table(.table))
         })
         #expect(plans.contains { plan in
             sourceDisplayRanges.contains { sourceRange in
                 NSIntersectionRange(plan.range, sourceRange).length > 0
-            } && plan.styles.contains(.codeBlockBackground)
-                && plan.styles.contains(.paragraph(.codeBlock))
+            } && plan.styles.contains(.table(.columnLayout(columns: [
+                MarkdownTableColumn(index: 0, alignment: .left),
+                MarkdownTableColumn(index: 1, alignment: .right)
+            ])))
+        })
+        #expect(plans.contains { plan in
+            sourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            } && plan.styles.contains(.table(.delimiterRow))
         })
         #expect(!plans.contains { plan in
             sourceDisplayRanges.contains { sourceRange in
                 NSIntersectionRange(plan.range, sourceRange).length > 0
-            } && plan.styles.contains {
-                if case .table = $0 { return true }
-                return false
-            }
+            } && (plan.styles.contains(.codeBlockBackground)
+                || plan.styles.contains(.paragraph(.codeBlock)))
         })
+    }
+
+    @Test func stylePlannerPreservesWysiwygBlockStylesForActiveSourceReveal() throws {
+        let text = """
+        > Quote
+
+        > [!NOTE] Helpful
+
+        - Item
+        - [x] Done
+        """
+        let document = MarkdownParsedDocument.parse(text)
+        let activeKinds: Set<MarkdownTokenKind> = [.blockQuote, .callout, .listItem, .taskListItem]
+        let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
+        let plans = MarkdownStylePlanner.makePlan(
+            document: document,
+            activeTokenIndices: activeIndices
+        )
+        let nsText = text as NSString
+        let quoteRange = nsText.range(of: "> Quote")
+        let calloutRange = nsText.range(of: "> [!NOTE] Helpful")
+        let listRange = nsText.range(of: "- Item")
+        let taskRange = nsText.range(of: "- [x] Done")
+
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, quoteRange).length > 0
+                && $0.styles.contains(.paragraph(.blockQuote(level: 1)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, calloutRange).length > 0
+                && $0.styles.contains(.paragraph(.callout(kind: .note, level: 1)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, listRange).length > 0
+                && $0.styles.contains(.paragraph(.list(indentLevel: 0, checked: nil)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        #expect(plans.contains {
+            NSIntersectionRange($0.range, taskRange).length > 0
+                && $0.styles.contains(.paragraph(.list(indentLevel: 0, checked: true)))
+                && $0.styles.contains(.spellingSuppressed)
+        })
+        for range in [quoteRange, calloutRange, listRange, taskRange] {
+            #expect(!plans.contains {
+                NSIntersectionRange($0.range, range).length > 0
+                    && ($0.styles.contains(.font(.code))
+                        || $0.styles.contains(.paragraph(.codeBlock))
+                        || $0.styles.contains(.codeBlockBackground))
+            })
+        }
+        #expect(!plans.flatMap(\.styles).contains(.imageAttachment(.taskCheckbox(checked: true))))
     }
 
     @Test func wysiwygDisplayStateShowsActiveMermaidSource() throws {
@@ -1597,7 +1685,7 @@ struct MarkdownEngineCoreTests {
         #expect(active.display.contains("```mermaid"))
     }
 
-    @Test func sourcePreviewDisplayStateShowsPreviewAboveSource() throws {
+    @Test func sourceModeIgnoresSourcePreviewInsertionAndKeepsStorageVisible() throws {
         let text = """
         ![Alt](https://example.com/image.png)
 
@@ -1624,47 +1712,17 @@ struct MarkdownEngineCoreTests {
             mode: .source,
             configuration: configuration
         )
-        let previewSegments = state.segments.compactMap { segment -> MarkdownSourcePreviewRequest? in
-            if case .sourcePreview(let request) = segment.kind { return request }
-            return nil
-        }
 
-        #expect(state.containsSourcePreviews)
-        #expect(previewSegments.count == 5)
-        #expect(state.display.contains("Preview\n\(MarkdownDisplayService.objectReplacementCharacter)\n\n![Alt](https://example.com/image.png)"))
-        #expect(state.display.contains("Preview\n\tA\tB\n\t1\t2\n\n| A | B |"))
-        #expect(state.display.contains("Preview\nHTML preview\n\n<div>HTML preview</div>"))
-        #expect(previewSegments.contains {
-            if case .markdownImage(let request) = $0.kind {
-                return request.altText == "Alt" && $0.placement == .aboveSource && $0.label == "Preview"
-            }
-            return false
-        })
-        #expect(previewSegments.contains {
-            if case .mermaidDiagram(let request) = $0.kind {
-                return request.source == "graph TD"
-            }
-            return false
-        })
-        #expect(previewSegments.contains {
-            if case .latexBlock(let source) = $0.kind {
-                return source == "x + y"
-            }
-            return false
-        })
-        #expect(previewSegments.contains {
-            if case .table(let columns) = $0.kind {
-                return columns.count == 2
-            }
-            return false
-        })
-        #expect(previewSegments.contains {
-            if case .htmlBlock = $0.kind { return true }
-            return false
+        #expect(state.storage == text)
+        #expect(state.display == text)
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
+        #expect(state.segments.allSatisfy {
+            $0.kind == .text && $0.displayRange == $0.storageRange
         })
     }
 
-    @Test func sourcePreviewDisplayStateCanPlacePreviewBelowSource() throws {
+    @Test func sourceModeIgnoresSourcePreviewPlacement() throws {
         let text = """
         | A | B |
         |---|---|
@@ -1679,17 +1737,14 @@ struct MarkdownEngineCoreTests {
             mode: .source,
             configuration: configuration
         )
-        let previewSegment = try #require(state.segments.first { segment in
-            if case .sourcePreview = segment.kind { return true }
-            return false
-        })
 
-        #expect(state.display.hasPrefix("| A | B |"))
-        #expect(state.display.contains("| 1 | 2 |\n\nPreview\n\tA\tB\n\t1\t2"))
-        #expect(previewSegment.displayRange.location >= NSMaxRange(state.displayRange(forStorageRange: NSRange(location: 0, length: text.utf16.count))))
+        #expect(state.storage == text)
+        #expect(state.display == text)
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
     }
 
-    @Test func sourcePreviewDisplayStateUsesConfiguredLocalizedLabel() throws {
+    @Test func sourceModeIgnoresSourcePreviewLocalizedLabel() throws {
         let text = "![Alt](https://example.com/image.png)"
         let configuration = MarkdownCoreConfiguration(
             editingMode: .source,
@@ -1700,22 +1755,15 @@ struct MarkdownEngineCoreTests {
             mode: .source,
             configuration: configuration
         )
-        let previewSegment = try #require(state.segments.first { segment in
-            if case .sourcePreview = segment.kind { return true }
-            return false
-        })
         let plans = MarkdownStylePlanner.makePlan(
             displayState: state,
             configuration: configuration
         )
 
-        #expect(state.display.hasPrefix("预览\n\(MarkdownDisplayService.objectReplacementCharacter)\n\n![Alt]"))
-        if case .sourcePreview(let request) = previewSegment.kind {
-            #expect(request.label == "预览")
-        } else {
-            Issue.record("Expected source preview segment")
-        }
-        #expect(plans.contains { plan in
+        #expect(state.display == text)
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
+        #expect(!plans.contains { plan in
             plan.styles.contains {
                 if case .imageAttachment(.sourcePreviewLabel("预览")) = $0 { return true }
                 return false
@@ -1723,7 +1771,7 @@ struct MarkdownEngineCoreTests {
         })
     }
 
-    @Test func sourcePreviewDisplayStateSkipsPreviewForVerticalNavigation() throws {
+    @Test func sourceModePreviewNavigationLeavesSelectionUnchanged() throws {
         let text = """
         Intro
 
@@ -1738,24 +1786,16 @@ struct MarkdownEngineCoreTests {
             mode: .source,
             configuration: configuration
         )
-        let previewSegment = try #require(state.segments.first { segment in
-            if case .sourcePreview = segment.kind { return true }
-            return false
-        })
-        let locationInsidePreview = previewSegment.displayRange.location + 1
+        let selection = NSRange(location: 1, length: 0)
 
         #expect(state.displaySelectionAvoidingSourcePreview(
-            NSRange(location: locationInsidePreview, length: 0),
+            selection,
             direction: .down
-        ) == NSRange(location: NSMaxRange(previewSegment.displayRange), length: 0))
+        ) == selection)
         #expect(state.displaySelectionAvoidingSourcePreview(
-            NSRange(location: locationInsidePreview, length: 0),
+            selection,
             direction: .up
-        ) == NSRange(location: previewSegment.displayRange.location - 1, length: 0))
-        #expect(state.displaySelectionAvoidingSourcePreview(
-            NSRange(location: NSMaxRange(previewSegment.displayRange), length: 0),
-            direction: .up
-        ) == NSRange(location: NSMaxRange(previewSegment.displayRange), length: 0))
+        ) == selection)
     }
 
     @Test func wysiwygSourceRevealDoesNotShowSourcePreview() throws {
@@ -1791,21 +1831,20 @@ struct MarkdownEngineCoreTests {
                 return false
             }
         })
-        #expect(plans.contains {
-            $0.styles.contains(.codeBlockBackground)
-                && $0.styles.contains(.paragraph(.codeBlock))
-        })
-        #expect(plans.contains {
-            $0.styles.contains(.font(.code))
-        })
         let sourceDisplayRanges = state.displayRanges(intersectingStorageRange: tokens[tableIndex].range)
-        #expect(!plans.contains { plan in
+        #expect(plans.contains { plan in
             sourceDisplayRanges.contains { sourceRange in
                 NSIntersectionRange(plan.range, sourceRange).length > 0
             } && plan.styles.contains {
                 if case .table = $0 { return true }
                 return false
             }
+        })
+        #expect(!plans.contains { plan in
+            sourceDisplayRanges.contains { sourceRange in
+                NSIntersectionRange(plan.range, sourceRange).length > 0
+            } && (plan.styles.contains(.codeBlockBackground)
+                || plan.styles.contains(.paragraph(.codeBlock)))
         })
     }
 
@@ -1866,7 +1905,7 @@ struct MarkdownEngineCoreTests {
         }
     }
 
-    @Test func sourcePreviewStylePlanKeepsTableSourceCodeStyledWithoutTableSemantics() throws {
+    @Test func sourceModePreviewConfigurationDoesNotAddPreviewTableStyles() throws {
         let text = """
         | A | B |
         |---|---|
@@ -1888,34 +1927,23 @@ struct MarkdownEngineCoreTests {
             tokens: tokens,
             configuration: configuration
         )
-        let sourceDisplayRanges = state.displayRanges(intersectingStorageRange: tableToken.range)
+        let tableDisplayRanges = state.displayRanges(intersectingStorageRange: tableToken.range)
 
-        #expect(plans.contains { plan in
-            sourceDisplayRanges.contains { sourceRange in
-                NSIntersectionRange(plan.range, sourceRange).length > 0
+        #expect(state.display == text)
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
+        #expect(!plans.contains { $0.styles.contains(.sourcePreviewContainer) })
+        #expect(!plans.contains { $0.styles.contains(.sourcePreviewContent) })
+        #expect(!plans.contains { plan in
+            tableDisplayRanges.contains { tableRange in
+                NSIntersectionRange(plan.range, tableRange).length > 0
             } && plan.styles.contains(.font(.code))
                 && plan.styles.contains(.codeBlockBackground)
                 && plan.styles.contains(.paragraph(.codeBlock))
         })
-        #expect(!plans.contains { plan in
-            sourceDisplayRanges.contains { sourceRange in
-                NSIntersectionRange(plan.range, sourceRange).length > 0
-            } && plan.styles.contains {
-                if case .table = $0 { return true }
-                return false
-            }
-        })
-        #expect(plans.contains { plan in
-            !sourceDisplayRanges.contains { sourceRange in
-                NSIntersectionRange(plan.range, sourceRange).length > 0
-            } && plan.styles.contains {
-                if case .table = $0 { return true }
-                return false
-            }
-        })
     }
 
-    @Test func sourcePreviewStylePlanAttachesPreviewWithoutReplacingVisibleSource() throws {
+    @Test func sourceModePreviewConfigurationDoesNotAttachPreviewImages() throws {
         let text = "![Alt](https://example.com/image.png)"
         let configuration = MarkdownCoreConfiguration(
             editingMode: .source,
@@ -1935,26 +1963,22 @@ struct MarkdownEngineCoreTests {
             return nil
         }
 
-        #expect(roles.contains {
-            if case .sourcePreview(let request) = $0,
-               case .markdownImage(let image) = request.kind {
-                return image.altText == "Alt"
-            }
+        #expect(state.display == text)
+        #expect(!state.containsSourcePreviews)
+        #expect(state.sourcePreviewRequests.isEmpty)
+        #expect(!roles.contains {
+            if case .sourcePreview = $0 { return true }
             return false
         })
-        #expect(roles.contains {
+        #expect(!roles.contains {
             if case .sourcePreviewLabel("Preview") = $0 { return true }
             return false
         })
-        #expect(plans.contains { plan in
+        #expect(!plans.contains { plan in
             plan.styles.contains(.sourcePreviewContainer)
         })
-        #expect(plans.contains { plan in
+        #expect(!plans.contains { plan in
             plan.styles.contains(.sourcePreviewContent)
-        })
-        #expect(!roles.contains {
-            if case .markdownImage = $0 { return true }
-            return false
         })
     }
 
@@ -2605,14 +2629,14 @@ struct MarkdownEngineCoreTests {
 
         #expect(plans.contains {
             NSIntersectionRange($0.range, taskRange).length > 0
-                && $0.styles.contains(.codeBlockBackground)
-                && $0.styles.contains(.paragraph(.codeBlock))
+                && $0.styles.contains(.paragraph(.list(indentLevel: 0, checked: true)))
                 && $0.styles.contains(.spellingSuppressed)
         })
-        #expect(plans.contains {
+        #expect(!plans.contains {
             NSIntersectionRange($0.range, taskRange).length > 0
-                && $0.styles.contains(.font(.code))
-                && $0.styles.contains(.spellingSuppressed)
+                && ($0.styles.contains(.font(.code))
+                    || $0.styles.contains(.paragraph(.codeBlock))
+                    || $0.styles.contains(.codeBlockBackground))
         })
 
         #expect(!plans.flatMap(\.styles).contains(.imageAttachment(.taskCheckbox(checked: true))))
@@ -4028,7 +4052,10 @@ struct MarkdownEngineCoreTests {
     }
 
     @Test func pasteRulesSanitizeTextAndInsertBlockEmbeds() throws {
-        #expect(MarkdownPasteRules.sanitizedText("  a\n\n\n\nb  ") == "a\n\nb")
+        #expect(MarkdownPasteRules.sanitizedText("  a\n\n\n\nb  ") == "  a\n\n\n\nb  ")
+        #expect(MarkdownPasteRules.sanitizedText(" ABCD") == " ABCD")
+        #expect(MarkdownPasteRules.sanitizedText("\nABCD") == "\nABCD")
+        #expect(MarkdownPasteRules.sanitizedText("   ") == "   ")
         #expect(MarkdownPasteRules.pastableTextExtensions.contains("markdown"))
 
         #expect(try #require(MarkdownPasteRules.blockEmbedEdit(
@@ -4050,6 +4077,94 @@ struct MarkdownEngineCoreTests {
             replacement: "![[Image]]",
             selectedRange: NSRange(location: 17, length: 0)
         ))
+    }
+
+    @Test func pasteRulesConvertHTMLClipboardToMarkdown() {
+        let html = """
+        <h1>Title</h1>
+        <p>This is <strong>bold</strong>, <em>italic</em>, <code>x</code>, and <a href="https://example.com">site</a>.</p>
+        <ul><li>one</li><li>two</li></ul>
+        <pre><code class="language-swift">let x = 1</code></pre>
+        <table><tr><th>Name</th><th>Count</th></tr><tr><td>A</td><td>1</td></tr></table>
+        """
+
+        #expect(MarkdownPasteRules.markdownText(fromHTML: html) == """
+        # Title
+
+        This is **bold**, *italic*, `x`, and [site](https://example.com).
+
+        - one
+        - two
+
+        ```swift
+        let x = 1
+        ```
+
+        | Name | Count |
+        | --- | --- |
+        | A | 1 |
+        """)
+    }
+
+    @Test func pasteRulesRenderMarkdownClipboardHTML() {
+        let html = MarkdownPasteRules.htmlFragment(fromMarkdown: """
+        # Title
+
+        **bold** and [site](https://example.com)
+
+        - one
+        - two
+        """)
+
+        #expect(html.contains("<h1>Title</h1>"))
+        #expect(html.contains("<strong>bold</strong>"))
+        #expect(html.contains(#"<a href="https://example.com">site</a>"#))
+        #expect(html.contains("<ul><li>one</li><li>two</li></ul>"))
+    }
+
+    @Test func pasteRulesRenderVisiblePlainTextForClipboard() {
+        let visible = MarkdownPasteRules.visiblePlainText(fromMarkdown: """
+        ---
+        title: Hidden
+        ---
+
+        # Title
+
+        **bold** and [site](https://example.com)
+
+        ![alt](image.png)
+        """)
+
+        #expect(visible == """
+        Title
+
+        bold and site
+
+        alt
+        """)
+    }
+
+    @Test func pasteRulesBuildClipboardPayloadForRichCopy() {
+        let payload = MarkdownPasteRules.clipboardPayload(fromMarkdown: """
+        # Title
+
+        **bold** and [site](https://example.com)
+        """)
+
+        #expect(payload.markdown == """
+        # Title
+
+        **bold** and [site](https://example.com)
+        """)
+        #expect(payload.visibleText == """
+        Title
+
+        bold and site
+        """)
+        #expect(payload.html.contains("<h1>Title</h1>"))
+        #expect(payload.html.contains("<strong>bold</strong>"))
+        #expect(payload.html.contains(#"<a href="https://example.com">site</a>"#))
+        #expect(payload.rtfData == nil)
     }
 
     @Test func stylePlannerEmitsSemanticStylesWithoutPlatformTypes() {
@@ -4843,6 +4958,22 @@ struct MarkdownEngineCoreTests {
         #expect(transaction.operations.count == 2)
         #expect(transaction.operations.map(\.replacement) == ["**", "**"])
         #expect(session.history.count == 1)
+    }
+
+    @Test func editorSessionPastePreservesLeadingInvisibleTextCharacters() throws {
+        var session = EditorSession(text: "prefix", selectedRange: NSRange(location: 6, length: 0))
+        let pasteText = " ABCD\n\n\nY\n"
+        let result = session.dispatch(.pasteText(pasteText, source: .paste))
+        let transaction = try #require(result.transaction)
+
+        #expect(result.didChangeDocument)
+        #expect(session.state.sourceText == "prefix\(pasteText)")
+        #expect(transaction.operations.map(\.replacement) == [pasteText])
+        #expect(session.state.selection.storageRange == NSRange(location: 6 + (pasteText as NSString).length, length: 0))
+
+        var newlineSession = EditorSession(text: "prefix", selectedRange: NSRange(location: 6, length: 0))
+        _ = newlineSession.dispatch(.pasteText("\nABCD", source: .paste))
+        #expect(newlineSession.state.sourceText == "prefix\nABCD")
     }
 
     @Test func editorSessionKeepsCompositionOutsideTransactionHistory() {

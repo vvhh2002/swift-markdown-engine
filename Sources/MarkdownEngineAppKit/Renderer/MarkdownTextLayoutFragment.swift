@@ -891,9 +891,13 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 let borderColor = tableBorderColor(at: documentLineRange.location, textStorage: ts)
 
                 if drawsBackgrounds {
-                    guard tableRangeContainsHeader(documentLineRange, textStorage: ts) else { continue }
-                    borderColor.withAlphaComponent(0.10).setFill()
-                    NSBezierPath(rect: rect).fill()
+                    if tableRangeContainsHeader(documentLineRange, textStorage: ts) {
+                        tableHeaderBackgroundColor(at: documentLineRange.location, textStorage: ts).setFill()
+                        NSBezierPath(rect: rect).fill()
+                    } else if let row = tableRowIndex(in: documentLineRange, textStorage: ts), row.isMultiple(of: 2) == false {
+                        tableAlternateRowBackgroundColor(at: documentLineRange.location, textStorage: ts).setFill()
+                        NSBezierPath(rect: rect).fill()
+                    }
                 } else {
                     borderColor.setStroke()
                     let path = NSBezierPath(rect: rect)
@@ -977,8 +981,34 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     private func tableBorderColor(at location: Int, textStorage: NSTextStorage) -> NSColor {
         (textStorage.attribute(.markdownTableBorderColor, at: location, effectiveRange: nil) as? NSColor)
-            ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.mutedText.withAlphaComponent(0.32)
+            ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.tableBorder
             ?? NSColor.separatorColor.withAlphaComponent(0.55)
+    }
+
+    private func tableHeaderBackgroundColor(at location: Int, textStorage: NSTextStorage) -> NSColor {
+        (textStorage.attribute(.markdownTableHeaderBackgroundColor, at: location, effectiveRange: nil) as? NSColor)
+            ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.tableHeaderBackground
+            ?? NSColor.separatorColor.withAlphaComponent(0.10)
+    }
+
+    private func tableAlternateRowBackgroundColor(at location: Int, textStorage: NSTextStorage) -> NSColor {
+        (textStorage.attribute(.markdownTableAlternateRowBackgroundColor, at: location, effectiveRange: nil) as? NSColor)
+            ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.tableAlternateRowBackground
+            ?? .clear
+    }
+
+    private func tableRowIndex(in range: NSRange, textStorage: NSTextStorage) -> Int? {
+        var rowIndex: Int?
+        textStorage.enumerateAttribute(.markdownTableRowIndex, in: range, options: []) { value, _, stop in
+            if let value = value as? Int {
+                rowIndex = value
+                stop.pointee = true
+            } else if let value = value as? NSNumber {
+                rowIndex = value.intValue
+                stop.pointee = true
+            }
+        }
+        return rowIndex
     }
 
     private func tableStrokeWidth() -> CGFloat {

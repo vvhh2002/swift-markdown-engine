@@ -316,6 +316,12 @@ extension NativeTextViewCoordinator {
         restyleTextView(tv, paragraphCandidates: [fullRange])
     }
 
+    @objc func handleDiagramRendererChange(_ notification: Notification) {
+        guard let tv = textView else { return }
+        let fullRange = NSRange(location: 0, length: (tv.string as NSString).length)
+        restyleTextView(tv, paragraphCandidates: [fullRange])
+    }
+
     private func actionName(for command: MarkdownTableEditCommand) -> String {
         switch command {
         case .insertTable:

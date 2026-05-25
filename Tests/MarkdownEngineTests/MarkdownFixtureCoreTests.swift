@@ -73,26 +73,26 @@ struct MarkdownFixtureCoreTests {
                 .tocMarker: 1,
                 .link: 1
             ],
-            "typora/Markdown Reference.md": [
+            "editor-reference/Markdown Reference.md": [
                 .heading: 1,
                 .link: 1,
                 .codeBlock: 1,
                 .footnoteReference: 1,
                 .footnoteDefinition: 1
             ],
-            "typora/Table Editing.md": [
+            "editor-reference/Table Editing.md": [
                 .heading: 1,
                 .link: 1,
                 .codeBlock: 2,
                 .image: 1,
                 .listItem: 1
             ],
-            "typora/Draw Diagrams With Markdown.md": [
+            "editor-reference/Draw Diagrams With Markdown.md": [
                 .heading: 1,
                 .link: 1,
                 .image: 1
             ],
-            "typora/Use Images in Typora.md": [
+            "editor-reference/Use Images.md": [
                 .heading: 1,
                 .link: 1,
                 .image: 1,

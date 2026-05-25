@@ -55,6 +55,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// `"![[my-image]]"`) to insert at the caret, or `nil` to fall through
     /// to the system's default plain-text paste.
     public var onPasteImage: ((NSPasteboard) -> String?)?
+    /// Optional file-drop hook. The engine computes the proposed insertion
+    /// range from the drop location; embedders convert file URLs into Markdown
+    /// snippets and return the text to insert at that range.
+    public var onFileDrop: ((MarkdownEditorFileDropContext) -> String?)?
 
     /// Fires when the user clicks a `[[Name]]` link. The argument is the
     /// resolved opaque identifier (or the display name when no resolver
@@ -63,6 +67,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// Fires whenever the caret rect inside an active wiki-link changes,
     /// so embedders can position a follow-the-caret UI.
     public var onCaretRectChange: ((CGRect) -> Void)?
+    /// Fires when the editor's storage-coordinate selection changes.
+    public var onSelectionRangeChange: ((NSRange) -> Void)?
     /// Fires when the caret enters or leaves a `[[Name]]` or `![[…]]`
     /// token. `nil` means the caret is no longer inside such a token.
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
@@ -83,8 +89,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         documentId: String = "default",
         isEditable: Bool = true,
         onPasteImage: ((NSPasteboard) -> String?)? = nil,
+        onFileDrop: ((MarkdownEditorFileDropContext) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
+        onSelectionRangeChange: ((NSRange) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onTableSelectionChange: ((TableSelection?) -> Void)? = nil
@@ -98,8 +106,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.documentId = documentId
         self.isEditable = isEditable
         self.onPasteImage = onPasteImage
+        self.onFileDrop = onFileDrop
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = onCaretRectChange
+        self.onSelectionRangeChange = onSelectionRangeChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onTableSelectionChange = onTableSelectionChange
@@ -128,6 +138,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         let textView = NativeTextView(usingTextLayoutManager: true)
         textView.identifier = NSUserInterfaceItemIdentifier("markdown-native-text-view")
         textView.setAccessibilityIdentifier("markdown-native-text-view")
+        textView.setAccessibilityLabel("Markdown Editor")
+        textView.setAccessibilityHelp("Edit Markdown content.")
 
         // Configure the TextKit 2 text container.
         guard let textContainer = textView.textContainer,
@@ -178,6 +190,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isAutomaticDataDetectionEnabled = true
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.onPasteImage = onPasteImage
+        textView.onFileDrop = onFileDrop
+        textView.registerForDraggedTypes([.fileURL])
+        textView.markdownClipboardSourceProvider = { [weak coordinator = context.coordinator] displayRange, displayText in
+            coordinator?.markdownSourceForClipboard(displayRange: displayRange, displayText: displayText)
+        }
         textView.performCoreUndo = { [weak coordinator = context.coordinator, weak textView] in
             guard let coordinator, let textView else { return false }
             return coordinator.performCoreUndo(in: textView)
@@ -215,6 +232,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.displayState = initialState
         context.coordinator.wikiLinkMetadata = initialState.wikiLinkMetadata
         context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onSelectionRangeChange = onSelectionRangeChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.onTableSelectionChange = onTableSelectionChange
@@ -228,6 +246,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             if abs(newWidth - lastObservedViewportWidth) > 0.5 {
                 lastObservedViewportWidth = newWidth
                 configureTextLayout(textView, in: scrollView, configuration: textView.configuration)
+                textView.invalidateLineNumberRuler()
                 context.coordinator.didEnsureLayoutForCurrentDocument = false
                 context.coordinator.updateCodeBlockSelection(textView: textView)
                 context.coordinator.updateTableSelection(textView: textView)
@@ -239,9 +258,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             guard abs(textView.frame.height - scrollView.contentView.bounds.height) > 1 else { return }
             textView.recalcOverscroll(for: scrollView)
             scrollView.clampToInsets()
+            textView.invalidateLineNumberRuler()
         }
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil) { _ in
             textView.ensureVisibleLayout()
+            textView.invalidateLineNumberRuler()
             if context.coordinator.isWritingToolsActive {
                 context.coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
             }
@@ -275,6 +296,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
         if let bottomTextView = nsView.documentView as? NativeTextView {
             bottomTextView.onPasteImage = onPasteImage
+            bottomTextView.onFileDrop = onFileDrop
+            bottomTextView.markdownClipboardSourceProvider = { [weak coordinator = context.coordinator] displayRange, displayText in
+                coordinator?.markdownSourceForClipboard(displayRange: displayRange, displayText: displayText)
+            }
         }
         if nsView.hasVerticalScroller != configuration.scrollers.hasVerticalScroller {
             nsView.hasVerticalScroller = configuration.scrollers.hasVerticalScroller
@@ -300,11 +325,19 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // value-based comparison; full equality isn't required because the
         // embedder is the source of truth.
         if context.coordinator.configuration.services.images.fingerprint()
-            != configuration.services.images.fingerprint() {
+            != configuration.services.images.fingerprint()
+            || context.coordinator.configuration.services.diagrams.fingerprint()
+            != configuration.services.diagrams.fingerprint() {
             context.coordinator.configuration.services = configuration.services
             (nsView.documentView as? NativeTextView)?.configuration.services = configuration.services
         }
         let editingModeChanged = context.coordinator.configuration.editingMode != configuration.editingMode
+        let sourceSelectionToRestore: NSRange? = {
+            guard editingModeChanged else { return nil }
+            let displaySelection = textView.selectedRange()
+            return context.coordinator.displayState?.storageRange(forDisplayRange: displaySelection)
+                ?? displaySelection
+        }()
         context.coordinator.configuration = configuration
         (nsView.documentView as? NativeTextView)?.configuration = configuration
         textView.isEditable = isEditable
@@ -373,6 +406,24 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             from: text,
             invalidateLayout: isNodeSwitch
         )
+        if let sourceSelectionToRestore,
+           let displayState = context.coordinator.displayState {
+            let displaySelection = displayState.displayRange(forStorageRange: sourceSelectionToRestore)
+            let displayLength = (displayState.display as NSString).length
+            let location = min(max(0, displaySelection.location), displayLength)
+            let safeSelection = NSRange(
+                location: location,
+                length: min(max(0, displaySelection.length), max(0, displayLength - location))
+            )
+            context.coordinator.isProgrammaticEdit = true
+            textView.setSelectedRange(safeSelection)
+            context.coordinator.isProgrammaticEdit = false
+            context.coordinator.syncEditorSession(
+                storageText: displayState.storage,
+                displayState: displayState,
+                displaySelection: safeSelection
+            )
+        }
         if shouldCenterExternalAppend {
             let displayLength = (textView.string as NSString).length
             context.coordinator.isProgrammaticEdit = true
@@ -395,6 +446,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
 
         context.coordinator.onCaretRectChange = onCaretRectChange
+        context.coordinator.onSelectionRangeChange = onSelectionRangeChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.onTableSelectionChange = onTableSelectionChange
@@ -408,6 +460,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             fontSize: fontSize,
             isWikiLinkActive: $isWikiLinkActive,
             onLinkClick: onLinkClick,
+            onSelectionRangeChange: onSelectionRangeChange,
             onInlineSelectionChange: onInlineSelectionChange
         )
         coordinator.documentId = documentId
@@ -449,7 +502,7 @@ private func configureTextLayout(
     configuration: MarkdownEditorConfiguration
 ) {
     let wraps = configuration.textLayout.lineWrapping == .wrap
-    textView.textContainer?.widthTracksTextView = wraps
+    textView.textContainer?.widthTracksTextView = false
     textView.textContainer?.heightTracksTextView = false
     textView.isHorizontallyResizable = !wraps
     textView.autoresizingMask = wraps ? [.width] : []
@@ -488,4 +541,5 @@ private func configureLineNumberRuler(
     ruler.apply(configuration: configuration)
     scrollView.hasVerticalRuler = true
     scrollView.rulersVisible = true
+    textView.invalidateLineNumberRuler()
 }

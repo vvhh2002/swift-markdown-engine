@@ -70,7 +70,12 @@ public enum MarkdownStyleApplierUIKit {
                     }
                 }
             case .codeBlockBackground:
-                attrs[.backgroundColor] = configuration.theme.codeBlockBackground
+                attrs[.backgroundColor] = styles.containsCodeBlockParagraph
+                    ? configuration.theme.codeBlockBackground
+                    : configuration.theme.inlineCodeBackground
+                if !styles.containsCodeBlockParagraph {
+                    attrs[.foregroundColor] = configuration.theme.inlineCodeText
+                }
             case .sourcePreviewContainer:
                 attrs[.markdownSourcePreviewContainer] = true
             case .sourcePreviewContent:
@@ -87,11 +92,13 @@ public enum MarkdownStyleApplierUIKit {
                 }
                 if case .blockQuote(let level) = role {
                     attrs[.blockQuoteLevel] = max(level, 1)
-                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                    attrs[.blockQuoteBarColor] = configuration.theme.blockQuoteBar
+                    attrs[.blockQuoteBackgroundColor] = configuration.theme.blockQuoteBackground
                 }
                 if case .callout(_, let level) = role {
                     attrs[.blockQuoteLevel] = max(level, 1)
-                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                    attrs[.blockQuoteBarColor] = configuration.theme.blockQuoteBar
+                    attrs[.blockQuoteBackgroundColor] = configuration.theme.blockQuoteBackground
                 }
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
@@ -106,7 +113,9 @@ public enum MarkdownStyleApplierUIKit {
                 }
             case .table(let role):
                 attrs[.markdownTable] = true
-                attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
+                attrs[.markdownTableBorderColor] = configuration.theme.tableBorder
+                attrs[.markdownTableHeaderBackgroundColor] = configuration.theme.tableHeaderBackground
+                attrs[.markdownTableAlternateRowBackgroundColor] = configuration.theme.tableAlternateRowBackground
                 switch role {
                 case .table:
                     attrs[.paragraphStyle] = tableParagraphStyle(
@@ -123,16 +132,19 @@ public enum MarkdownStyleApplierUIKit {
                     )
                 case .headerRow, .headerCell:
                     attrs[.markdownTableHeader] = true
-                    attrs[.font] = baseFont.withSymbolicTraits(.traitBold)
+                    attrs[.backgroundColor] = configuration.theme.tableHeaderBackground
+                    attrs[.font] = tableHeaderFont(baseFont: baseFont, configuration: configuration)
                 case .delimiterRow:
                     attrs[.foregroundColor] = configuration.theme.mutedText
                     attrs[.font] = codeFont
-                case .bodyRow, .bodyCell:
-                    break
+                case .bodyRow(let row):
+                    attrs[.markdownTableRowIndex] = row
+                case .bodyCell(let row, _, _):
+                    attrs[.markdownTableRowIndex] = row
                 }
             case .horizontalRule:
                 attrs[.horizontalRule] = true
-                attrs[.horizontalRuleColor] = configuration.theme.mutedText
+                attrs[.horizontalRuleColor] = configuration.theme.horizontalRule
                 attrs[.foregroundColor] = UIColor.clear
                 attrs[.paragraphStyle] = horizontalRuleParagraphStyle(
                     baseFont: baseFont,
@@ -144,7 +156,7 @@ public enum MarkdownStyleApplierUIKit {
             case .underline:
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             case .highlight:
-                attrs[.backgroundColor] = UIColor.systemYellow.withAlphaComponent(0.35)
+                attrs[.backgroundColor] = configuration.theme.highlightBackground
             case .abbreviation:
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
             case .subscriptText:
@@ -194,8 +206,41 @@ public enum MarkdownStyleApplierUIKit {
         for style in styles {
             guard case .imageAttachment(let role) = style else { continue }
             switch role {
-            case .taskCheckbox, .htmlMedia, .sourcePreviewLabel:
+            case .taskCheckbox, .sourcePreviewLabel:
                 continue
+            case .htmlMedia(let request):
+                let image = htmlMediaCardImage(request: request, baseFont: baseFont, configuration: configuration)
+                applyImageAttachment(
+                    image,
+                    bounds: CGRect(origin: .zero, size: image.size),
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing,
+                    hidesRemainingCharacters: true
+                )
+            case .tableOfContents(let request):
+                let image = tableOfContentsCardImage(request: request, baseFont: baseFont, configuration: configuration)
+                applyImageAttachment(
+                    image,
+                    bounds: CGRect(origin: .zero, size: image.size),
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing,
+                    hidesRemainingCharacters: true
+                )
+            case .pageBreak:
+                let image = pageBreakImage(baseFont: baseFont, configuration: configuration)
+                applyImageAttachment(
+                    image,
+                    bounds: CGRect(origin: .zero, size: image.size),
+                    range: range,
+                    to: attributedString,
+                    baseFont: baseFont,
+                    paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing,
+                    hidesRemainingCharacters: true
+                )
             case .sourcePreview(let request):
                 applySourcePreviewAttachmentIfNeeded(
                     request,
@@ -332,7 +377,18 @@ public enum MarkdownStyleApplierUIKit {
                 paragraphSpacing: nil,
                 hidesRemainingCharacters: false
             )
-        case .htmlMedia, .table, .htmlBlock, .htmlInline:
+        case .htmlMedia(let request):
+            let image = htmlMediaCardImage(request: request, baseFont: baseFont, configuration: configuration)
+            applyImageAttachment(
+                image,
+                bounds: CGRect(origin: .zero, size: image.size),
+                range: range,
+                to: attributedString,
+                baseFont: baseFont,
+                paragraphSpacing: configuration.core.imageEmbed.paragraphSpacing,
+                hidesRemainingCharacters: false
+            )
+        case .table, .htmlBlock, .htmlInline:
             return
         }
     }
@@ -406,6 +462,144 @@ public enum MarkdownStyleApplierUIKit {
         }
     }
 
+    private static func htmlMediaCardImage(
+        request: MarkdownHTMLMediaRequest,
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> UIImage {
+        let size = cardSize(baseFont: baseFont, configuration: configuration, rowCount: 2)
+        return renderCard(size: size, configuration: configuration) { context, size in
+            let titleText = request.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            draw(
+                "\(request.kind.rawValue.uppercased())  \((titleText?.isEmpty == false ? titleText : nil) ?? "Media")",
+                in: CGRect(x: 18, y: 14, width: size.width - 36, height: 22),
+                font: UIFont.systemFont(ofSize: max(12, baseFont.pointSize * 0.82), weight: .semibold),
+                color: configuration.theme.bodyText
+            )
+            draw(
+                request.source,
+                in: CGRect(x: 18, y: 42, width: size.width - 36, height: 20),
+                font: UIFont.monospacedSystemFont(ofSize: max(11, baseFont.pointSize * 0.75), weight: .regular),
+                color: configuration.theme.mutedText
+            )
+        }
+    }
+
+    private static func tableOfContentsCardImage(
+        request: MarkdownTOCRequest,
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> UIImage {
+        let items = Array(request.items.prefix(9))
+        let size = cardSize(baseFont: baseFont, configuration: configuration, rowCount: max(items.count, 1) + 1)
+        return renderCard(size: size, configuration: configuration) { _, size in
+            draw(
+                "Table of Contents",
+                in: CGRect(x: 18, y: 14, width: size.width - 36, height: 22),
+                font: UIFont.systemFont(ofSize: max(13, baseFont.pointSize * 0.9), weight: .semibold),
+                color: configuration.theme.bodyText
+            )
+            if items.isEmpty {
+                draw(
+                    "No headings",
+                    in: CGRect(x: 18, y: 42, width: size.width - 36, height: 20),
+                    font: UIFont.systemFont(ofSize: max(11, baseFont.pointSize * 0.78)),
+                    color: configuration.theme.mutedText
+                )
+            } else {
+                let rowHeight = max(18, ceil(baseFont.pointSize * 1.18))
+                for (index, item) in items.enumerated() {
+                    let indent = CGFloat(max(0, item.level - 1)) * 14
+                    draw(
+                        item.title,
+                        in: CGRect(
+                            x: 18 + indent,
+                            y: 42 + CGFloat(index) * rowHeight,
+                            width: size.width - 36 - indent,
+                            height: rowHeight
+                        ),
+                        font: UIFont.systemFont(ofSize: max(11, baseFont.pointSize * 0.78)),
+                        color: configuration.theme.link
+                    )
+                }
+            }
+        }
+    }
+
+    private static func pageBreakImage(
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> UIImage {
+        let size = CGSize(width: min(max(configuration.core.imageEmbed.fallbackMaxWidth, 360), 560), height: 34)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            cg.setStrokeColor(configuration.theme.horizontalRule.cgColor)
+            cg.setLineWidth(1)
+            cg.setLineDash(phase: 0, lengths: [6, 4])
+            let y = size.height / 2
+            cg.move(to: CGPoint(x: 16, y: y))
+            cg.addLine(to: CGPoint(x: size.width - 16, y: y))
+            cg.strokePath()
+            let labelRect = CGRect(x: (size.width - 92) / 2, y: y - 10, width: 92, height: 20)
+            UIBezierPath(roundedRect: labelRect.insetBy(dx: -6, dy: -1), cornerRadius: 5).addClip()
+            configuration.theme.codeBlockBackground.setFill()
+            UIRectFill(labelRect.insetBy(dx: -6, dy: -1))
+            draw(
+                "Page Break",
+                in: labelRect,
+                font: UIFont.systemFont(ofSize: max(10, baseFont.pointSize * 0.72), weight: .medium),
+                color: configuration.theme.mutedText,
+                alignment: .center
+            )
+        }
+    }
+
+    private static func cardSize(
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration,
+        rowCount: Int
+    ) -> CGSize {
+        let rowHeight = max(18, ceil(baseFont.pointSize * 1.18))
+        return CGSize(
+            width: min(max(configuration.core.imageEmbed.fallbackMaxWidth, 360), 560),
+            height: max(76, 36 + CGFloat(rowCount) * rowHeight)
+        )
+    }
+
+    private static func renderCard(
+        size: CGSize,
+        configuration: MarkdownEditorConfiguration,
+        drawContent: (UIGraphicsImageRendererContext, CGSize) -> Void
+    ) -> UIImage {
+        UIGraphicsImageRenderer(size: size).image { context in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 8)
+            configuration.theme.codeBlockBackground.withAlphaComponent(0.78).setFill()
+            path.fill()
+            configuration.theme.tableBorder.withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            drawContent(context, size)
+        }
+    }
+
+    private static func draw(
+        _ text: String,
+        in rect: CGRect,
+        font: UIFont,
+        color: UIColor,
+        alignment: NSTextAlignment = .left
+    ) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = alignment
+        (text as NSString).draw(in: rect, withAttributes: [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph
+        ])
+    }
+
     private static func latexSource(in text: String, range: NSRange, isBlock: Bool) -> String {
         let nsText = text as NSString
         guard range.location >= 0, range.location + range.length <= nsText.length else { return "" }
@@ -445,6 +639,18 @@ public enum MarkdownStyleApplierUIKit {
         case .hiddenMarker:
             return UIFont.systemFont(ofSize: configuration.core.markers.hiddenMarkerFontSize)
         }
+    }
+
+    private static func tableHeaderFont(
+        baseFont: UIFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> UIFont {
+        let weight = min(max(configuration.theme.tableHeaderFontWeight, -1), 1)
+        let descriptor = baseFont.fontDescriptor.addingAttributes([
+            .traits: [UIFontDescriptor.TraitKey.weight: weight]
+        ])
+        let weighted = UIFont(descriptor: descriptor, size: baseFont.pointSize)
+        return weight <= 0 ? weighted : weighted.withSymbolicTraits(.traitBold)
     }
 
     private static func paragraphStyle(
@@ -512,6 +718,17 @@ public enum MarkdownStyleApplierUIKit {
             style.firstLineHeadIndent = max(0, targetFirstLineIndent - visibleWYSIWYGIndentWidth)
             style.headIndent = CGFloat(indentLevel + 1) * configuration.core.lists.indentPerLevel
             style.defaultTabInterval = configuration.core.lists.indentPerLevel
+        case .imageBlock:
+            let lineHeight = configuration.core.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+            style.paragraphSpacingBefore = configuration.core.imageEmbed.paragraphSpacing
+            style.paragraphSpacing = configuration.core.imageEmbed.paragraphSpacing
+            style.alignment = .center
+        }
+
+        if role.usesThemeParagraphAlignment {
+            style.alignment = configuration.core.paragraph.alignment.uiKitTextAlignment
         }
 
         return style
@@ -625,6 +842,45 @@ private extension UIFont {
     func withSymbolicTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
         guard let descriptor = fontDescriptor.withSymbolicTraits(traits) else { return self }
         return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+
+private extension Array where Element == MarkdownStyleValue {
+    var containsCodeBlockParagraph: Bool {
+        contains {
+            if case .paragraph(.codeBlock) = $0 {
+                return true
+            }
+            return false
+        }
+    }
+}
+
+private extension ParagraphRole {
+    var usesThemeParagraphAlignment: Bool {
+        switch self {
+        case .body, .heading, .blockQuote, .callout, .list:
+            return true
+        case .codeBlock, .imageBlock:
+            return false
+        }
+    }
+}
+
+private extension MarkdownParagraphAlignment {
+    var uiKitTextAlignment: NSTextAlignment {
+        switch self {
+        case .natural:
+            return .natural
+        case .left:
+            return .left
+        case .center:
+            return .center
+        case .right:
+            return .right
+        case .justified:
+            return .justified
+        }
     }
 }
 #endif

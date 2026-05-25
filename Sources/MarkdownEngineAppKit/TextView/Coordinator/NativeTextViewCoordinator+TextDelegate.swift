@@ -46,6 +46,7 @@ extension NativeTextViewCoordinator {
             previousCaretLocation = min(rawSelection.location, fullLength)
             pendingPreEditActiveTokenIndices = nil
             pendingEditedRange = nil
+            (tv as? NativeTextView)?.invalidateLineNumberRuler()
             return
         }
         let wtActive = isWritingToolsActive
@@ -592,6 +593,12 @@ extension NativeTextViewCoordinator {
         if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
             pendingPreEditActiveTokenIndices = nil
             return true
+        }
+        if configuration.editingMode == .source,
+           normalizeSourceTextStorageIfNeeded(textView, reason: "input") {
+            pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
+            return false
         }
         if configuration.editingMode == .wysiwyg {
             synchronizeVisibleSourceRevealTextIfNeeded(
@@ -1209,6 +1216,10 @@ extension NativeTextViewCoordinator {
         if commandSelector == Selector(("redo:")) {
             return performCoreRedo(in: textView)
         }
+        if configuration.editingMode == .source,
+           normalizeSourceTextStorageIfNeeded(textView, reason: "command") {
+            return true
+        }
         if commandSelector == #selector(NSText.selectAll(_:)) {
             let displayLength = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: 0, length: displayLength))
@@ -1426,6 +1437,14 @@ extension NativeTextViewCoordinator {
             return true
         }
 
+        if let localTarget = localMarkdownLinkTarget(from: link),
+           let onLinkClick {
+            DispatchQueue.main.async {
+                onLinkClick(localTarget)
+            }
+            return true
+        }
+
         guard let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) else {
             return false
         }
@@ -1436,6 +1455,37 @@ extension NativeTextViewCoordinator {
             self.onLinkClick?(target)
         }
         return true
+    }
+
+    private func localMarkdownLinkTarget(from link: Any) -> String? {
+        let rawTarget: String?
+        if let url = link as? URL {
+            if let scheme = url.scheme?.lowercased(),
+               ["http", "https", "mailto"].contains(scheme) {
+                return nil
+            }
+            rawTarget = url.isFileURL ? url.path : url.relativeString
+        } else if let url = link as? NSURL {
+            let swiftURL = url as URL
+            if let scheme = swiftURL.scheme?.lowercased(),
+               ["http", "https", "mailto"].contains(scheme) {
+                return nil
+            }
+            rawTarget = swiftURL.isFileURL ? swiftURL.path : swiftURL.relativeString
+        } else if let string = link as? String {
+            rawTarget = string
+        } else {
+            rawTarget = nil
+        }
+
+        guard let target = rawTarget?.removingPercentEncoding ?? rawTarget else {
+            return nil
+        }
+        let pathExtension = (target as NSString).pathExtension.lowercased()
+        guard ["md", "markdown", "txt"].contains(pathExtension) else {
+            return nil
+        }
+        return target
     }
 
     private func internalHeadingDestination(from link: Any) -> String? {

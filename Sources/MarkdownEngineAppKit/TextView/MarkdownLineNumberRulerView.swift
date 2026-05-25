@@ -10,6 +10,11 @@ import AppKit
 import MarkdownEngineCore
 
 final class MarkdownLineNumberRulerView: NSRulerView {
+    struct DrawEntry: Equatable {
+        var lineNumber: Int
+        var rect: NSRect
+    }
+
     private weak var textView: NativeTextView?
 
     init(scrollView: NSScrollView, textView: NativeTextView) {
@@ -35,8 +40,9 @@ final class MarkdownLineNumberRulerView: NSRulerView {
             return
         }
 
-        NSColor.clear.setFill()
+        backgroundColor(for: textView).setFill()
         NSBezierPath(rect: bounds).fill()
+        drawSeparator()
 
         let visibleRange = bridge.visibleCharacterRange(in: textView.visibleRect)
             ?? NSRange(location: 0, length: min(textStorage.length, 1))
@@ -52,11 +58,35 @@ final class MarkdownLineNumberRulerView: NSRulerView {
             .paragraphStyle: paragraphStyle
         ]
 
+        let entries = Self.drawEntries(
+            for: fragments,
+            text: nsText,
+            textContainerOrigin: textView.textContainerOrigin,
+            visibleOriginY: textView.visibleRect.minY,
+            ruleThickness: ruleThickness
+        )
+        for entry in entries {
+            "\(entry.lineNumber)".draw(in: entry.rect, withAttributes: attributes)
+        }
+    }
+
+    static func drawEntries(
+        for fragments: [MarkdownLineFragment],
+        text: NSString,
+        textContainerOrigin: NSPoint,
+        visibleOriginY: CGFloat,
+        ruleThickness: CGFloat
+    ) -> [DrawEntry] {
+        var entries: [DrawEntry] = []
+        var renderedLines = Set<Int>()
+
         for fragment in fragments {
-            let lineNumber = nsText.markdownLineNumber(at: fragment.characterRange.location)
+            let lineNumber = text.markdownLineNumber(at: fragment.characterRange.location)
+            guard renderedLines.insert(lineNumber).inserted else { continue }
+
             let lineRect = fragment.usedRect.offsetBy(
-                dx: textView.textContainerOrigin.x,
-                dy: textView.textContainerOrigin.y
+                dx: textContainerOrigin.x,
+                dy: textContainerOrigin.y - visibleOriginY
             )
             let drawRect = NSRect(
                 x: 2,
@@ -64,8 +94,27 @@ final class MarkdownLineNumberRulerView: NSRulerView {
                 width: max(1, ruleThickness - 8),
                 height: max(1, lineRect.height)
             )
-            "\(lineNumber)".draw(in: drawRect, withAttributes: attributes)
+            entries.append(DrawEntry(lineNumber: lineNumber, rect: drawRect))
         }
+
+        return entries
+    }
+
+    private func backgroundColor(for textView: NativeTextView) -> NSColor {
+        if textView.drawsBackground,
+           textView.backgroundColor != .clear {
+            return textView.backgroundColor
+        }
+        return NSColor.textBackgroundColor
+    }
+
+    private func drawSeparator() {
+        let separator = NSBezierPath()
+        separator.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
+        separator.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
+        NSColor.separatorColor.withAlphaComponent(0.45).setStroke()
+        separator.lineWidth = 1
+        separator.stroke()
     }
 }
 

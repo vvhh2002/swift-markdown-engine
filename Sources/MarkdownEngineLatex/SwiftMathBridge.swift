@@ -10,6 +10,7 @@ import AppKit
 import Foundation
 import SwiftMath
 import MarkdownEngineAppKit
+import MarkdownEngineCore
 
 /// A drop-in ``LatexRenderer`` backed by [SwiftMath].
 ///
@@ -24,7 +25,7 @@ import MarkdownEngineAppKit
 /// correctly-tinted formulas.
 ///
 /// [SwiftMath]: https://github.com/mgriebling/SwiftMath
-public final class SwiftMathBridge: LatexRenderer, @unchecked Sendable {
+public final class SwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRenderer, @unchecked Sendable {
     private struct CacheKey: Hashable {
         let latex: String
         let fontSize: CGFloat
@@ -107,6 +108,38 @@ public final class SwiftMathBridge: LatexRenderer, @unchecked Sendable {
         )
     }
 
+    public func renderHTML(
+        latex: String,
+        displayMode: Bool,
+        theme: MarkdownHTMLRenderTheme
+    ) throws -> String {
+        let normalizedLatex = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedLatex.isEmpty else {
+            throw MarkdownHTMLLatexImageRendererError.emptyLatex
+        }
+
+        let fontSize: CGFloat = displayMode ? 20 : 16
+        let textColor: NSColor = theme == .dark
+            ? NSColor(calibratedRed: 0.9, green: 0.92, blue: 0.95, alpha: 1)
+            : NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.18, alpha: 1)
+        guard let entry = renderLatex(normalizedLatex, fontSize: fontSize, textColor: textColor),
+              let pngData = Self.pngData(from: entry.image) else {
+            throw MarkdownHTMLLatexImageRendererError.renderFailed
+        }
+
+        let encoded = pngData.base64EncodedString()
+        let alt = MarkdownHTMLRenderer.escapeAttribute(normalizedLatex)
+        let width = Int(ceil(entry.size.width))
+        let height = Int(ceil(entry.size.height))
+        let image = """
+        <img class="math-image" src="data:image/png;base64,\(encoded)" alt="\(alt)" width="\(width)" height="\(height)">
+        """
+        if displayMode {
+            return "<div class=\"math math-block\">\(image)</div>"
+        }
+        return "<span class=\"math math-inline\">\(image)</span>"
+    }
+
     // MARK: - Private
 
     /// Fold an `NSColor` to a 24-bit fingerprint that's good enough to
@@ -117,6 +150,14 @@ public final class SwiftMathBridge: LatexRenderer, @unchecked Sendable {
         let g = UInt32(max(0, min(255, Int(rgb.greenComponent * 255))))
         let b = UInt32(max(0, min(255, Int(rgb.blueComponent * 255))))
         return (r << 16) | (g << 8) | b
+    }
+
+    private static func pngData(from image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff) else {
+            return nil
+        }
+        return bitmap.representation(using: .png, properties: [:])
     }
 
     private func renderLatex(_ latex: String, fontSize: CGFloat, textColor: NSColor) -> CacheEntry? {
@@ -179,4 +220,20 @@ public final class SwiftMathBridge: LatexRenderer, @unchecked Sendable {
         return image
     }
 }
+
+public enum MarkdownHTMLLatexImageRendererError: LocalizedError, Sendable {
+    case emptyLatex
+    case renderFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyLatex:
+            return "The LaTeX source is empty."
+        case .renderFailed:
+            return "The LaTeX source could not be rendered."
+        }
+    }
+}
+
+public typealias MarkdownHTMLLatexImageRenderer = SwiftMathBridge
 #endif

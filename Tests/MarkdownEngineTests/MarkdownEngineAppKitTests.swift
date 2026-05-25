@@ -105,6 +105,52 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[0].attributes[.spellingState] as? Int == 0)
     }
 
+    @Test func appKitStyleApplierUsesThemeElementColors() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let theme = MarkdownEditorTheme(
+            inlineCodeText: .black,
+            inlineCodeBackground: .cyan,
+            blockQuoteBackground: .brown,
+            blockQuoteBar: .orange,
+            tableBorder: .purple,
+            tableHeaderBackground: .green,
+            tableAlternateRowBackground: .yellow,
+            horizontalRule: .blue,
+            highlightBackground: .magenta,
+            tableHeaderFontWeight: 0
+        )
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 4), styles: [.font(.code), .codeBlockBackground]),
+                StyledRangePlan(range: NSRange(location: 5, length: 4), styles: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)]),
+                StyledRangePlan(range: NSRange(location: 10, length: 4), styles: [.paragraph(.blockQuote(level: 1))]),
+                StyledRangePlan(range: NSRange(location: 15, length: 4), styles: [.table(.bodyRow(row: 1))]),
+                StyledRangePlan(range: NSRange(location: 20, length: 4), styles: [.table(.headerCell(column: 0, alignment: .left))]),
+                StyledRangePlan(range: NSRange(location: 25, length: 4), styles: [.horizontalRule]),
+                StyledRangePlan(range: NSRange(location: 30, length: 4), styles: [.highlight])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: codeFont,
+            codeBackgroundColor: .red,
+            configuration: MarkdownEditorConfiguration(theme: theme)
+        )
+
+        #expect((attrs[0].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.cyan) == true)
+        #expect((attrs[0].attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.black) == true)
+        #expect((attrs[1].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.red) == true)
+        #expect((attrs[2].attributes[.blockQuoteBarColor] as? NSColor)?.isEqual(NSColor.orange) == true)
+        #expect((attrs[2].attributes[.blockQuoteBackgroundColor] as? NSColor)?.isEqual(NSColor.brown) == true)
+        #expect((attrs[3].attributes[.markdownTableBorderColor] as? NSColor)?.isEqual(NSColor.purple) == true)
+        #expect((attrs[3].attributes[.markdownTableAlternateRowBackgroundColor] as? NSColor)?.isEqual(NSColor.yellow) == true)
+        #expect(attrs[3].attributes[.markdownTableRowIndex] as? Int == 1)
+        #expect((attrs[4].attributes[.markdownTableHeaderBackgroundColor] as? NSColor)?.isEqual(NSColor.green) == true)
+        #expect((attrs[4].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.green) == true)
+        #expect((attrs[5].attributes[.horizontalRuleColor] as? NSColor)?.isEqual(NSColor.blue) == true)
+        #expect((attrs[6].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.magenta) == true)
+    }
+
     @Test func appKitStylerKeepsHeadingStyleWhenWysiwygHeadingShowsSource() throws {
         let source = "# Title"
         let document = MarkdownParsedDocument.parse(source)
@@ -190,6 +236,32 @@ struct MarkdownEngineAppKitTests {
 
         #expect(paragraph.firstLineHeadIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 2)
         #expect(paragraph.headIndent == MarkdownEditorConfiguration.default.lists.indentPerLevel * 3)
+    }
+
+    @Test func appKitStyleApplierUsesConfiguredParagraphAlignment() throws {
+        let baseFont = NSFont.systemFont(ofSize: 14)
+        let configuration = MarkdownEditorConfiguration(
+            paragraph: ParagraphStyle(alignment: .center)
+        )
+        let attrs = MarkdownStyleApplierAppKit.attributes(
+            for: [
+                StyledRangePlan(range: NSRange(location: 0, length: 8), styles: [.paragraph(.body)]),
+                StyledRangePlan(range: NSRange(location: 10, length: 8), styles: [.paragraph(.heading(level: 1))]),
+                StyledRangePlan(range: NSRange(location: 20, length: 8), styles: [.paragraph(.codeBlock)])
+            ],
+            baseFont: baseFont,
+            fontName: baseFont.fontName,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            codeBackgroundColor: .red,
+            configuration: configuration
+        )
+
+        let bodyParagraph = try #require(attrs[0].attributes[.paragraphStyle] as? NSParagraphStyle)
+        let headingParagraph = try #require(attrs[1].attributes[.paragraphStyle] as? NSParagraphStyle)
+        let codeParagraph = try #require(attrs[2].attributes[.paragraphStyle] as? NSParagraphStyle)
+        #expect(bodyParagraph.alignment == .center)
+        #expect(headingParagraph.alignment == .center)
+        #expect(codeParagraph.alignment == .natural)
     }
 
     @Test func appKitStyleApplierMarksCodeBlockParagraphsForCustomDrawing() throws {
@@ -297,7 +369,7 @@ struct MarkdownEngineAppKitTests {
         #expect(attrs[0].attributes[.backgroundColor] == nil)
         #expect(attrs[0].attributes[.font] == nil)
         #expect(attrs[1].attributes[.markdownTableHeader] as? Bool == true)
-        #expect(attrs[1].attributes[.backgroundColor] == nil)
+        #expect(attrs[1].attributes[.backgroundColor] is NSColor)
         #expect(attrs[1].attributes[.font] is NSFont)
     }
 
@@ -604,6 +676,37 @@ struct MarkdownEngineAppKitTests {
         #expect(ruler.ruleThickness == 64)
     }
 
+    @Test func appKitLineNumberRulerDrawEntriesDeduplicateWrappedFragmentsAndApplyScrollOffset() {
+        let text = "first visual line\nsecond visual line" as NSString
+        let entries = MarkdownLineNumberRulerView.drawEntries(
+            for: [
+                MarkdownLineFragment(
+                    characterRange: NSRange(location: 0, length: 5),
+                    usedRect: CGRect(x: 0, y: 120, width: 160, height: 18),
+                    typographicBounds: CGRect(x: 0, y: 120, width: 160, height: 18)
+                ),
+                MarkdownLineFragment(
+                    characterRange: NSRange(location: 6, length: 5),
+                    usedRect: CGRect(x: 0, y: 140, width: 160, height: 18),
+                    typographicBounds: CGRect(x: 0, y: 140, width: 160, height: 18)
+                ),
+                MarkdownLineFragment(
+                    characterRange: NSRange(location: 18, length: 6),
+                    usedRect: CGRect(x: 0, y: 168, width: 160, height: 18),
+                    typographicBounds: CGRect(x: 0, y: 168, width: 160, height: 18)
+                )
+            ],
+            text: text,
+            textContainerOrigin: NSPoint(x: 0, y: 8),
+            visibleOriginY: 100,
+            ruleThickness: 52
+        )
+
+        #expect(entries.map(\.lineNumber) == [1, 2])
+        #expect(entries[0].rect.minY == 29)
+        #expect(entries[1].rect.minY == 77)
+    }
+
     @MainActor
     @Test func appKitNoWrapPolicyPreservesWideManagedWidth() {
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
@@ -655,6 +758,30 @@ struct MarkdownEngineAppKitTests {
 
         #expect(completions == [":smile:"])
         #expect(selectedIndex == 0)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewInsertsFileDropSnippetAtProposedRange() {
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.string = "Alpha Omega"
+
+        let inserted = textView.insertFileDropSnippet("[Doc](Doc.md)", at: NSRange(location: 6, length: 0))
+
+        #expect(inserted)
+        #expect(textView.string == "Alpha [Doc](Doc.md)Omega")
+        #expect(textView.selectedRange().location == ("Alpha [Doc](Doc.md)" as NSString).length)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewFileDropSnippetReplacesSelectedRange() {
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.configuration.editingMode = .wysiwyg
+        textView.string = "Before middle after"
+
+        let inserted = textView.insertFileDropSnippet("![Image](image.png)", at: NSRange(location: 7, length: 6))
+
+        #expect(inserted)
+        #expect(textView.string == "Before ![Image](image.png) after")
     }
 
     @MainActor
@@ -745,7 +872,7 @@ struct MarkdownEngineAppKitTests {
         #expect(openedTarget == "#details")
     }
 
-    @Test func appKitTocPlaceholderUsesOutlineData() throws {
+    @Test func appKitTocRenderUsesOutlineData() throws {
         let storageText = """
         [TOC]
 
@@ -759,7 +886,7 @@ struct MarkdownEngineAppKitTests {
             return nil
         }.first)
 
-        #expect((state.display as NSString).substring(with: tocRange) == "Table of Contents")
+        #expect((state.display as NSString).substring(with: tocRange) == MarkdownDisplayService.objectReplacementCharacter)
         #expect(state.outline.items.map(\.title) == ["Intro", "Details"])
         #expect(tocRequest.items.map(\.title) == ["Intro", "Details"])
         #expect(state.outline.item(forInternalLinkDestination: "#details")?.level == 2)
@@ -782,11 +909,115 @@ struct MarkdownEngineAppKitTests {
         textView.setFrameSize(NSSize(width: 40, height: textView.frame.height))
 
         #expect(viewportWidth > 0)
-        #expect(abs(textView.frame.width - viewportWidth) > 0.5)
+        #expect(abs(textView.frame.width - viewportWidth) <= 0.5)
 
         textView.syncManagedWidth(to: scrollView)
 
         #expect(abs(textView.frame.width - viewportWidth) <= 0.5)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWrapsInsideHorizontalTextInsets() {
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 40, height: 24))
+        textView.configuration = MarkdownEditorConfiguration(textInsets: TextInsets(horizontal: 24, vertical: 12))
+        textView.textContainerInset = NSSize(width: 24, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        scrollView.documentView = textView
+
+        let viewportWidth = scrollView.contentView.bounds.width
+        textView.syncManagedWidth(to: scrollView)
+
+        #expect(abs(textView.frame.width - viewportWidth) <= 0.5)
+        #expect(abs((textView.textContainer?.size.width ?? 0) - (viewportWidth - 48)) <= 0.5)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewKeepsWrapFramePinnedToViewportAfterWideSizeProposal() {
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.setFrameSize(NSSize(width: 320, height: 24))
+        textView.configuration = MarkdownEditorConfiguration(textInsets: TextInsets(horizontal: 24, vertical: 12))
+        textView.textContainerInset = NSSize(width: 24, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        scrollView.documentView = textView
+
+        let viewportWidth = scrollView.contentView.bounds.width
+        textView.syncManagedWidth(to: scrollView)
+        textView.setFrameSize(NSSize(width: viewportWidth * 4, height: textView.frame.height))
+
+        #expect(abs(textView.frame.width - viewportWidth) <= 0.5)
+        #expect(abs((textView.textContainer?.size.width ?? 0) - (viewportWidth - 48)) <= 0.5)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWrapsInsideVisibleDocumentWidthWithLineNumberGutter() throws {
+        let gutterWidth: CGFloat = 52
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+
+        let configuration = MarkdownEditorConfiguration(
+            textInsets: TextInsets(horizontal: 24, vertical: 12),
+            textLayout: TextLayoutPolicy(showsLineNumbers: true, lineNumberGutterWidth: gutterWidth)
+        )
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.setFrameSize(NSSize(width: 320, height: 24))
+        textView.configuration = configuration
+        textView.textContainerInset = NSSize(width: 24, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        scrollView.documentView = textView
+
+        let ruler = MarkdownLineNumberRulerView(scrollView: scrollView, textView: textView)
+        ruler.apply(configuration: configuration)
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+        scrollView.tile()
+
+        let rawClipWidth = scrollView.contentView.bounds.width
+        let expectedEditorWidth = rawClipWidth - gutterWidth
+        textView.syncManagedWidth(to: scrollView)
+
+        #expect(abs(rawClipWidth - 320) <= 0.5)
+        #expect(abs(textView.frame.width - expectedEditorWidth) <= 0.5)
+        #expect(abs((textView.textContainer?.size.width ?? 0) - (expectedEditorWidth - 48)) <= 0.5)
+
+        let text = String(repeating: "a b c d e f g h ", count: 20)
+        textView.textStorage?.setAttributedString(NSAttributedString(
+            string: text,
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        ))
+        let layoutManager = try #require(textView.textLayoutManager)
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+
+        var maxLineRight: CGFloat = 0
+        layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.location,
+            options: [.ensuresLayout]
+        ) { fragment in
+            for lineFragment in fragment.textLineFragments {
+                let lineRight = textView.textContainerOrigin.x
+                    + fragment.layoutFragmentFrame.minX
+                    + lineFragment.typographicBounds.maxX
+                maxLineRight = max(maxLineRight, lineRight)
+            }
+            return true
+        }
+
+        #expect(maxLineRight <= expectedEditorWidth + 0.5)
     }
 
     @MainActor
@@ -913,6 +1144,34 @@ struct MarkdownEngineAppKitTests {
         #expect(!handled)
         #expect(isWikiLinkActive)
         #expect(openedTarget == nil)
+    }
+
+    @MainActor
+    @Test func appKitLocalMarkdownLinkClickCallsHostHandler() async throws {
+        var storageText = ""
+        var isWikiLinkActive = true
+        var openedTarget: String?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = "Missing"
+
+        let handled = coordinator.textView(
+            textView,
+            clickedOnLink: URL(string: "notes/Missing%20Note.md")!,
+            at: 1
+        )
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(handled)
+        #expect(isWikiLinkActive)
+        #expect(openedTarget == "notes/Missing Note.md")
     }
 
     @MainActor
@@ -1300,6 +1559,425 @@ struct MarkdownEngineAppKitTests {
         #expect(textView.string.contains("```mermaid"))
         #expect(textView.string.contains("graph LR"))
         #expect(textView.selectedRange().length == ("Start" as NSString).length)
+    }
+
+    @MainActor
+    @Test func appKitSourceTypingInsideRawWikiLinkPreservesIdentifier() throws {
+        var storageText = "Open [[Old|node-id]] today"
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .source,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        coordinator.textView = textView
+
+        let oldRange = (textView.string as NSString).range(of: "Old")
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: oldRange,
+            replacementString: "New"
+        )
+
+        #expect(!shouldProceed)
+        #expect(storageText == "Open [[New|node-id]] today")
+        #expect(textView.string == storageText)
+    }
+
+    @MainActor
+    @Test func appKitSwitchingWysiwygToSourceRestoresRawMarkdownText() throws {
+        let storageText = "# [[Node|node-id]]"
+        var boundText = storageText
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { boundText }, set: { boundText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let wysiwygState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = wysiwygState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = wysiwygState.display
+        coordinator.textView = textView
+        #expect(textView.string == "Node")
+
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        coordinator.rebuildTextStorageAndStyle(textView, from: storageText)
+
+        #expect(textView.string == storageText)
+        #expect(coordinator.displayState?.display == storageText)
+        #expect(boundText == storageText)
+    }
+
+    @MainActor
+    @Test func appKitSourceInputNormalizesProjectedTextBeforeEditing() throws {
+        var storageText = "# [[Node|node-id]]"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let staleWysiwygState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg
+        )
+        coordinator.displayState = staleWysiwygState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = staleWysiwygState.display
+        textView.setSelectedRange((staleWysiwygState.display as NSString).range(of: "Node"))
+        coordinator.textView = textView
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "Edited"
+        )
+
+        #expect(!shouldProceed)
+        #expect(textView.string == storageText)
+        #expect(storageText == "# [[Node|node-id]]")
+        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "Node")
+    }
+
+    @MainActor
+    @Test func appKitSourcePasteDeleteUndoRedoKeepExactMarkdownSource() throws {
+        var storageText = "Open [[Node|node-id]]"
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .source,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        coordinator.textView = textView
+
+        let pasteText = "\n![Alt](https://example.com/image.png)"
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        let pasteShouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: pasteText
+        )
+        let afterPaste = "Open [[Node|node-id]]\(pasteText)"
+        #expect(!pasteShouldProceed)
+        #expect(storageText == afterPaste)
+        #expect(textView.string == afterPaste)
+
+        let idTailRange = (textView.string as NSString).range(of: "|node-id")
+        let deleteShouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: idTailRange,
+            replacementString: ""
+        )
+        let afterDelete = "Open [[Node]]\(pasteText)"
+        #expect(!deleteShouldProceed)
+        #expect(storageText == afterDelete)
+        #expect(textView.string == afterDelete)
+
+        #expect(coordinator.performCoreUndo(in: textView))
+        #expect(storageText == afterPaste)
+        #expect(textView.string == afterPaste)
+
+        #expect(coordinator.performCoreRedo(in: textView))
+        #expect(storageText == afterDelete)
+        #expect(textView.string == afterDelete)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewPastesHTMLClipboardAsMarkdown() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownHTMLPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("""
+        <h2>Imported</h2><p><strong>Bold</strong> <a href="https://example.com">link</a></p><ol><li>One</li><li>Two</li></ol>
+        """, forType: .html)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == """
+        ## Imported
+
+        **Bold** [link](https://example.com)
+
+        1. One
+        2. Two
+        """)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewPrefersExplicitMarkdownClipboardOverHTML() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownExplicitPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("<h1>Rendered</h1>", forType: .html)
+        pasteboard.setString(
+            "# Source\n\n**Exact**",
+            forType: NSPasteboard.PasteboardType(MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0])
+        )
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == "# Source\n\n**Exact**")
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWYSIWYGPastePrefersHTMLOverExplicitMarkdown() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownWYSIWYGPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("<h1>Rendered</h1>", forType: .html)
+        pasteboard.setString(
+            "# Source",
+            forType: NSPasteboard.PasteboardType(MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0])
+        )
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == "# Rendered")
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewRTFOnlyPasteConvertsToMarkdown() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let richText = NSMutableAttributedString(string: "Heading\nBold")
+        richText.addAttribute(
+            .font,
+            value: NSFont.boldSystemFont(ofSize: 20),
+            range: NSRange(location: 0, length: 7)
+        )
+        richText.addAttribute(
+            .font,
+            value: NSFont.boldSystemFont(ofSize: 13),
+            range: NSRange(location: 8, length: 4)
+        )
+        let rtf = try richText.data(
+            from: NSRange(location: 0, length: richText.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownRTFPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setData(rtf, forType: .rtf)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == """
+        ### Heading
+
+        **Bold**
+        """)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewCopyPublishesMarkdownAndHTMLClipboardFlavors() throws {
+        let pasteboard = NSPasteboard.general
+        let previousString = pasteboard.string(forType: .string)
+
+        let textView = NativeTextView(frame: .zero)
+        textView.string = "# Title\n\n**Bold**"
+        textView.setSelectedRange(NSRange(location: 0, length: (textView.string as NSString).length))
+        textView.copy(nil)
+
+        #expect(pasteboard.string(forType: .string) == "# Title\n\n**Bold**")
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0])) == "# Title\n\n**Bold**")
+        #expect(pasteboard.string(forType: .html)?.contains("<h1>Title</h1>") == true)
+        #expect(pasteboard.string(forType: .html)?.contains("<strong>Bold</strong>") == true)
+        #expect(pasteboard.data(forType: .rtf) != nil)
+
+        pasteboard.clearContents()
+        if let previousString {
+            pasteboard.setString(previousString, forType: .string)
+        }
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWYSIWYGDefaultCopyPublishesVisibleTextAndMarkdownSource() throws {
+        let pasteboard = NSPasteboard.general
+        let previousString = pasteboard.string(forType: .string)
+        let markdown = "# Title\n\n**Bold**"
+        var storageText = markdown
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: markdown,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = markdown
+
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = configuration
+        textView.string = state.display
+        textView.delegate = coordinator
+        textView.markdownClipboardSourceProvider = { _, _ in markdown }
+        coordinator.textView = textView
+        textView.setSelectedRange(NSRange(location: 0, length: (state.display as NSString).length))
+
+        textView.copy(nil)
+
+        #expect(pasteboard.string(forType: .string) == "Title\n\nBold")
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0])) == markdown)
+        #expect(pasteboard.string(forType: .html)?.contains("<h1>Title</h1>") == true)
+        #expect(pasteboard.data(forType: .rtf) != nil)
+
+        pasteboard.clearContents()
+        if let previousString {
+            pasteboard.setString(previousString, forType: .string)
+        }
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewClipboardShortcutsRouteExplicitModes() throws {
+        let pasteboard = NSPasteboard.general
+        let previousString = pasteboard.string(forType: .string)
+        let copyEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "C",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ))
+        let pastePlainEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "V",
+            charactersIgnoringModifiers: "v",
+            isARepeat: false,
+            keyCode: 9
+        ))
+
+        let textView = NativeTextView(frame: .zero)
+        textView.string = "# Title\n\n**Bold**"
+        textView.setSelectedRange(NSRange(location: 0, length: (textView.string as NSString).length))
+
+        #expect(textView.performKeyEquivalent(with: copyEvent))
+        #expect(pasteboard.string(forType: .string) == "# Title\n\n**Bold**")
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0])) == "# Title\n\n**Bold**")
+
+        pasteboard.clearContents()
+        pasteboard.setString("  Exact\n\tText  ", forType: .string)
+        pasteboard.setString("<h1>Rendered</h1>", forType: .html)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        #expect(textView.performKeyEquivalent(with: pastePlainEvent))
+        #expect(textView.string == "  Exact\n\tText  ")
+
+        pasteboard.clearContents()
+        if let previousString {
+            pasteboard.setString(previousString, forType: .string)
+        }
+    }
+
+    @MainActor
+    @Test func appKitSwitchingSourceToWysiwygProjectsSelection() throws {
+        let storageText = "# [[Node|node-id]] and **bold**"
+        var boundText = storageText
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { boundText }, set: { boundText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let sourceState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .source)
+        coordinator.displayState = sourceState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = sourceState.display
+        textView.setSelectedRange((storageText as NSString).range(of: "Node"))
+        coordinator.textView = textView
+
+        let sourceSelection = sourceState.storageRange(forDisplayRange: textView.selectedRange())
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.rebuildTextStorageAndStyle(textView, from: storageText)
+        let wysiwygState = try #require(coordinator.displayState)
+        let displaySelection = wysiwygState.displayRange(forStorageRange: sourceSelection)
+        textView.setSelectedRange(displaySelection)
+
+        #expect(textView.string == "Node and bold")
+        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "Node")
     }
 
     @MainActor

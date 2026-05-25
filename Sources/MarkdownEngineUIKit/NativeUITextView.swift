@@ -27,6 +27,7 @@ public final class NativeUITextView: UITextView {
     public var performTableEdit: ((MarkdownTableEditCommand) -> Bool)?
     public var applyCorePasteEdit: ((MarkdownTextEdit) -> Bool)?
     public var onPasteImage: ((UIPasteboard) -> String?)?
+    public var markdownClipboardSourceProvider: ((NSRange, String) -> String?)?
     public var onColorAppearanceChange: (() -> Void)?
     public var onRenderedViewportChange: ((String) -> Void)?
     public var handleVerticalArrowKey: ((UIKeyboardHIDUsage) -> Bool)?
@@ -547,6 +548,70 @@ public final class NativeUITextView: UITextView {
         }
 
         let pasteboard = UIPasteboard.general
+        if markdownConfiguration.core.editingMode == .source {
+            if insertSourceContent(from: pasteboard) { return }
+        } else if insertWYSIWYGContent(from: pasteboard) {
+            return
+        }
+
+        super.paste(sender)
+    }
+
+    public override func copy(_ sender: Any?) {
+        if writeSelectionToPasteboard(mode: .automatic) { return }
+        super.copy(sender)
+    }
+
+    public override func cut(_ sender: Any?) {
+        guard isEditable else {
+            super.cut(sender)
+            return
+        }
+        if writeSelectionToPasteboard(mode: .automatic) {
+            applyPasteEdit(MarkdownTextEdit(
+                range: selectedRange,
+                replacement: "",
+                selectedRange: NSRange(location: selectedRange.location, length: 0)
+            ))
+            return
+        }
+        super.cut(sender)
+    }
+
+    public func copyAsMarkdown(_ sender: Any?) {
+        if writeSelectionToPasteboard(mode: .markdownSource) { return }
+        super.copy(sender)
+    }
+
+    public func copyAsHTMLCode(_ sender: Any?) {
+        if writeSelectionToPasteboard(mode: .htmlCode) { return }
+        super.copy(sender)
+    }
+
+    public func copyWithoutThemeStyling(_ sender: Any?) {
+        if writeSelectionToPasteboard(mode: .withoutThemeStyling) { return }
+        super.copy(sender)
+    }
+
+    public func pasteAsPlainText(_ sender: Any?) {
+        guard isEditable else {
+            super.paste(sender)
+            return
+        }
+        if insertPlainTextContent(from: UIPasteboard.general) { return }
+        super.paste(sender)
+    }
+
+    public func pasteAsMarkdownSource(_ sender: Any?) {
+        guard isEditable else {
+            super.paste(sender)
+            return
+        }
+        if insertMarkdownSourceContent(from: UIPasteboard.general) { return }
+        super.paste(sender)
+    }
+
+    private func insertWYSIWYGContent(from pasteboard: UIPasteboard) -> Bool {
         if let imageEmbed = onPasteImage?(pasteboard),
            let edit = MarkdownPasteRules.blockEmbedEdit(
             embed: imageEmbed,
@@ -554,34 +619,289 @@ public final class NativeUITextView: UITextView {
             selectedRange: selectedRange
            ) {
             applyPasteEdit(edit)
-            return
+            return true
+        }
+
+        if let html = htmlString(from: pasteboard) {
+            let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
+            if !markdown.isEmpty {
+                applyPasteText(markdown)
+                return true
+            }
+        }
+
+        if let rtf = rtfData(from: pasteboard),
+           let markdown = MarkdownPasteRules.markdownText(fromRTF: rtf),
+           !markdown.isEmpty {
+            applyPasteText(markdown)
+            return true
+        }
+
+        if let markdown = explicitMarkdownString(from: pasteboard) {
+            applyPasteText(markdown)
+            return true
         }
 
         if let pasted = pasteboard.string {
-            let sanitized = MarkdownPasteRules.sanitizedText(pasted)
-            if !sanitized.isEmpty {
-                applyPasteEdit(MarkdownTextEdit(
-                    range: selectedRange,
-                    replacement: sanitized,
-                    selectedRange: NSRange(location: selectedRange.location + (sanitized as NSString).length, length: 0)
-                ))
-                return
-            }
+            applyPasteText(pasted)
+            return true
         }
 
         if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
-            let sanitized = MarkdownPasteRules.sanitizedText(fileText)
-            if !sanitized.isEmpty {
-                applyPasteEdit(MarkdownTextEdit(
-                    range: selectedRange,
-                    replacement: sanitized,
-                    selectedRange: NSRange(location: selectedRange.location + (sanitized as NSString).length, length: 0)
-                ))
-                return
+            applyPasteText(fileText)
+            return true
+        }
+
+        return false
+    }
+
+    private func insertSourceContent(from pasteboard: UIPasteboard) -> Bool {
+        if let imageEmbed = onPasteImage?(pasteboard),
+           let edit = MarkdownPasteRules.blockEmbedEdit(
+            embed: imageEmbed,
+            in: text ?? "",
+            selectedRange: selectedRange
+           ) {
+            applyPasteEdit(edit)
+            return true
+        }
+
+        if let markdown = explicitMarkdownString(from: pasteboard) {
+            applyPasteText(markdown)
+            return true
+        }
+
+        if let pasted = pasteboard.string {
+            applyPasteText(pasted)
+            return true
+        }
+
+        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
+            applyPasteText(fileText)
+            return true
+        }
+
+        if let html = htmlString(from: pasteboard) {
+            let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
+            if !markdown.isEmpty {
+                applyPasteText(markdown)
+                return true
             }
         }
 
-        super.paste(sender)
+        if let rtf = rtfData(from: pasteboard),
+           let markdown = MarkdownPasteRules.markdownText(fromRTF: rtf),
+           !markdown.isEmpty {
+            applyPasteText(markdown)
+            return true
+        }
+
+        return false
+    }
+
+    private func insertMarkdownSourceContent(from pasteboard: UIPasteboard) -> Bool {
+        if let markdown = explicitMarkdownString(from: pasteboard) {
+            applyPasteText(markdown)
+            return true
+        }
+
+        if let pasted = pasteboard.string,
+           MarkdownPasteRules.looksLikeMarkdownSource(pasted) {
+            applyPasteText(pasted)
+            return true
+        }
+
+        if let html = htmlString(from: pasteboard) {
+            let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
+            if !markdown.isEmpty {
+                applyPasteText(markdown)
+                return true
+            }
+        }
+
+        if let rtf = rtfData(from: pasteboard),
+           let markdown = MarkdownPasteRules.markdownText(fromRTF: rtf),
+           !markdown.isEmpty {
+            applyPasteText(markdown)
+            return true
+        }
+
+        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
+            applyPasteText(fileText)
+            return true
+        }
+
+        if let pasted = pasteboard.string {
+            applyPasteText(pasted)
+            return true
+        }
+
+        return false
+    }
+
+    private func insertPlainTextContent(from pasteboard: UIPasteboard) -> Bool {
+        if let pasted = pasteboard.string {
+            applyPasteText(pasted)
+            return true
+        }
+
+        if let rtf = rtfData(from: pasteboard),
+           let text = plainText(fromRTF: rtf) {
+            applyPasteText(text)
+            return true
+        }
+
+        if let html = htmlString(from: pasteboard) {
+            let visible = MarkdownPasteRules.visiblePlainText(
+                fromMarkdown: MarkdownPasteRules.markdownText(fromHTML: html)
+            )
+            applyPasteText(visible)
+            return true
+        }
+
+        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
+            applyPasteText(fileText)
+            return true
+        }
+
+        return false
+    }
+
+    private func applyPasteText(_ text: String) {
+        let sanitized = MarkdownPasteRules.sanitizedText(text)
+        guard !sanitized.isEmpty else { return }
+        applyPasteEdit(MarkdownTextEdit(
+            range: selectedRange,
+            replacement: sanitized,
+            selectedRange: NSRange(location: selectedRange.location + (sanitized as NSString).length, length: 0)
+        ))
+    }
+
+    private func writeSelectionToPasteboard(mode: MarkdownClipboardCopyMode) -> Bool {
+        guard let markdown = selectedMarkdownSource(), !markdown.isEmpty else { return false }
+        let html = MarkdownPasteRules.clipboardHTML(
+            fromMarkdown: markdown,
+            style: mode == .withoutThemeStyling ? .withoutThemeStyling : .semantic
+        )
+        var item: [String: Any] = [:]
+
+        switch mode {
+        case .markdownSource:
+            item["public.utf8-plain-text"] = markdown
+            item["public.plain-text"] = markdown
+            for identifier in MarkdownPasteRules.markdownPasteboardTypeIdentifiers {
+                item[identifier] = markdown
+            }
+        case .htmlCode:
+            item["public.utf8-plain-text"] = html
+            item["public.plain-text"] = html
+            item["public.html"] = html
+        case .automatic, .withoutThemeStyling:
+            let visible = markdownConfiguration.core.editingMode == .source
+                ? markdown
+                : MarkdownPasteRules.visiblePlainText(fromMarkdown: markdown)
+            item["public.utf8-plain-text"] = visible
+            item["public.plain-text"] = visible
+            item["public.html"] = html
+            if let rtf = rtfData(fromHTML: html) {
+                item["public.rtf"] = rtf
+            }
+            for identifier in MarkdownPasteRules.markdownPasteboardTypeIdentifiers {
+                item[identifier] = markdown
+            }
+        }
+        UIPasteboard.general.items = [item]
+        return true
+    }
+
+    private func selectedVisibleText() -> String? {
+        let displayText = text ?? ""
+        let nsText = displayText as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location < nsText.length,
+              selectedRange.length > 0 else {
+            return nil
+        }
+        let safeLength = min(selectedRange.length, nsText.length - selectedRange.location)
+        guard safeLength > 0 else { return nil }
+        return nsText.substring(with: NSRange(location: selectedRange.location, length: safeLength))
+    }
+
+    private func selectedMarkdownSource() -> String? {
+        let displayText = text ?? ""
+        if let source = markdownClipboardSourceProvider?(selectedRange, displayText), !source.isEmpty {
+            return source
+        }
+        let nsText = displayText as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.location < nsText.length,
+              selectedRange.length > 0 else {
+            return nil
+        }
+        let safeLength = min(selectedRange.length, nsText.length - selectedRange.location)
+        guard safeLength > 0 else { return nil }
+        return nsText.substring(with: NSRange(location: selectedRange.location, length: safeLength))
+    }
+
+    private func explicitMarkdownString(from pasteboard: UIPasteboard) -> String? {
+        string(from: pasteboard, typeIdentifiers: MarkdownPasteRules.markdownPasteboardTypeIdentifiers)
+    }
+
+    private func htmlString(from pasteboard: UIPasteboard) -> String? {
+        string(from: pasteboard, typeIdentifiers: ["public.html"])
+    }
+
+    private func rtfData(from pasteboard: UIPasteboard) -> Data? {
+        for identifier in ["public.rtf"] {
+            if let data = pasteboard.data(forPasteboardType: identifier), !data.isEmpty {
+                return data
+            }
+            for item in pasteboard.items {
+                if let data = item[identifier] as? Data, !data.isEmpty {
+                    return data
+                }
+            }
+        }
+        return nil
+    }
+
+    private func string(from pasteboard: UIPasteboard, typeIdentifiers: [String]) -> String? {
+        for identifier in typeIdentifiers {
+            if let value = pasteboard.value(forPasteboardType: identifier) as? String, !value.isEmpty {
+                return value
+            }
+            if let value = pasteboard.value(forPasteboardType: identifier) as? NSString, value.length > 0 {
+                return value as String
+            }
+            if let data = pasteboard.data(forPasteboardType: identifier), !data.isEmpty {
+                if let value = String(data: data, encoding: .utf8), !value.isEmpty {
+                    return value
+                }
+                if let value = String(data: data, encoding: .utf16), !value.isEmpty {
+                    return value
+                }
+            }
+        }
+
+        for item in pasteboard.items {
+            for identifier in typeIdentifiers {
+                if let value = item[identifier] as? String, !value.isEmpty {
+                    return value
+                }
+                if let value = item[identifier] as? NSString, value.length > 0 {
+                    return value as String
+                }
+                if let data = item[identifier] as? Data, !data.isEmpty {
+                    if let value = String(data: data, encoding: .utf8), !value.isEmpty {
+                        return value
+                    }
+                    if let value = String(data: data, encoding: .utf16), !value.isEmpty {
+                        return value
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     private func applyPasteEdit(_ edit: MarkdownTextEdit) {
@@ -593,6 +913,35 @@ public final class NativeUITextView: UITextView {
             shouldChangeTextIn: edit.range,
             replacementText: edit.replacement
         )
+    }
+
+    private func rtfData(fromHTML html: String) -> Data? {
+        guard let data = html.data(using: .utf8),
+              let attributed = try? NSAttributedString(
+                data: data,
+                options: [
+                    .documentType: NSAttributedString.DocumentType.html,
+                    .characterEncoding: String.Encoding.utf8.rawValue
+                ],
+                documentAttributes: nil
+              ) else {
+            return nil
+        }
+        return try? attributed.data(
+            from: NSRange(location: 0, length: attributed.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+    }
+
+    private func plainText(fromRTF data: Data) -> String? {
+        guard let attributed = try? NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil
+        ) else {
+            return nil
+        }
+        return attributed.string
     }
 
     private func textFromPastedFileURL(pasteboard: UIPasteboard) -> String? {
@@ -633,6 +982,7 @@ public final class NativeUITextView: UITextView {
         baseParagraph.minimumLineHeight = baseLineHeight
         baseParagraph.maximumLineHeight = baseLineHeight
         baseParagraph.paragraphSpacing = ceil(baseMarkdownFont.lineHeight * markdownConfiguration.core.paragraph.spacingFactor)
+        baseParagraph.alignment = markdownConfiguration.core.paragraph.alignment.uiKitTextAlignment
 
         let attributed = NSMutableAttributedString(string: text, attributes: [
             .font: baseMarkdownFont,
@@ -748,6 +1098,8 @@ public final class NativeUITextView: UITextView {
 
         let color = (textStorage.attribute(.blockQuoteBarColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
             ?? markdownConfiguration.theme.mutedText
+        let backgroundColor = (textStorage.attribute(.blockQuoteBackgroundColor, at: characterRange.location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.blockQuoteBackground
         let indentPerLevel = markdownConfiguration.core.blockQuote.indentPerLevel
         let barWidth = max(2, min(4, floor(indentPerLevel * 0.16)))
         let horizontalInset = max(4, floor((indentPerLevel - barWidth) * 0.25))
@@ -771,6 +1123,19 @@ public final class NativeUITextView: UITextView {
         }
 
         guard minY.isFinite, maxY.isFinite, maxY > minY else { return }
+
+        if backgroundColor.cgColor.alpha > 0 {
+            let backgroundRect = CGRect(
+                x: textContainerInset.left,
+                y: minY,
+                width: textContainer.size.width,
+                height: maxY - minY
+            )
+            if backgroundRect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) {
+                backgroundColor.setFill()
+                UIBezierPath(rect: backgroundRect).fill()
+            }
+        }
 
         let x = snap(originX + horizontalInset + (CGFloat(max(depth, 1) - 1) * indentPerLevel))
         let barRect = CGRect(
@@ -824,9 +1189,13 @@ public final class NativeUITextView: UITextView {
                 let borderColor = self.tableBorderColor(at: lineCharacterRange.location)
 
                 if drawsBackgrounds {
-                    guard self.tableRangeContainsHeader(lineCharacterRange) else { continue }
-                    borderColor.withAlphaComponent(0.10).setFill()
-                    UIBezierPath(rect: rowRect).fill()
+                    if self.tableRangeContainsHeader(lineCharacterRange) {
+                        self.tableHeaderBackgroundColor(at: lineCharacterRange.location).setFill()
+                        UIBezierPath(rect: rowRect).fill()
+                    } else if let row = self.tableRowIndex(in: lineCharacterRange), row.isMultiple(of: 2) == false {
+                        self.tableAlternateRowBackgroundColor(at: lineCharacterRange.location).setFill()
+                        UIBezierPath(rect: rowRect).fill()
+                    }
                 } else {
                     borderColor.setStroke()
                     let path = UIBezierPath(rect: rowRect)
@@ -900,7 +1269,31 @@ public final class NativeUITextView: UITextView {
 
     private func tableBorderColor(at location: Int) -> UIColor {
         (textStorage.attribute(.markdownTableBorderColor, at: location, effectiveRange: nil) as? UIColor)
-            ?? markdownConfiguration.theme.mutedText.withAlphaComponent(0.32)
+            ?? markdownConfiguration.theme.tableBorder
+    }
+
+    private func tableHeaderBackgroundColor(at location: Int) -> UIColor {
+        (textStorage.attribute(.markdownTableHeaderBackgroundColor, at: location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.tableHeaderBackground
+    }
+
+    private func tableAlternateRowBackgroundColor(at location: Int) -> UIColor {
+        (textStorage.attribute(.markdownTableAlternateRowBackgroundColor, at: location, effectiveRange: nil) as? UIColor)
+            ?? markdownConfiguration.theme.tableAlternateRowBackground
+    }
+
+    private func tableRowIndex(in range: NSRange) -> Int? {
+        var rowIndex: Int?
+        textStorage.enumerateAttribute(.markdownTableRowIndex, in: range, options: []) { value, _, stop in
+            if let value = value as? Int {
+                rowIndex = value
+                stop.pointee = true
+            } else if let value = value as? NSNumber {
+                rowIndex = value.intValue
+                stop.pointee = true
+            }
+        }
+        return rowIndex
     }
 
     private func tableStrokeWidth() -> CGFloat {
@@ -1595,6 +1988,111 @@ public final class NativeUITextView: UITextView {
             "layoutBridgeHitTestAvailable": hitIndex != nil,
             "layoutBridgeLineFragmentCount": lineFragments.count
         ]
+    }
+}
+
+public extension MarkdownPasteRules {
+    static func markdownText(fromRTF data: Data) -> String? {
+        guard let attributed = try? NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil
+        ) else {
+            return nil
+        }
+        return MarkdownUIKitAttributedStringPasteConverter(attributed: attributed).render()
+    }
+}
+
+private struct MarkdownUIKitAttributedStringPasteConverter {
+    let attributed: NSAttributedString
+
+    func render() -> String {
+        let nsString = attributed.string as NSString
+        var paragraphs: [String] = []
+        var location = 0
+        while location < nsString.length {
+            let paragraphRange = nsString.paragraphRange(for: NSRange(location: location, length: 0))
+            let lineText = nsString.substring(with: paragraphRange)
+                .trimmingCharacters(in: .newlines)
+            if lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                location = NSMaxRange(paragraphRange)
+                continue
+            }
+
+            let contentRange = NSRange(location: paragraphRange.location, length: (lineText as NSString).length)
+            if let level = headingLevel(for: contentRange) {
+                paragraphs.append("\(String(repeating: "#", count: level)) \(lineText.trimmingCharacters(in: .whitespacesAndNewlines))")
+            } else {
+                paragraphs.append(inlineMarkdown(in: contentRange))
+            }
+            location = NSMaxRange(paragraphRange)
+        }
+        return paragraphs.isEmpty ? attributed.string : paragraphs.joined(separator: "\n\n")
+    }
+
+    private func headingLevel(for range: NSRange) -> Int? {
+        var maxFontSize: CGFloat = 0
+        var hasBold = false
+        attributed.enumerateAttributes(in: range, options: []) { attributes, _, _ in
+            guard let font = attributes[.font] as? UIFont else { return }
+            maxFontSize = max(maxFontSize, font.pointSize)
+            hasBold = hasBold || font.fontDescriptor.symbolicTraits.contains(.traitBold)
+        }
+        guard hasBold, maxFontSize >= 18 else { return nil }
+        if maxFontSize >= 28 { return 1 }
+        if maxFontSize >= 23 { return 2 }
+        return 3
+    }
+
+    private func inlineMarkdown(in range: NSRange) -> String {
+        var output = ""
+        attributed.enumerateAttributes(in: range, options: []) { attributes, effectiveRange, _ in
+            var text = (attributed.string as NSString).substring(with: effectiveRange)
+            guard !text.isEmpty else { return }
+            text = text.replacingOccurrences(of: "\n", with: "")
+            let font = attributes[.font] as? UIFont
+            let traits = font?.fontDescriptor.symbolicTraits ?? []
+            let isCode = font?.fontName.lowercased().contains("mono") == true
+                || font?.fontName.lowercased().contains("menlo") == true
+                || font?.fontName.lowercased().contains("courier") == true
+            if isCode {
+                let marker = text.contains("`") ? "``" : "`"
+                text = marker + text + marker
+            } else {
+                if traits.contains(.traitBold) {
+                    text = "**\(text)**"
+                }
+                if traits.contains(.traitItalic) {
+                    text = "*\(text)*"
+                }
+            }
+
+            if let url = attributes[.link] as? URL {
+                text = "[\(text)](\(url.absoluteString))"
+            } else if let urlString = attributes[.link] as? String, !urlString.isEmpty {
+                text = "[\(text)](\(urlString))"
+            }
+            output += text
+        }
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private extension MarkdownParagraphAlignment {
+    var uiKitTextAlignment: NSTextAlignment {
+        switch self {
+        case .natural:
+            return .natural
+        case .left:
+            return .left
+        case .center:
+            return .center
+        case .right:
+            return .right
+        case .justified:
+            return .justified
+        }
     }
 }
 #endif

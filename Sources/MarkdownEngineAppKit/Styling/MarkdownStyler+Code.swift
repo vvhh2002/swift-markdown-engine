@@ -43,7 +43,8 @@ extension MarkdownStyler {
             let isActive = ctx.activeTokenIndices.contains(idx)
             attrs.append((token.contentRange, [
                 .font: ctx.codeFont,
-                .backgroundColor: ctx.codeBackgroundColor
+                .foregroundColor: ctx.configuration.theme.inlineCodeText,
+                .backgroundColor: ctx.configuration.theme.inlineCodeBackground
             ]))
             let inlineMarkerAttributes: [NSAttributedString.Key: Any] = isActive
                 ? [

@@ -30,6 +30,7 @@ final class NativeTextView: NSTextView {
             overscrollPercent = configuration.overscroll.percent
             maxOverscrollPoints = configuration.overscroll.maxPoints
             minOverscrollPoints = configuration.overscroll.minPoints
+            invalidateLineNumberRuler()
         }
     }
     var overscrollPercent: CGFloat = MarkdownEditorConfiguration.default.overscroll.percent
@@ -38,6 +39,8 @@ final class NativeTextView: NSTextView {
 
     // MARK: Editor wiring
     var onPasteImage: ((NSPasteboard) -> String?)?
+    var onFileDrop: ((MarkdownEditorFileDropContext) -> String?)?
+    var markdownClipboardSourceProvider: ((NSRange, String) -> String?)?
     var performCoreUndo: (() -> Bool)?
     var performCoreRedo: (() -> Bool)?
     var performTableEdit: ((MarkdownTableEditCommand) -> Bool)?
@@ -62,11 +65,16 @@ final class NativeTextView: NSTextView {
         if let name = configuration.services.syntaxHighlighter.appearanceDidChangeNotification {
             NotificationCenter.default.post(name: name, object: self)
         }
+        invalidateLineNumberRuler()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         drawMarkdownBlockQuoteBars(in: dirtyRect)
+    }
+
+    func invalidateLineNumberRuler() {
+        enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
 
     override func keyDown(with event: NSEvent) {
@@ -94,6 +102,16 @@ final class NativeTextView: NSTextView {
         if modifiers == .command,
            event.charactersIgnoringModifiers?.lowercased() == "v" {
             paste(nil)
+            return true
+        }
+        if modifiers == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "v" {
+            pasteAsPlainText(nil)
+            return true
+        }
+        if modifiers == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "c" {
+            copyAsMarkdown(nil)
             return true
         }
         if modifiers == .command,

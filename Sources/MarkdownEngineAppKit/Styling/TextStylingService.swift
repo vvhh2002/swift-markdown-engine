@@ -40,6 +40,7 @@ struct TextStylingService {
         paragraph.paragraphSpacing = baseParagraphSpacing
         paragraph.paragraphSpacingBefore = 0
         paragraph.lineBreakMode = .byWordWrapping
+        paragraph.alignment = configuration.paragraph.alignment.appKitTextAlignment
         return (baseFont, paragraph)
     }
 
@@ -120,5 +121,22 @@ struct TextStylingService {
             return nil
         }
         return NSTextRange(location: start, end: end)
+    }
+}
+
+private extension MarkdownParagraphAlignment {
+    var appKitTextAlignment: NSTextAlignment {
+        switch self {
+        case .natural:
+            return .natural
+        case .left:
+            return .left
+        case .center:
+            return .center
+        case .right:
+            return .right
+        case .justified:
+            return .justified
+        }
     }
 }

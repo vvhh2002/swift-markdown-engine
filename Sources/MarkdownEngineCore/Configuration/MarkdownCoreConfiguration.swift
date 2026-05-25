@@ -662,19 +662,30 @@ public struct LinkStyle: Sendable {
 
 // MARK: - Paragraphs
 
+public enum MarkdownParagraphAlignment: String, Sendable, Equatable, Hashable {
+    case natural
+    case left
+    case center
+    case right
+    case justified
+}
+
 public struct ParagraphStyle: Sendable {
     public var spacingFactor: CGFloat
     public var lineHeightExtraSpacing: CGFloat
     public var lineHeightMultiplier: CGFloat
+    public var alignment: MarkdownParagraphAlignment
 
     public init(
         spacingFactor: CGFloat = 0.3,
         lineHeightExtraSpacing: CGFloat = 2,
-        lineHeightMultiplier: CGFloat = 1
+        lineHeightMultiplier: CGFloat = 1,
+        alignment: MarkdownParagraphAlignment = .natural
     ) {
         self.spacingFactor = spacingFactor
         self.lineHeightExtraSpacing = lineHeightExtraSpacing
         self.lineHeightMultiplier = lineHeightMultiplier
+        self.alignment = alignment
     }
 
     public static let `default` = ParagraphStyle()

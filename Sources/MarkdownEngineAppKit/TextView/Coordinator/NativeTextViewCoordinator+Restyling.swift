@@ -108,6 +108,7 @@ extension NativeTextViewCoordinator {
                 tlm.textViewportLayoutController.layoutViewport()
             }
         }
+        (textView as? NativeTextView)?.invalidateLineNumberRuler()
         publishRenderedElementBoxesDebug(from: textView, reason: "rebuild")
     }
 
@@ -117,6 +118,10 @@ extension NativeTextViewCoordinator {
         tokens: [MarkdownToken]? = nil,
         document: MarkdownParsedDocument? = nil
     ) {
+        if normalizeSourceTextStorageIfNeeded(textView, reason: "restyle") {
+            return
+        }
+
         let (baseFont, paragraphStyle) = TextStylingService.makeBaseFontAndStyle(
             fontName: fontName,
             fontSize: fontSize,
@@ -140,6 +145,7 @@ extension NativeTextViewCoordinator {
             displayState: activeDisplayStateForStyling(),
             configuration: configuration
         )
+        (textView as? NativeTextView)?.invalidateLineNumberRuler()
         publishRenderedElementBoxesDebug(from: textView, reason: "restyle")
     }
 
@@ -157,7 +163,7 @@ extension NativeTextViewCoordinator {
 
     func makeStorageState(
         fromDisplayText displayText: String,
-        textStorage: NSTextStorage?
+        textStorage _: NSTextStorage?
     ) -> MarkdownDisplayState {
         if configuration.editingMode == .wysiwyg {
             if let displayState, displayState.mode == .wysiwyg {
@@ -176,24 +182,11 @@ extension NativeTextViewCoordinator {
             )
         }
 
-        if let displayState,
-           displayState.mode == .source,
-           displayState.containsSourcePreviews {
-            return MarkdownDisplayService.makeStorageState(
-                from: displayText,
-                previousState: displayState,
-                configuration: configuration.coreConfiguration,
-                emojiResolver: configuration.services.emoji
-            )
-        }
-
-        let storageState = WikiLinkService.makeStorageState(
-            from: displayText,
-            existingMetadata: wikiLinkMetadata,
-            textStorage: textStorage
-        )
+        let sourceText = displayState?.display == displayText
+            ? displayState?.storage ?? displayText
+            : displayText
         return MarkdownDisplayService.makeDisplayState(
-            from: storageState.storage,
+            from: sourceText,
             mode: .source,
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
@@ -205,11 +198,64 @@ extension NativeTextViewCoordinator {
         if configuration.editingMode == .wysiwyg {
             return displayState.storage
         }
-        if displayState.containsSourcePreviews,
-           displayState.display == displayText {
+        if configuration.editingMode == .source {
+            return displayState.display == displayText ? displayState.storage : displayText
+        }
+        if displayState.display == displayText {
             return displayState.storage
         }
         return displayText
+    }
+
+    @discardableResult
+    func normalizeSourceTextStorageIfNeeded(_ textView: NSTextView, reason: String) -> Bool {
+        guard configuration.editingMode == .source,
+              let currentState = displayState else {
+            return false
+        }
+        let storageText = currentState.storage
+        guard textView.string != storageText else {
+            return false
+        }
+        guard currentState.display == textView.string else {
+            return false
+        }
+
+        let sourceSelection = currentState.storageRange(forDisplayRange: textView.selectedRange())
+
+        let sourceLength = (storageText as NSString).length
+        let safeSourceLocation = min(max(0, sourceSelection.location), sourceLength)
+        let safeSourceSelection = NSRange(
+            location: safeSourceLocation,
+            length: min(max(0, sourceSelection.length), max(0, sourceLength - safeSourceLocation))
+        )
+
+        rebuildTextStorageAndStyle(textView, from: storageText)
+        let nextState = displayState ?? MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .source,
+            configuration: configuration.coreConfiguration,
+            emojiResolver: configuration.services.emoji
+        )
+        let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
+        let displayLength = (nextState.display as NSString).length
+        let safeDisplayLocation = min(max(0, displaySelection.location), displayLength)
+        let safeDisplaySelection = NSRange(
+            location: safeDisplayLocation,
+            length: min(max(0, displaySelection.length), max(0, displayLength - safeDisplayLocation))
+        )
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+        textView.setSelectedRange(safeDisplaySelection)
+        syncEditorSession(
+            storageText: nextState.storage,
+            displayState: nextState,
+            displaySelection: safeDisplaySelection
+        )
+        markdownEditorLogger.debug(
+            "Normalized source text storage. reason=\(reason, privacy: .public), storageLength=\(sourceLength, privacy: .public)"
+        )
+        return true
     }
 
     func activeDisplayStateForStyling() -> MarkdownDisplayState? {
@@ -222,7 +268,7 @@ extension NativeTextViewCoordinator {
 
     func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
         guard let displayState,
-              configuration.editingMode == .wysiwyg || displayState.containsSourcePreviews else {
+              configuration.editingMode == .wysiwyg else {
             return selection
         }
         return displayState.storageRange(forDisplayRange: selection)

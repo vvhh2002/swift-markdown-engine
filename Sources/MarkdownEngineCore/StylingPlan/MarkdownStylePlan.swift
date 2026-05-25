@@ -25,6 +25,7 @@ public enum ParagraphRole: Sendable, Equatable {
     case blockQuote(level: Int)
     case callout(kind: MarkdownCalloutKind, level: Int)
     case list(indentLevel: Int, checked: Bool?)
+    case imageBlock
 }
 
 public enum ImageRole: Sendable, Equatable {
@@ -32,7 +33,9 @@ public enum ImageRole: Sendable, Equatable {
     case embeddedImage(reference: EmbeddedImageRequest)
     case markdownImage(MarkdownImageRequest)
     case htmlMedia(MarkdownHTMLMediaRequest)
+    case tableOfContents(MarkdownTOCRequest)
     case mermaidDiagram(MermaidDiagramRequest)
+    case pageBreak
     case latexBlock
     case latexInline
     case sourcePreview(MarkdownSourcePreviewRequest)
@@ -151,6 +154,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     let sourceText: String
     let nsText: NSString
     let markupRoot: MarkdownMarkupNode
+    let outline: MarkdownDocumentOutline
     let scope: MarkdownStyleScope
     let configuration: MarkdownCoreConfiguration
     let performanceDecision: MarkdownStylingPerformanceDecision
@@ -212,9 +216,13 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
 
+        let request = outline.tocMarkers.first(where: { $0.storageRange == node.range }).map {
+            MarkdownTOCRequest(items: outline.items, marker: $0)
+        }
         plan.append(StyledRangePlan(
             range: node.range,
-            styles: [.mutedText, .spellingSuppressed]
+            styles: request.map { [.imageAttachment(.tableOfContents($0)), .spellingSuppressed] }
+                ?? [.mutedText, .spellingSuppressed]
         ))
     }
 
@@ -226,7 +234,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
         plan.append(StyledRangePlan(
             range: node.range,
-            styles: [.horizontalRule, .font(.hiddenMarker), .spellingSuppressed]
+            styles: [.imageAttachment(.pageBreak), .spellingSuppressed]
         ))
     }
 
@@ -237,7 +245,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
         if isActiveSourceRevealBlock(node) {
-            appendActiveSourceRevealBlock(for: node)
+            appendActiveBlockQuoteSourceRevealBlock(for: node, level: level)
             return
         }
 
@@ -258,7 +266,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
         if isActiveSourceRevealBlock(node) {
-            appendActiveSourceRevealBlock(for: node)
+            appendActiveCalloutSourceRevealBlock(for: node, kind: kind, level: level)
             return
         }
 
@@ -328,7 +336,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
         if isActiveSourceRevealBlock(node) {
-            appendActiveSourceRevealBlock(for: node)
+            appendActiveListSourceRevealBlock(for: node, indentLevel: indentLevel, checked: checked)
             return
         }
 
@@ -356,7 +364,7 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
     mutating func visitTable(_ node: MarkdownMarkupNode) {
         guard scope.includes(node.range) else { return }
         if isActiveSourceRevealBlock(node) {
-            appendActiveSourceRevealBlock(for: node)
+            appendActiveTableSourceRevealBlock(for: node)
             return
         }
         if showsSourcePreviewSourceText(for: node) {
@@ -505,6 +513,66 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         ))
     }
 
+    private mutating func appendActiveBlockQuoteSourceRevealBlock(for node: MarkdownMarkupNode, level: Int) {
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.blockQuote(level: level)), .spellingSuppressed]
+        ))
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .spellingSuppressed]))
+        }
+        defaultVisit(node)
+    }
+
+    private mutating func appendActiveCalloutSourceRevealBlock(
+        for node: MarkdownMarkupNode,
+        kind: MarkdownCalloutKind,
+        level: Int
+    ) {
+        plan.append(StyledRangePlan(
+            range: nsText.paragraphRange(for: node.range),
+            styles: [.paragraph(.callout(kind: kind, level: level)), .spellingSuppressed]
+        ))
+        plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .spellingSuppressed]))
+        }
+        defaultVisit(node)
+    }
+
+    private mutating func appendActiveListSourceRevealBlock(
+        for node: MarkdownMarkupNode,
+        indentLevel: Int,
+        checked: Bool?
+    ) {
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.paragraph(.list(indentLevel: indentLevel, checked: checked)), .spellingSuppressed]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.mutedText, .spellingSuppressed]))
+        }
+        defaultVisit(node)
+    }
+
+    private mutating func appendActiveTableSourceRevealBlock(for node: MarkdownMarkupNode) {
+        let columns: [MarkdownTableColumn]
+        if case .table(let tableColumns) = node.kind {
+            columns = tableColumns
+        } else {
+            columns = []
+        }
+        plan.append(StyledRangePlan(
+            range: node.range,
+            styles: [.table(.table), .table(.columnLayout(columns: columns)), .spellingSuppressed]
+        ))
+        for markerRange in node.markerRanges {
+            plan.append(StyledRangePlan(range: markerRange, styles: [.table(.delimiterRow), .mutedText, .font(.code)]))
+        }
+        defaultVisit(node)
+    }
+
     private mutating func appendActiveHeadingSourceRevealBlock(for node: MarkdownMarkupNode, level: Int) {
         plan.append(StyledRangePlan(
             range: nsText.paragraphRange(for: node.range),
@@ -616,6 +684,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
 
+        if let paragraphRange = standaloneImageParagraphRange(for: node) {
+            plan.append(StyledRangePlan(range: paragraphRange, styles: [.paragraph(.imageBlock)]))
+        }
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
@@ -638,6 +709,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
 
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        if let paragraphRange = standaloneImageParagraphRange(for: node) {
+            plan.append(StyledRangePlan(range: paragraphRange, styles: [.paragraph(.imageBlock)]))
+        }
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
         } else if isActiveSourceRevealInline(node) {
@@ -669,10 +743,30 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             return
         }
         if case .htmlInline(let tagName) = node.kind,
-           tagName == "abbr",
            let contentRange = node.contentRange,
            contentRange.length > 0 {
-            plan.append(StyledRangePlan(range: contentRange, styles: [.abbreviation]))
+            let styles: [MarkdownStyleValue]
+            switch tagName {
+            case "abbr":
+                styles = [.abbreviation]
+            case "u":
+                styles = [.underline]
+            case "s", "del":
+                styles = [.strikethrough]
+            case "mark":
+                styles = [.highlight]
+            case "sub":
+                styles = [.subscriptText]
+            case "sup":
+                styles = [.superscriptText]
+            case "kbd":
+                styles = [.font(.code), .codeBlockBackground]
+            default:
+                styles = []
+            }
+            if !styles.isEmpty {
+                plan.append(StyledRangePlan(range: contentRange, styles: styles))
+            }
         }
         appendMutedMarkers(for: node)
     }
@@ -688,6 +782,31 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         }
     }
 
+    private func standaloneImageParagraphRange(for node: MarkdownMarkupNode) -> NSRange? {
+        guard node.range.location != NSNotFound,
+              node.range.length > 0,
+              NSMaxRange(node.range) <= nsText.length else {
+            return nil
+        }
+        for paragraph in markupRoot.descendants(includingSelf: true) where paragraph.kind == .paragraph {
+            guard let contentRange = paragraph.contentRange,
+                  contentRange.location != NSNotFound,
+                  contentRange.location <= node.range.location,
+                  NSMaxRange(node.range) <= NSMaxRange(contentRange),
+                  NSMaxRange(contentRange) <= nsText.length else {
+                continue
+            }
+            let before = NSRange(location: contentRange.location, length: node.range.location - contentRange.location)
+            let after = NSRange(location: NSMaxRange(node.range), length: NSMaxRange(contentRange) - NSMaxRange(node.range))
+            let hasOnlyImage = nsText.substring(with: before).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && nsText.substring(with: after).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasOnlyImage {
+                return nsText.paragraphRange(for: paragraph.range)
+            }
+        }
+        return nil
+    }
+
     private func isActive(_ node: MarkdownMarkupNode) -> Bool {
         activeNodeIDs.contains(node.markupID)
     }
@@ -696,26 +815,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         sourceRevealNodeIDs.contains(node.markupID)
     }
 
-    private func showsSourcePreviewSourceText(for node: MarkdownMarkupNode) -> Bool {
-        guard configuration.editingMode == .source,
-              configuration.sourcePreviews.isEnabled else {
-            return false
-        }
-
-        switch node.kind {
-        case .table:
-            return configuration.sourcePreviews.tables
-        case .mermaidBlock:
-            return configuration.sourcePreviews.diagrams
-        case .image, .imageEmbed, .htmlImage:
-            return configuration.sourcePreviews.images
-        case .htmlBlock, .htmlInline, .htmlMedia:
-            return configuration.sourcePreviews.html
-        case .latexBlock, .latexInline:
-            return configuration.sourcePreviews.latex
-        default:
-            return false
-        }
+    private func showsSourcePreviewSourceText(for _: MarkdownMarkupNode) -> Bool {
+        // Editable source mode is raw Markdown; previews can return only as a separate overlay layer.
+        false
     }
 
     private mutating func appendSourcePreviewSourceBlock(for node: MarkdownMarkupNode) {
@@ -836,6 +938,7 @@ public enum MarkdownStylePlanner {
 
         appendMarkupStyles(
             markup: document.markup,
+            outline: document.model.outline,
             sourceText: text,
             nsText: nsText,
             codeNodes: codeNodes,
@@ -970,6 +1073,7 @@ public enum MarkdownStylePlanner {
 
     private static func appendMarkupStyles(
         markup: MarkdownMarkupNode,
+        outline: MarkdownDocumentOutline,
         sourceText: String,
         nsText: NSString,
         codeNodes: [MarkdownMarkupNode],
@@ -987,6 +1091,7 @@ public enum MarkdownStylePlanner {
             sourceText: sourceText,
             nsText: nsText,
             markupRoot: markup,
+            outline: outline,
             scope: scope,
             configuration: configuration,
             performanceDecision: performanceDecision,
@@ -1093,14 +1198,14 @@ public enum MarkdownStylePlanner {
             let contentRange = previewRanges.content
             guard contentRange.length > 0 else { return plans }
             switch request.kind {
-            case .markdownImage, .embeddedImage, .mermaidDiagram, .latexBlock, .latexInline:
+            case .markdownImage, .embeddedImage, .mermaidDiagram, .latexBlock, .latexInline, .htmlMedia:
                 if let attachmentRange = firstObjectReplacementRange(in: contentRange, display: nsDisplay) {
                     plans.append(StyledRangePlan(
                         range: attachmentRange,
                         styles: [.imageAttachment(.sourcePreview(request)), .sourcePreviewContent, .spellingSuppressed]
                     ))
                 }
-            case .htmlMedia, .htmlBlock, .htmlInline:
+            case .htmlBlock, .htmlInline:
                 plans.append(StyledRangePlan(
                     range: contentRange,
                     styles: [.font(.code), .mutedText, .codeBlockBackground, .sourcePreviewContent, .spellingSuppressed]

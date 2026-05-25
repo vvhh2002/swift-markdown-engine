@@ -139,6 +139,8 @@ public struct NoOpLatexRenderer: LatexRenderer {
 /// Renders Mermaid fenced blocks to images for inline editor display.
 public protocol MermaidDiagramRenderer: Sendable {
     func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult?
+    func fingerprint() -> AnyHashable
+    var renderDidChangeNotification: Notification.Name? { get }
 }
 
 public typealias MarkdownDiagramRenderer = MermaidDiagramRenderer
@@ -158,6 +160,11 @@ public struct MermaidRenderResult: Sendable {
 public struct NoOpMermaidDiagramRenderer: MermaidDiagramRenderer {
     public init() {}
     public func render(diagram: MermaidDiagramRequest, theme: MarkdownEditorTheme) -> MermaidRenderResult? { nil }
+}
+
+public extension MermaidDiagramRenderer {
+    func fingerprint() -> AnyHashable { 0 }
+    var renderDidChangeNotification: Notification.Name? { nil }
 }
 
 // MARK: - Services Container

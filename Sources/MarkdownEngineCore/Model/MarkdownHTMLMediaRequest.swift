@@ -8,6 +8,7 @@
 import Foundation
 
 public enum MarkdownHTMLMediaKind: String, Sendable, Equatable, CaseIterable {
+    case audio
     case video
     case iframe
 }
@@ -21,5 +22,13 @@ public struct MarkdownHTMLMediaRequest: Sendable, Equatable {
         self.kind = kind
         self.source = source
         self.title = title
+    }
+}
+
+public struct MarkdownHTMLMediaRenderRequest: Sendable, Equatable {
+    public let media: MarkdownHTMLMediaRequest
+
+    public init(media: MarkdownHTMLMediaRequest) {
+        self.media = media
     }
 }

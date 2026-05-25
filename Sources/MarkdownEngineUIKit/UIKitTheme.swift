@@ -8,7 +8,17 @@ public struct UIKitTheme {
     public var disabledText: UIColor
     public var headingMarker: UIColor
     public var link: UIColor
+    public var inlineCodeText: UIColor
+    public var inlineCodeBackground: UIColor
     public var codeBlockBackground: UIColor
+    public var blockQuoteBackground: UIColor
+    public var blockQuoteBar: UIColor
+    public var tableBorder: UIColor
+    public var tableHeaderBackground: UIColor
+    public var tableAlternateRowBackground: UIColor
+    public var horizontalRule: UIColor
+    public var highlightBackground: UIColor
+    public var tableHeaderFontWeight: CGFloat
     public var findMatchHighlight: UIColor
     public var findCurrentMatchHighlight: UIColor
     public var strikethroughColor: UIColor
@@ -20,7 +30,17 @@ public struct UIKitTheme {
         disabledText: UIColor = .tertiaryLabel,
         headingMarker: UIColor = .systemGray,
         link: UIColor = .link,
+        inlineCodeText: UIColor = .label,
+        inlineCodeBackground: UIColor = .secondarySystemBackground,
         codeBlockBackground: UIColor = .secondarySystemBackground,
+        blockQuoteBackground: UIColor = .clear,
+        blockQuoteBar: UIColor = .secondaryLabel,
+        tableBorder: UIColor = .separator,
+        tableHeaderBackground: UIColor = UIColor.separator.withAlphaComponent(0.10),
+        tableAlternateRowBackground: UIColor = .clear,
+        horizontalRule: UIColor = .separator,
+        highlightBackground: UIColor = UIColor.systemYellow.withAlphaComponent(0.35),
+        tableHeaderFontWeight: CGFloat = 0.4,
         findMatchHighlight: UIColor = .systemYellow,
         findCurrentMatchHighlight: UIColor = .systemYellow,
         strikethroughColor: UIColor = .label,
@@ -31,7 +51,17 @@ public struct UIKitTheme {
         self.disabledText = disabledText
         self.headingMarker = headingMarker
         self.link = link
+        self.inlineCodeText = inlineCodeText
+        self.inlineCodeBackground = inlineCodeBackground
         self.codeBlockBackground = codeBlockBackground
+        self.blockQuoteBackground = blockQuoteBackground
+        self.blockQuoteBar = blockQuoteBar
+        self.tableBorder = tableBorder
+        self.tableHeaderBackground = tableHeaderBackground
+        self.tableAlternateRowBackground = tableAlternateRowBackground
+        self.horizontalRule = horizontalRule
+        self.highlightBackground = highlightBackground
+        self.tableHeaderFontWeight = tableHeaderFontWeight
         self.findMatchHighlight = findMatchHighlight
         self.findCurrentMatchHighlight = findCurrentMatchHighlight
         self.strikethroughColor = strikethroughColor
@@ -95,6 +125,8 @@ public struct NoOpLatexRenderer: LatexRenderer {
 
 public protocol MermaidDiagramRenderer: Sendable {
     func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult?
+    func fingerprint() -> AnyHashable
+    var renderDidChangeNotification: Notification.Name? { get }
 }
 
 public typealias MarkdownDiagramRenderer = MermaidDiagramRenderer
@@ -112,6 +144,11 @@ public struct UIKitMermaidRenderResult {
 public struct NoOpMermaidDiagramRenderer: MermaidDiagramRenderer {
     public init() {}
     public func render(diagram: MermaidDiagramRequest, theme: UIKitTheme) -> UIKitMermaidRenderResult? { nil }
+}
+
+public extension MermaidDiagramRenderer {
+    func fingerprint() -> AnyHashable { 0 }
+    var renderDidChangeNotification: Notification.Name? { nil }
 }
 
 public struct MarkdownEditorServices {

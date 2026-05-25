@@ -47,6 +47,21 @@ public struct MarkdownEditorTheme: Sendable {
     /// Foreground color for incomplete `[text]` patterns (no URL yet).
     public var incompleteLink: NSColor
 
+    // MARK: Element backgrounds / strokes
+
+    public var inlineCodeText: NSColor
+    public var inlineCodeBackground: NSColor
+    public var codeBlockBackground: NSColor
+    public var blockQuoteBackground: NSColor
+    public var blockQuoteBar: NSColor
+    public var tableBorder: NSColor
+    public var tableHeaderBackground: NSColor
+    public var tableAlternateRowBackground: NSColor
+    public var horizontalRule: NSColor
+    public var highlightBackground: NSColor
+    /// Uses `NSFontDescriptor.TraitKey.weight`'s -1...1 range.
+    public var tableHeaderFontWeight: CGFloat
+
     // MARK: Find / search highlights
 
     /// Background color used to highlight all matches when the user is
@@ -84,6 +99,17 @@ public struct MarkdownEditorTheme: Sendable {
         headingMarker: NSColor = .gray,
         link: NSColor = .linkColor,
         incompleteLink: NSColor = .systemBlue,
+        inlineCodeText: NSColor = .labelColor,
+        inlineCodeBackground: NSColor = .controlBackgroundColor,
+        codeBlockBackground: NSColor = .controlBackgroundColor,
+        blockQuoteBackground: NSColor = .clear,
+        blockQuoteBar: NSColor = .secondaryLabelColor,
+        tableBorder: NSColor = .separatorColor,
+        tableHeaderBackground: NSColor = NSColor.separatorColor.withAlphaComponent(0.10),
+        tableAlternateRowBackground: NSColor = .clear,
+        horizontalRule: NSColor = .separatorColor,
+        highlightBackground: NSColor = NSColor.systemYellow.withAlphaComponent(0.35),
+        tableHeaderFontWeight: CGFloat = 0.4,
         findMatchHighlight: NSColor = .systemYellow,
         findCurrentMatchHighlight: NSColor = .systemYellow,
         latexLightModeText: NSColor = .black,
@@ -96,6 +122,17 @@ public struct MarkdownEditorTheme: Sendable {
         self.headingMarker = headingMarker
         self.link = link
         self.incompleteLink = incompleteLink
+        self.inlineCodeText = inlineCodeText
+        self.inlineCodeBackground = inlineCodeBackground
+        self.codeBlockBackground = codeBlockBackground
+        self.blockQuoteBackground = blockQuoteBackground
+        self.blockQuoteBar = blockQuoteBar
+        self.tableBorder = tableBorder
+        self.tableHeaderBackground = tableHeaderBackground
+        self.tableAlternateRowBackground = tableAlternateRowBackground
+        self.horizontalRule = horizontalRule
+        self.highlightBackground = highlightBackground
+        self.tableHeaderFontWeight = tableHeaderFontWeight
         self.findMatchHighlight = findMatchHighlight
         self.findCurrentMatchHighlight = findCurrentMatchHighlight
         self.latexLightModeText = latexLightModeText

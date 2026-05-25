@@ -1129,6 +1129,7 @@ private enum DemoMarkdownFixture {
         configuration.editingMode = .wysiwyg
         configuration.sourcePreviews = isNavigationUITest ? .disabled : .all
         configuration.textInsets = TextInsets(horizontal: 24, vertical: 22)
+        configuration.textLayout = TextLayoutPolicy(showsLineNumbers: true, lineNumberGutterWidth: 52)
         configuration.scrollers = .alwaysVisible
         configuration.services.wikiLinks = DemoWikiLinkResolver()
         if isNavigationUITest {

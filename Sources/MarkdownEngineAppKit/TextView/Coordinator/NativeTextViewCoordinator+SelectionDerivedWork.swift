@@ -148,6 +148,7 @@ extension NativeTextViewCoordinator {
         }
 
         postSelectionStates(result.selectionContext)
+        onSelectionRangeChange?(snapshot.selection.storageRange)
 
         let caretRect: CGRect?
         if let range = result.inlineSelectionState?.selection.displayRange,
@@ -293,6 +294,9 @@ extension NativeTextViewCoordinator {
         parsedDocument: MarkdownParsedDocument? = nil,
         configuration: MarkdownCoreConfiguration = .default
     ) -> TableSelectionCandidate? {
+        guard configuration.editingMode == .wysiwyg else {
+            return nil
+        }
         let document = MarkdownDocumentQuery.document(
             text: sourceText,
             document: parsedDocument,

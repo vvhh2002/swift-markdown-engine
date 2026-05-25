@@ -113,6 +113,109 @@ struct MarkdownEngineUIKitTests {
         #expect(paragraph.headIndent == MarkdownCoreConfiguration.default.lists.indentPerLevel * 3)
     }
 
+    @Test func uiKitStyleApplierUsesConfiguredParagraphAlignment() throws {
+        let configuration = MarkdownEditorConfiguration(
+            core: MarkdownCoreConfiguration(paragraph: ParagraphStyle(alignment: .right))
+        )
+        let bodyAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.body)],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: configuration
+        )
+        let headingAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.heading(level: 1))],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: configuration
+        )
+        let codeAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.codeBlock)],
+            baseFont: .systemFont(ofSize: 16),
+            codeFont: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            configuration: configuration
+        )
+
+        #expect((bodyAttrs[.paragraphStyle] as? NSParagraphStyle)?.alignment == .right)
+        #expect((headingAttrs[.paragraphStyle] as? NSParagraphStyle)?.alignment == .right)
+        #expect((codeAttrs[.paragraphStyle] as? NSParagraphStyle)?.alignment == .natural)
+    }
+
+    @Test func uiKitStyleApplierUsesThemeElementColors() throws {
+        let baseFont = UIFont.systemFont(ofSize: 16)
+        let codeFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let theme = UIKitTheme(
+            inlineCodeText: .black,
+            inlineCodeBackground: .cyan,
+            codeBlockBackground: .red,
+            blockQuoteBackground: .brown,
+            blockQuoteBar: .orange,
+            tableBorder: .purple,
+            tableHeaderBackground: .green,
+            tableAlternateRowBackground: .yellow,
+            horizontalRule: .blue,
+            highlightBackground: .magenta,
+            tableHeaderFontWeight: 0
+        )
+        let configuration = MarkdownEditorConfiguration(theme: theme)
+
+        let inlineAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.font(.code), .codeBlockBackground],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let codeBlockAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.font(.code), .codeBlockBackground, .paragraph(.codeBlock)],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let quoteAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.paragraph(.blockQuote(level: 1))],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let rowAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.table(.bodyRow(row: 1))],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let headerAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.table(.headerCell(column: 0, alignment: .left))],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let ruleAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.horizontalRule],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+        let highlightAttrs = MarkdownStyleApplierUIKit.attributes(
+            for: [.highlight],
+            baseFont: baseFont,
+            codeFont: codeFont,
+            configuration: configuration
+        )
+
+        #expect(inlineAttrs[.backgroundColor] as? UIColor == UIColor.cyan)
+        #expect(inlineAttrs[.foregroundColor] as? UIColor == UIColor.black)
+        #expect(codeBlockAttrs[.backgroundColor] as? UIColor == UIColor.red)
+        #expect(quoteAttrs[.blockQuoteBarColor] as? UIColor == UIColor.orange)
+        #expect(quoteAttrs[.blockQuoteBackgroundColor] as? UIColor == UIColor.brown)
+        #expect(rowAttrs[.markdownTableBorderColor] as? UIColor == UIColor.purple)
+        #expect(rowAttrs[.markdownTableAlternateRowBackgroundColor] as? UIColor == UIColor.yellow)
+        #expect(rowAttrs[.markdownTableRowIndex] as? Int == 1)
+        #expect(headerAttrs[.markdownTableHeaderBackgroundColor] as? UIColor == UIColor.green)
+        #expect(headerAttrs[.backgroundColor] as? UIColor == UIColor.green)
+        #expect(ruleAttrs[.horizontalRuleColor] as? UIColor == UIColor.blue)
+        #expect(highlightAttrs[.backgroundColor] as? UIColor == UIColor.magenta)
+    }
+
     @Test func uiKitStyleApplierMarksCodeBlockParagraphsForCustomDrawing() throws {
         let attrs = MarkdownStyleApplierUIKit.attributes(
             for: [.paragraph(.codeBlock), .codeBlockBackground],
@@ -197,7 +300,7 @@ struct MarkdownEngineUIKitTests {
         #expect(tableAttrs[.backgroundColor] == nil)
         #expect(tableAttrs[.font] == nil)
         #expect(headerAttrs[.markdownTableHeader] as? Bool == true)
-        #expect(headerAttrs[.backgroundColor] == nil)
+        #expect(headerAttrs[.backgroundColor] is UIColor)
         #expect(headerAttrs[.font] is UIFont)
     }
 
@@ -354,7 +457,7 @@ struct MarkdownEngineUIKitTests {
         #expect(openedTarget == "#details")
     }
 
-    @Test func uiKitTocPlaceholderUsesOutlineData() throws {
+    @Test func uiKitTocRenderUsesOutlineData() throws {
         let storageText = """
         [TOC]
 
@@ -368,7 +471,7 @@ struct MarkdownEngineUIKitTests {
             return nil
         }.first)
 
-        #expect((state.display as NSString).substring(with: tocRange) == "Table of Contents")
+        #expect((state.display as NSString).substring(with: tocRange) == MarkdownDisplayService.objectReplacementCharacter)
         #expect(state.outline.items.map(\.title) == ["Intro", "Details"])
         #expect(tocRequest.items.map(\.title) == ["Intro", "Details"])
         #expect(state.outline.item(forInternalLinkDestination: "#details")?.level == 2)
@@ -612,11 +715,46 @@ struct MarkdownEngineUIKitTests {
         textView.text = "before after"
         textView.selectedRange = NSRange(location: 6, length: 0)
         textView.onPasteImage = { _ in "![[Pasted]]" }
+        textView.applyCorePasteEdit = { edit in
+            applyUIKitPasteEdit(edit, to: textView)
+            return true
+        }
 
         textView.paste(nil)
 
         #expect(textView.text == "before\n![[Pasted]]\n after")
         #expect(textView.selectedRange.location == 19)
+    }
+
+    @MainActor
+    @Test func nativeTextViewPastesHTMLClipboardAsMarkdown() {
+        let textView = NativeUITextView()
+        textView.text = ""
+        textView.selectedRange = NSRange(location: 0, length: 0)
+        textView.applyCorePasteEdit = { edit in
+            applyUIKitPasteEdit(edit, to: textView)
+            return true
+        }
+        UIPasteboard.general.items = [[
+            "public.html": "<h2>Imported</h2><p><strong>Bold</strong> <a href=\"https://example.com\">link</a></p>"
+        ]]
+
+        textView.paste(nil)
+
+        #expect(textView.text == "## Imported\n\n**Bold** [link](https://example.com)")
+    }
+
+    @MainActor
+    @Test func nativeTextViewCopyPublishesMarkdownAndHTMLClipboardFlavors() {
+        let textView = NativeUITextView()
+        textView.text = "# Title\n\n**Bold**"
+        textView.selectedRange = NSRange(location: 0, length: (textView.text as NSString).length)
+
+        textView.copy(nil)
+
+        #expect(UIPasteboard.general.string == "# Title\n\n**Bold**")
+        #expect(UIPasteboard.general.value(forPasteboardType: MarkdownPasteRules.markdownPasteboardTypeIdentifiers[0]) as? String == "# Title\n\n**Bold**")
+        #expect((UIPasteboard.general.value(forPasteboardType: "public.html") as? String)?.contains("<h1>Title</h1>") == true)
     }
 
     @MainActor
@@ -2164,6 +2302,12 @@ private func tableTrailingTabLocation(in textView: NativeUITextView, marker: Str
         return nil
     }
     return style.tabStops[1].location
+}
+
+private func applyUIKitPasteEdit(_ edit: MarkdownTextEdit, to textView: NativeUITextView) {
+    let current = (textView.text ?? "") as NSString
+    textView.text = current.replacingCharacters(in: edit.range, with: edit.replacement)
+    textView.selectedRange = edit.selectedRange
 }
 
 private func onePixelPNGData() throws -> Data {

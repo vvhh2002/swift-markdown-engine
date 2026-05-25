@@ -9,8 +9,7 @@ import Foundation
 
 /// How the editor projects Markdown storage text into editable display text.
 public enum MarkdownEditingMode: Sendable, Equatable {
-    /// Keep Markdown source visible, with the existing wiki-link storage/display
-    /// shortening (`[[Name|id]]` -> `[[Name]]`).
+    /// Keep Markdown source visible exactly as it is stored.
     case source
     /// Hide Markdown syntax markers and expose a semantic display string that
     /// can be mapped back to Markdown storage.
@@ -29,6 +28,7 @@ public enum MarkdownDisplayAtomRole: Sendable, Equatable {
     case latexBlock
     case latexInline
     case horizontalRule
+    case pageBreak
     case emoji(MarkdownEmojiCandidate)
 }
 
@@ -416,15 +416,18 @@ public enum MarkdownDisplayService {
             guard mode == .wysiwyg,
                   !isActiveSourceRevealBlock(node) else { return }
             var kind: MarkdownDisplaySegmentKind = .text
+            var replacement = MarkdownTOCRequest.placeholderText
             if let marker = outline.tocMarkers.first(where: { $0.storageRange == node.range }) {
-                kind = .atom(.tableOfContents(MarkdownTOCRequest(
+                let request = MarkdownTOCRequest(
                     items: outline.items,
                     marker: marker
-                )))
+                )
+                replacement = objectReplacementCharacter
+                kind = .atom(.tableOfContents(request))
             }
             operations.append(DisplayOperation(
                 storageRange: node.range,
-                replacement: MarkdownTOCRequest.placeholderText,
+                replacement: replacement,
                 kind: kind
             ))
         }
@@ -435,7 +438,7 @@ public enum MarkdownDisplayService {
             operations.append(DisplayOperation(
                 storageRange: node.range,
                 replacement: objectReplacementCharacter,
-                kind: .atom(.horizontalRule)
+                kind: .atom(.pageBreak)
             ))
         }
 
@@ -540,10 +543,7 @@ public enum MarkdownDisplayService {
             appendSourcePreviewIfNeeded(for: node)
             switch mode {
             case .source:
-                if node.kind == .wikiLink,
-                   let idTail = wikiLinkIdentifierTailRange(for: node) {
-                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
-                }
+                break
 
             case .wysiwyg:
                 if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
@@ -673,13 +673,8 @@ public enum MarkdownDisplayService {
             return sourcePreviewSuppressedTokenIndices.contains(tokenIndex)
         }
 
-        private func sourcePreviewShouldBeVisible(for node: MarkdownMarkupNode) -> Bool {
-            switch mode {
-            case .source:
-                return true
-            case .wysiwyg:
-                return false
-            }
+        private func sourcePreviewShouldBeVisible(for _: MarkdownMarkupNode) -> Bool {
+            false
         }
 
         private func sourcePreviewRequest(for node: MarkdownMarkupNode) -> MarkdownSourcePreviewRequest? {
@@ -807,8 +802,8 @@ public enum MarkdownDisplayService {
             switch request.kind {
             case .markdownImage, .embeddedImage, .mermaidDiagram, .latexBlock, .latexInline:
                 body = objectReplacementCharacter
-            case .htmlMedia(let media):
-                body = "\(media.kind.rawValue.uppercased()) preview: \(media.source)"
+            case .htmlMedia:
+                body = objectReplacementCharacter
             case .table:
                 let preview = tablePreviewText(for: node)
                 body = preview.isEmpty ? nil : preview
@@ -1090,9 +1085,22 @@ public enum MarkdownDisplayService {
         emojiResolver: (any EmojiShortcodeResolver)?,
         documentURL: URL?
     ) -> MarkdownDisplayState {
+        if mode == .source {
+            return applyOperations(
+                [],
+                to: storageText,
+                mode: mode,
+                activeTokenIndices: activeTokenIndices,
+                sourceRevealTokenIndices: sourceRevealTokenIndices,
+                sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
+                documentModel: documentModel
+            )
+        }
+
         let nsStorage = storageText as NSString
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
         let outline = MarkdownDocumentOutline(model: documentModel)
+        assert(mode == .wysiwyg, "Source mode must use raw storage without display operations.")
         var collector = DisplayOperationCollector(
             mode: mode,
             sourceText: storageText,

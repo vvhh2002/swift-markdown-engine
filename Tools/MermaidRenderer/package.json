@@ -1,0 +1,12 @@
+{
+  "name": "inchnote-mermaid-renderer",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/renderer.ts --bundle --format=iife --target=es2020 --minify --outfile=../../Sources/MarkdownEngineDiagrams/Resources/MermaidRenderer/mermaid-renderer.js"
+  },
+  "dependencies": {
+    "esbuild": "0.25.0",
+    "mermaid": "11.15.0"
+  },
+  "devDependencies": {}
+}

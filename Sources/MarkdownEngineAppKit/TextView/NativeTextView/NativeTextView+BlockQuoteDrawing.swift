@@ -41,6 +41,9 @@ extension NativeTextView {
             }
             let color = (textStorage.attribute(.blockQuoteBarColor, at: run.range.location, effectiveRange: nil) as? NSColor)
                 ?? configuration.theme.mutedText
+            let backgroundColor = (textStorage.attribute(.blockQuoteBackgroundColor, at: run.range.location, effectiveRange: nil) as? NSColor)
+                ?? configuration.theme.blockQuoteBackground
+            drawMarkdownBlockQuoteBackground(yRange: yRange, color: backgroundColor, dirtyRect: dirtyRect)
             drawMarkdownBlockQuoteBar(depth: run.depth, yRange: yRange, color: color, dirtyRect: dirtyRect)
         }
     }
@@ -159,6 +162,24 @@ extension NativeTextView {
             return numberValue.intValue
         }
         return nil
+    }
+
+    private func drawMarkdownBlockQuoteBackground(
+        yRange: ClosedRange<CGFloat>,
+        color: NSColor,
+        dirtyRect: NSRect
+    ) {
+        guard color.alphaComponent > 0 else { return }
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
+        let rect = NSRect(
+            x: textContainerOrigin.x,
+            y: yRange.lowerBound,
+            width: containerWidth,
+            height: yRange.upperBound - yRange.lowerBound
+        )
+        guard rect.intersects(dirtyRect.insetBy(dx: -8, dy: -4)) else { return }
+        color.setFill()
+        NSBezierPath(rect: rect).fill()
     }
 
     private func drawMarkdownBlockQuoteBar(

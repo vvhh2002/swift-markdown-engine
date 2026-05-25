@@ -119,7 +119,12 @@ public enum MarkdownStyleApplierAppKit {
                     }
                 }
             case .codeBlockBackground:
-                attrs[.backgroundColor] = codeBackgroundColor
+                attrs[.backgroundColor] = styles.containsCodeBlockParagraph
+                    ? codeBackgroundColor
+                    : configuration.theme.inlineCodeBackground
+                if !styles.containsCodeBlockParagraph {
+                    attrs[.foregroundColor] = configuration.theme.inlineCodeText
+                }
             case .sourcePreviewContainer:
                 attrs[.markdownSourcePreviewContainer] = true
             case .sourcePreviewContent:
@@ -148,11 +153,13 @@ public enum MarkdownStyleApplierAppKit {
                 }
                 if case .blockQuote(let level) = role {
                     attrs[.blockQuoteLevel] = max(level, 1)
-                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                    attrs[.blockQuoteBarColor] = configuration.theme.blockQuoteBar
+                    attrs[.blockQuoteBackgroundColor] = configuration.theme.blockQuoteBackground
                 }
                 if case .callout(_, let level) = role {
                     attrs[.blockQuoteLevel] = max(level, 1)
-                    attrs[.blockQuoteBarColor] = configuration.theme.mutedText
+                    attrs[.blockQuoteBarColor] = configuration.theme.blockQuoteBar
+                    attrs[.blockQuoteBackgroundColor] = configuration.theme.blockQuoteBackground
                 }
             case .imageAttachment(let role):
                 if case .taskCheckbox(let checked) = role {
@@ -170,7 +177,9 @@ public enum MarkdownStyleApplierAppKit {
                 }
             case .table(let role):
                 attrs[.markdownTable] = true
-                attrs[.markdownTableBorderColor] = configuration.theme.mutedText.withAlphaComponent(0.32)
+                attrs[.markdownTableBorderColor] = configuration.theme.tableBorder
+                attrs[.markdownTableHeaderBackgroundColor] = configuration.theme.tableHeaderBackground
+                attrs[.markdownTableAlternateRowBackgroundColor] = configuration.theme.tableAlternateRowBackground
                 switch role {
                 case .table:
                     attrs[.paragraphStyle] = tableParagraphStyle(
@@ -187,22 +196,19 @@ public enum MarkdownStyleApplierAppKit {
                     )
                 case .headerRow, .headerCell:
                     attrs[.markdownTableHeader] = true
-                    attrs[.font] = font(
-                        for: .bold,
-                        baseFont: baseFont,
-                        fontName: fontName,
-                        codeFont: codeFont,
-                        configuration: configuration
-                    )
+                    attrs[.backgroundColor] = configuration.theme.tableHeaderBackground
+                    attrs[.font] = tableHeaderFont(baseFont: baseFont, configuration: configuration)
                 case .delimiterRow:
                     attrs[.foregroundColor] = configuration.theme.mutedText
                     attrs[.font] = codeFont
-                case .bodyRow, .bodyCell:
-                    break
+                case .bodyRow(let row):
+                    attrs[.markdownTableRowIndex] = row
+                case .bodyCell(let row, _, _):
+                    attrs[.markdownTableRowIndex] = row
                 }
             case .horizontalRule:
                 attrs[.horizontalRule] = true
-                attrs[.horizontalRuleColor] = configuration.theme.strikethroughColor
+                attrs[.horizontalRuleColor] = configuration.theme.horizontalRule
                 attrs[.foregroundColor] = NSColor.clear
                 attrs[.paragraphStyle] = horizontalRuleParagraphStyle(
                     baseFont: baseFont,
@@ -215,7 +221,7 @@ public enum MarkdownStyleApplierAppKit {
             case .underline:
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             case .highlight:
-                attrs[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.35)
+                attrs[.backgroundColor] = configuration.theme.highlightBackground
             case .abbreviation:
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
             case .subscriptText:
@@ -247,8 +253,19 @@ public enum MarkdownStyleApplierAppKit {
         for style in styles {
             guard case .imageAttachment(let role) = style else { continue }
             switch role {
-            case .taskCheckbox, .latexInline, .latexBlock, .htmlMedia, .sourcePreviewLabel:
+            case .taskCheckbox, .latexInline, .latexBlock, .sourcePreviewLabel:
                 continue
+            case .htmlMedia(let request):
+                return attachmentAttributes(
+                    image: htmlMediaCardImage(request: request, baseFont: baseFont, configuration: configuration),
+                    bounds: CGRect(origin: .zero, size: htmlMediaCardSize(baseFont: baseFont, configuration: configuration))
+                )
+            case .tableOfContents(let request):
+                let image = tableOfContentsCardImage(request: request, baseFont: baseFont, configuration: configuration)
+                return attachmentAttributes(image: image, bounds: CGRect(origin: .zero, size: image.size))
+            case .pageBreak:
+                let image = pageBreakImage(baseFont: baseFont, configuration: configuration)
+                return attachmentAttributes(image: image, bounds: CGRect(origin: .zero, size: image.size))
             case .sourcePreview(let request):
                 guard let attributes = sourcePreviewAttachmentAttributes(
                     for: request,
@@ -340,7 +357,12 @@ public enum MarkdownStyleApplierAppKit {
                     height: result.size.height
                 )
             )
-        case .htmlMedia, .table, .htmlBlock, .htmlInline:
+        case .htmlMedia(let request):
+            return attachmentAttributes(
+                image: htmlMediaCardImage(request: request, baseFont: baseFont, configuration: configuration),
+                bounds: CGRect(origin: .zero, size: htmlMediaCardSize(baseFont: baseFont, configuration: configuration))
+            )
+        case .table, .htmlBlock, .htmlInline:
             return nil
         }
     }
@@ -390,6 +412,153 @@ public enum MarkdownStyleApplierAppKit {
         ]
     }
 
+    private static func htmlMediaCardSize(
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> CGSize {
+        CGSize(
+            width: min(max(configuration.imageEmbed.fallbackMaxWidth, 360), 560),
+            height: max(76, ceil(baseFont.pointSize * 4.7))
+        )
+    }
+
+    private static func htmlMediaCardImage(
+        request: MarkdownHTMLMediaRequest,
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSImage {
+        let size = htmlMediaCardSize(baseFont: baseFont, configuration: configuration)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
+
+        let bounds = CGRect(origin: .zero, size: size)
+        let background = configuration.theme.codeBlockBackground.withAlphaComponent(0.78)
+        let border = configuration.theme.tableBorder.withAlphaComponent(0.85)
+        background.setFill()
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+        path.fill()
+        border.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        let titleText = request.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = "\(request.kind.rawValue.uppercased())  \((titleText?.isEmpty == false ? titleText : nil) ?? "Media")"
+        let source = request.source
+        draw(
+            title,
+            in: CGRect(x: 18, y: size.height - 32, width: size.width - 36, height: 20),
+            font: NSFont.systemFont(ofSize: max(12, baseFont.pointSize * 0.82), weight: .semibold),
+            color: configuration.theme.bodyText
+        )
+        draw(
+            source,
+            in: CGRect(x: 18, y: size.height - 58, width: size.width - 36, height: 20),
+            font: NSFont.monospacedSystemFont(ofSize: max(11, baseFont.pointSize * 0.75), weight: .regular),
+            color: configuration.theme.mutedText
+        )
+        return image
+    }
+
+    private static func tableOfContentsCardImage(
+        request: MarkdownTOCRequest,
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSImage {
+        let visibleItems = Array(request.items.prefix(9))
+        let rowHeight = max(18, ceil(baseFont.pointSize * 1.18))
+        let size = CGSize(width: min(max(configuration.imageEmbed.fallbackMaxWidth, 360), 560), height: 54 + CGFloat(max(visibleItems.count, 1)) * rowHeight)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
+
+        let bounds = CGRect(origin: .zero, size: size)
+        configuration.theme.blockQuoteBackground.withAlphaComponent(0.9).setFill()
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+        path.fill()
+        configuration.theme.tableBorder.withAlphaComponent(0.85).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        draw(
+            "Table of Contents",
+            in: CGRect(x: 18, y: size.height - 34, width: size.width - 36, height: 22),
+            font: NSFont.systemFont(ofSize: max(13, baseFont.pointSize * 0.9), weight: .semibold),
+            color: configuration.theme.bodyText
+        )
+        if visibleItems.isEmpty {
+            draw(
+                "No headings",
+                in: CGRect(x: 18, y: size.height - 58, width: size.width - 36, height: 18),
+                font: NSFont.systemFont(ofSize: max(11, baseFont.pointSize * 0.78)),
+                color: configuration.theme.mutedText
+            )
+        } else {
+            for (index, item) in visibleItems.enumerated() {
+                let indent = CGFloat(max(0, item.level - 1)) * 14
+                draw(
+                    item.title,
+                    in: CGRect(
+                        x: 18 + indent,
+                        y: size.height - 58 - CGFloat(index) * rowHeight,
+                        width: size.width - 36 - indent,
+                        height: rowHeight
+                    ),
+                    font: NSFont.systemFont(ofSize: max(11, baseFont.pointSize * 0.78)),
+                    color: configuration.theme.link
+                )
+            }
+        }
+        return image
+    }
+
+    private static func pageBreakImage(
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSImage {
+        let size = CGSize(width: min(max(configuration.imageEmbed.fallbackMaxWidth, 360), 560), height: 34)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
+
+        let y = size.height / 2
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: 16, y: y))
+        path.line(to: CGPoint(x: size.width - 16, y: y))
+        path.lineWidth = 1
+        path.setLineDash([6, 4], count: 2, phase: 0)
+        configuration.theme.horizontalRule.setStroke()
+        path.stroke()
+        draw(
+            "Page Break",
+            in: CGRect(x: (size.width - 92) / 2, y: y - 10, width: 92, height: 20),
+            font: NSFont.systemFont(ofSize: max(10, baseFont.pointSize * 0.72), weight: .medium),
+            color: configuration.theme.mutedText,
+            background: configuration.theme.codeBlockBackground
+        )
+        return image
+    }
+
+    private static func draw(
+        _ text: String,
+        in rect: CGRect,
+        font: NSFont,
+        color: NSColor,
+        background: NSColor? = nil
+    ) {
+        if let background {
+            background.setFill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: -6, dy: -1), xRadius: 5, yRadius: 5).fill()
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(in: rect, withAttributes: [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph
+        ])
+    }
+
     private static func font(
         for role: FontRole,
         baseFont: NSFont,
@@ -418,6 +587,20 @@ public enum MarkdownStyleApplierAppKit {
         case .hiddenMarker:
             return NSFont.systemFont(ofSize: configuration.markers.hiddenMarkerFontSize)
         }
+    }
+
+    private static func tableHeaderFont(
+        baseFont: NSFont,
+        configuration: MarkdownEditorConfiguration
+    ) -> NSFont {
+        let weight = min(max(configuration.theme.tableHeaderFontWeight, -1), 1)
+        let descriptor = baseFont.fontDescriptor.addingAttributes([
+            .traits: [NSFontDescriptor.TraitKey.weight: weight]
+        ])
+        return NSFont(descriptor: descriptor, size: baseFont.pointSize)
+            ?? (weight <= 0
+                ? baseFont
+                : NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask))
     }
 
     private static func paragraphStyle(
@@ -503,6 +686,17 @@ public enum MarkdownStyleApplierAppKit {
             style.firstLineHeadIndent = max(0, targetFirstLineIndent - visibleWYSIWYGIndentWidth)
             style.headIndent = CGFloat(indentLevel + 1) * configuration.lists.indentPerLevel
             style.defaultTabInterval = configuration.lists.indentPerLevel
+        case .imageBlock:
+            let lineHeight = configuration.paragraph.resolvedLineHeight(baseLineHeight: baseLineHeight)
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+            style.paragraphSpacingBefore = configuration.imageEmbed.paragraphSpacing
+            style.paragraphSpacing = configuration.imageEmbed.paragraphSpacing
+            style.alignment = .center
+        }
+
+        if role.usesThemeParagraphAlignment {
+            style.alignment = configuration.paragraph.alignment.appKitTextAlignment
         }
 
         return style
@@ -615,6 +809,45 @@ public enum MarkdownStyleApplierAppKit {
             return (left + right) / 2
         case .none, .left:
             return left
+        }
+    }
+}
+
+private extension Array where Element == MarkdownStyleValue {
+    var containsCodeBlockParagraph: Bool {
+        contains {
+            if case .paragraph(.codeBlock) = $0 {
+                return true
+            }
+            return false
+        }
+    }
+}
+
+private extension ParagraphRole {
+    var usesThemeParagraphAlignment: Bool {
+        switch self {
+        case .body, .heading, .blockQuote, .callout, .list:
+            return true
+        case .codeBlock, .imageBlock:
+            return false
+        }
+    }
+}
+
+private extension MarkdownParagraphAlignment {
+    var appKitTextAlignment: NSTextAlignment {
+        switch self {
+        case .natural:
+            return .natural
+        case .left:
+            return .left
+        case .center:
+            return .center
+        case .right:
+            return .right
+        case .justified:
+            return .justified
         }
     }
 }

@@ -100,6 +100,7 @@ extension NativeTextView {
         isApplyingManagedFrameSize = true
         super.setFrameSize(targetSize)
         isApplyingManagedFrameSize = false
+        invalidateLineNumberRuler()
     }
 
     func syncManagedWidth(to scrollView: NSScrollView) {
@@ -107,8 +108,8 @@ extension NativeTextView {
             recalcOverscroll(for: scrollView, targetWidth: frame.size.width, debugTag: "syncManagedWidth-noWrap")
             return
         }
-        let viewportWidth = scrollView.contentView.bounds.width
-        guard viewportWidth.isFinite, viewportWidth > 0 else { return }
+        guard let viewportWidth = wrappingViewportWidth(in: scrollView) else { return }
+        syncWrapTextContainerWidth(to: viewportWidth)
         if abs(viewportWidth - frame.size.width) > 0.5 {
             setFrameSize(NSSize(width: viewportWidth, height: frame.size.height))
         } else {
@@ -119,23 +120,72 @@ extension NativeTextView {
     override func setFrameSize(_ newSize: NSSize) {
         if isApplyingManagedFrameSize {
             super.setFrameSize(newSize)
+            invalidateLineNumberRuler()
             return
         }
 
         guard let scrollView = enclosingScrollView else {
             baseContentHeight = max(newSize.height, 0)
             super.setFrameSize(newSize)
+            invalidateLineNumberRuler()
             return
         }
 
-        let widthChanged = abs(newSize.width - frame.size.width) > 0.5
-        if widthChanged {
-            isApplyingManagedFrameSize = true
-            super.setFrameSize(NSSize(width: newSize.width, height: frame.size.height))
-            isApplyingManagedFrameSize = false
+        let targetWidth: CGFloat
+        if configuration.textLayout.lineWrapping == .wrap,
+           let viewportWidth = wrappingViewportWidth(in: scrollView) {
+            targetWidth = viewportWidth
+            syncWrapTextContainerWidth(to: viewportWidth)
+        } else {
+            targetWidth = newSize.width
         }
 
-        recalcOverscroll(for: scrollView, targetWidth: newSize.width, debugTag: "setFrameSize")
+        let widthChanged = abs(targetWidth - frame.size.width) > 0.5
+        if widthChanged {
+            isApplyingManagedFrameSize = true
+            super.setFrameSize(NSSize(width: targetWidth, height: frame.size.height))
+            isApplyingManagedFrameSize = false
+            invalidateLineNumberRuler()
+        }
+
+        recalcOverscroll(for: scrollView, targetWidth: targetWidth, debugTag: "setFrameSize")
+    }
+
+    private func wrappingViewportWidth(in scrollView: NSScrollView) -> CGFloat? {
+        let contentBounds = scrollView.contentView.bounds
+        var viewportWidth = contentBounds.width
+        if contentBounds.minX < 0 {
+            // With a vertical ruler, AppKit may keep the clip width unchanged and
+            // shift bounds.origin.x negative. The visible document region then
+            // ends at bounds.maxX, excluding the gutter.
+            viewportWidth += contentBounds.minX
+        } else {
+            // During early tiling the ruler can be visible before the negative
+            // origin is applied. In that state, subtract the active ruler width.
+            viewportWidth -= activeVerticalRulerWidth(in: scrollView)
+        }
+
+        guard viewportWidth.isFinite, viewportWidth > 0 else { return nil }
+        return viewportWidth
+    }
+
+    private func activeVerticalRulerWidth(in scrollView: NSScrollView) -> CGFloat {
+        guard scrollView.hasVerticalRuler,
+              scrollView.rulersVisible,
+              let ruler = scrollView.verticalRulerView else { return 0 }
+        let width = ruler.ruleThickness
+        guard width.isFinite, width > 0 else { return 0 }
+        return width
+    }
+
+    private func syncWrapTextContainerWidth(to viewportWidth: CGFloat) {
+        let textContainerWidth = max(1, viewportWidth - textContainerInset.width * 2)
+        let currentContainerSize = textContainer?.size ?? .zero
+        guard abs(currentContainerSize.width - textContainerWidth) > 0.5 else { return }
+        textContainer?.size = NSSize(
+            width: textContainerWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {

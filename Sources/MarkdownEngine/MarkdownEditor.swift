@@ -17,8 +17,10 @@ public struct MarkdownEditor: View {
     public var documentId: String
     public var isEditable: Bool
     public var onPasteImage: ((NSPasteboard) -> String?)?
+    public var onFileDrop: ((MarkdownEditorFileDropContext) -> String?)?
     public var onLinkClick: ((String) -> Void)?
     public var onCaretRectChange: ((CGRect) -> Void)?
+    public var onSelectionRangeChange: ((NSRange) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
     public var onTableSelectionChange: ((TableSelection?) -> Void)?
@@ -33,8 +35,10 @@ public struct MarkdownEditor: View {
         documentId: String = "default",
         isEditable: Bool = true,
         onPasteImage: ((NSPasteboard) -> String?)? = nil,
+        onFileDrop: ((MarkdownEditorFileDropContext) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
+        onSelectionRangeChange: ((NSRange) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onTableSelectionChange: ((TableSelection?) -> Void)? = nil
@@ -48,8 +52,10 @@ public struct MarkdownEditor: View {
         self.documentId = documentId
         self.isEditable = isEditable
         self.onPasteImage = onPasteImage
+        self.onFileDrop = onFileDrop
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = onCaretRectChange
+        self.onSelectionRangeChange = onSelectionRangeChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onTableSelectionChange = onTableSelectionChange
@@ -66,8 +72,10 @@ public struct MarkdownEditor: View {
             documentId: documentId,
             isEditable: isEditable,
             onPasteImage: onPasteImage,
+            onFileDrop: onFileDrop,
             onLinkClick: onLinkClick,
             onCaretRectChange: onCaretRectChange,
+            onSelectionRangeChange: onSelectionRangeChange,
             onInlineSelectionChange: onInlineSelectionChange,
             onCodeBlockSelectionChange: onCodeBlockSelectionChange,
             onTableSelectionChange: onTableSelectionChange
@@ -91,6 +99,7 @@ public struct MarkdownEditor: View {
     public var onPasteImage: ((UIPasteboard) -> String?)?
     public var onLinkClick: ((String) -> Void)?
     public var onCaretRectChange: ((CGRect) -> Void)?
+    public var onSelectionRangeChange: ((NSRange) -> Void)?
     public var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
     public var onTableSelectionChange: ((TableSelection?) -> Void)?
@@ -106,6 +115,7 @@ public struct MarkdownEditor: View {
         onPasteImage: ((UIPasteboard) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
+        onSelectionRangeChange: ((NSRange) -> Void)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onTableSelectionChange: ((TableSelection?) -> Void)? = nil
@@ -120,6 +130,7 @@ public struct MarkdownEditor: View {
         self.onPasteImage = onPasteImage
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = onCaretRectChange
+        self.onSelectionRangeChange = onSelectionRangeChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onTableSelectionChange = onTableSelectionChange
@@ -137,6 +148,7 @@ public struct MarkdownEditor: View {
             onPasteImage: onPasteImage,
             onLinkClick: onLinkClick,
             onCaretRectChange: onCaretRectChange,
+            onSelectionRangeChange: onSelectionRangeChange,
             onInlineSelectionChange: onInlineSelectionChange,
             onCodeBlockSelectionChange: onCodeBlockSelectionChange,
             onTableSelectionChange: onTableSelectionChange

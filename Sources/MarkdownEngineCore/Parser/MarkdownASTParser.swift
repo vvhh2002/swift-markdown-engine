@@ -59,11 +59,11 @@ enum MarkdownASTParser {
         pattern: #"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>\r\n]*)?>"#
     )
     private static let htmlPairedMediaTagRegex = try! NSRegularExpression(
-        pattern: #"<(video|iframe)\b([^>\r\n]*)>[\s\S]*?</\1>"#,
+        pattern: #"<(audio|video|iframe)\b([^>\r\n]*)>[\s\S]*?</\1>"#,
         options: [.caseInsensitive]
     )
     private static let htmlSingleMediaTagRegex = try! NSRegularExpression(
-        pattern: #"<(img|video|iframe)\b([^>\r\n]*?)(?:/\s*)?>"#,
+        pattern: #"<(img|audio|video|iframe)\b([^>\r\n]*?)(?:/\s*)?>"#,
         options: [.caseInsensitive]
     )
     private static let htmlAttributeRegex = try! NSRegularExpression(
@@ -409,7 +409,7 @@ enum MarkdownASTParser {
     }
 
     private static let htmlBlockTagNames: Set<String> = [
-        "address", "article", "aside", "base", "basefont", "blockquote", "body",
+        "address", "article", "aside", "audio", "base", "basefont", "blockquote", "body",
         "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir",
         "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
         "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
@@ -1748,7 +1748,7 @@ enum MarkdownASTParser {
     }
 
     private static func isRawHTMLInlineTag(_ tagName: String) -> Bool {
-        !["script", "style", "iframe", "video", "img"].contains(tagName)
+        !["script", "style", "audio", "iframe", "video", "img"].contains(tagName)
     }
 
     private static func htmlMediaNodes(

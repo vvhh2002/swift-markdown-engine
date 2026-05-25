@@ -35,16 +35,19 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
             subscribeToBusNotifications(replacing: oldValue.services.bus)
             subscribeToAppearanceNotification()
             subscribeToImageNotification()
+            subscribeToDiagramNotification()
         }
     }
     private var busObservers: [NSObjectProtocol] = []
     private var registeredAppearanceObserverName: Notification.Name?
     private var registeredImageObserverName: Notification.Name?
+    private var registeredDiagramObserverName: Notification.Name?
     weak var textView: NSTextView?
     var layoutBridge: LayoutBridge?
     var layoutDelegate: MarkdownLayoutManagerDelegate?
     var onLinkClick: ((String) -> Void)?
     var onCaretRectChange: ((CGRect) -> Void)?
+    var onSelectionRangeChange: ((NSRange) -> Void)?
     var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
     var onTableSelectionChange: ((TableSelection?) -> Void)?
@@ -154,6 +157,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
          fontSize: CGFloat,
          isWikiLinkActive: Binding<Bool>,
          onLinkClick: ((String) -> Void)?,
+         onSelectionRangeChange: ((NSRange) -> Void)? = nil,
          onInlineSelectionChange: ((InlineSelectionState?) -> Void)?) {
         _text = text
         self.fontName = fontName
@@ -161,12 +165,14 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         _isWikiLinkActive = isWikiLinkActive
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = nil
+        self.onSelectionRangeChange = onSelectionRangeChange
         self.onInlineSelectionChange = onInlineSelectionChange
         self.editorSession = EditorSession(text: text.wrappedValue)
         super.init()
         // Init + didSet share this helper so the observer tracks whichever service is current.
         subscribeToAppearanceNotification()
         subscribeToImageNotification()
+        subscribeToDiagramNotification()
     }
 
     /// (Re)register the syntax-highlighter appearance observer; idempotent and unsubscribes on nil.
@@ -203,6 +209,24 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
             object: nil
         )
         registeredImageObserverName = name
+    }
+
+    /// (Re)register the diagram renderer observer used by async Mermaid renderers.
+    private func subscribeToDiagramNotification() {
+        let target = configuration.services.diagrams.renderDidChangeNotification
+        if registeredDiagramObserverName == target { return }
+        if let current = registeredDiagramObserverName {
+            NotificationCenter.default.removeObserver(self, name: current, object: nil)
+        }
+        registeredDiagramObserverName = nil
+        guard let name = target else { return }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDiagramRendererChange(_:)),
+            name: name,
+            object: nil
+        )
+        registeredDiagramObserverName = name
     }
 
     /// Subscribe to whichever bus notification names the current configuration
