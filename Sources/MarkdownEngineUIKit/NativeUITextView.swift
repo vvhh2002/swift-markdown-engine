@@ -1542,6 +1542,7 @@ public final class NativeUITextView: UITextView {
         guard let characterRange = markdownLayoutBridge.visibleCharacterRange(in: rect),
               characterRange.length > 0 else { return }
 
+        let continuousBackground = markdownConfiguration.core.codeBlock.continuousBackground
         var drawnLineStarts = Set<Int>()
         textStorage.enumerateAttribute(.markdownCodeBlock, in: characterRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, value != nil else { return }
@@ -1549,6 +1550,7 @@ public final class NativeUITextView: UITextView {
             guard visibleCharacterRange.length > 0 else { return }
             let color = (textStorage.attribute(.backgroundColor, at: visibleCharacterRange.location, effectiveRange: nil) as? UIColor)
                 ?? markdownConfiguration.theme.codeBlockBackground
+            var continuousRows: [CGRect] = []
 
             for fragment in self.markdownLayoutBridge.lineFragments(for: visibleCharacterRange) {
                 guard !drawnLineStarts.contains(fragment.characterRange.location) else {
@@ -1562,8 +1564,26 @@ public final class NativeUITextView: UITextView {
                     height: max(fragment.usedRect.height, ceil(self.baseMarkdownFont.lineHeight))
                 ).integral
                 guard rowRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { continue }
+                if continuousBackground {
+                    continuousRows.append(rowRect)
+                    continue
+                }
                 color.setFill()
                 UIBezierPath(rect: rowRect).fill()
+            }
+
+            if continuousBackground,
+               let firstRow = continuousRows.min(by: { $0.minY < $1.minY }),
+               let lastRow = continuousRows.max(by: { $0.maxY < $1.maxY }) {
+                let blockRect = CGRect(
+                    x: firstRow.minX,
+                    y: firstRow.minY,
+                    width: firstRow.width,
+                    height: lastRow.maxY - firstRow.minY
+                ).integral
+                guard blockRect.intersects(rect.insetBy(dx: -8, dy: -4)) else { return }
+                color.setFill()
+                UIBezierPath(rect: blockRect).fill()
             }
         }
     }

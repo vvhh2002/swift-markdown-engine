@@ -995,8 +995,8 @@ struct MarkdownExtensionSyntaxCoreTests {
         #expect(!blockLatexTokens.contains { token in
             inlineCodeTokens.contains { NSIntersectionRange(token.range, $0.range).length > 0 }
         })
-        #expect(imageRoles.contains(.latexInline))
-        #expect(imageRoles.contains(.latexBlock))
+        #expect(imageRoles.contains { if case .latexInline(_) = $0 { return true } else { return false } })
+        #expect(imageRoles.contains { if case .latexBlock(_) = $0 { return true } else { return false } })
         #expect(atomRoles.contains(.latexInline))
         #expect(atomRoles.contains(.latexBlock))
     }

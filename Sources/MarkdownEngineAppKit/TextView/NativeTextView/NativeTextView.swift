@@ -23,6 +23,14 @@ final class NativeTextView: NSTextView {
     var activeBottomOverscroll: CGFloat = 0
     var isApplyingManagedFrameSize = false
     var suppressAutoRevealOnce: Bool = false
+    var suppressAutoRevealUntil: Date?
+    var isHandlingPointerMouseDown: Bool = false
+    var pointerScrollLockOrigin: NSPoint?
+    var pointerScrollLockUntil: Date?
+    var suppressTypingRevealUntil: Date?
+    var typingRevealScrollOrigin: NSPoint?
+    var isApplyingMarkedText: Bool = false
+    var markedTextOriginalDisplayRange: NSRange?
 
     // MARK: Configuration
     var configuration: MarkdownEditorConfiguration = .default {
@@ -175,11 +183,19 @@ final class NativeTextView: NSTextView {
             insertTextWithoutAppKitUndoCoalescing(string, replacementRange: sanitizedReplacementRange(replacementRange))
             return
         }
-        let safeReplacementRange = sanitizedReplacementRange(replacementRange)
+        let existingMarkedRange = markedRange()
+        let isUpdatingExistingMarkedText = existingMarkedRange.location != NSNotFound && existingMarkedRange.length > 0
+        let appKitReplacementRange = sanitizedReplacementRange(replacementRange)
+        if markedTextOriginalDisplayRange == nil || !isUpdatingExistingMarkedText {
+            markedTextOriginalDisplayRange = effectiveInsertionRange(replacementRange)
+        }
+        let compositionReplacementRange = markedTextOriginalDisplayRange ?? effectiveInsertionRange(replacementRange)
+        isApplyingMarkedText = true
+        defer { isApplyingMarkedText = false }
         super.setMarkedText(
             string,
             selectedRange: selectedRange,
-            replacementRange: safeReplacementRange
+            replacementRange: appKitReplacementRange
         )
         guard hasMarkedText(),
               let coord = delegate as? NativeTextViewCoordinator else { return }
@@ -191,21 +207,26 @@ final class NativeTextView: NSTextView {
         }
         coord.updateEditorComposition(
             markedText: markedText,
-            replacementDisplayRange: safeReplacementRange,
+            replacementDisplayRange: compositionReplacementRange,
             markedSelection: selectedRange,
             textView: self
         )
-        let marked = markedRange()
-        guard marked.location != NSNotFound, marked.length > 0 else { return }
-        let nsText = self.string as NSString
-        let paragraph = nsText.paragraphRange(for: marked)
-        coord.restyleParagraphs([paragraph], in: self)
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let wasCommittingMarkedText = hasMarkedText() || markedTextOriginalDisplayRange != nil
+        let compositionReplacementRange = markedTextOriginalDisplayRange
         clearSyntheticMarkedTextRange()
-        let effectiveRange = effectiveInsertionRange(replacementRange)
-        if applyWYSIWYGSourceRevealInsertion(insertString, replacementRange: effectiveRange) {
+        let effectiveRange = compositionReplacementRange ?? effectiveInsertionRange(replacementRange)
+        if wasCommittingMarkedText {
+            super.unmarkText()
+        }
+        if applyWYSIWYGSourceRevealInsertion(
+            insertString,
+            replacementRange: effectiveRange,
+            synchronizesVisibleSourceReveal: !wasCommittingMarkedText
+        ) {
+            finishInputComposition()
             return
         }
         if isUnsafeRange(replacementRange) {
@@ -213,9 +234,13 @@ final class NativeTextView: NSTextView {
                 insertString,
                 replacementRange: sanitizedReplacementRange(replacementRange)
             )
+            finishInputComposition()
             return
         }
         super.insertText(insertString, replacementRange: replacementRange)
+        if wasCommittingMarkedText {
+            finishInputComposition()
+        }
     }
 
     override func selectAll(_ sender: Any?) {
@@ -225,6 +250,7 @@ final class NativeTextView: NSTextView {
     override func unmarkText() {
         let marked = markedRange()
         clearSyntheticMarkedTextRange()
+        markedTextOriginalDisplayRange = nil
         if marked.location != NSNotFound, isUnsafeRange(marked) {
             return
         }
@@ -261,6 +287,13 @@ final class NativeTextView: NSTextView {
 
     func clearSyntheticMarkedTextRange() {
         syntheticMarkedTextRange = nil
+    }
+
+    func finishInputComposition() {
+        markedTextOriginalDisplayRange = nil
+        if let coord = delegate as? NativeTextViewCoordinator {
+            coord.editorSession.dispatch(.clearComposition)
+        }
     }
 
     override func attributedSubstring(
@@ -392,15 +425,21 @@ final class NativeTextView: NSTextView {
         super.insertText(insertString, replacementRange: replacementRange)
     }
 
-    private func applyWYSIWYGSourceRevealInsertion(_ insertString: Any, replacementRange: NSRange) -> Bool {
+    private func applyWYSIWYGSourceRevealInsertion(
+        _ insertString: Any,
+        replacementRange: NSRange,
+        synchronizesVisibleSourceReveal: Bool = true
+    ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let coordinator = delegate as? NativeTextViewCoordinator else {
             return false
         }
-        coordinator.synchronizeVisibleSourceRevealTextIfNeeded(
-            self,
-            touchedDisplayRange: replacementRange
-        )
+        if synchronizesVisibleSourceReveal {
+            coordinator.synchronizeVisibleSourceRevealTextIfNeeded(
+                self,
+                touchedDisplayRange: replacementRange
+            )
+        }
         guard
               let displayState = coordinator.displayState,
               displayState.mode == .wysiwyg,

@@ -35,6 +35,15 @@ final class ClampedScrollView: NSScrollView {
 
     func clampToInsets() {
         guard let doc = documentView else { return }
+        if let nativeTextView = doc as? NativeTextView,
+           let lockedOrigin = nativeTextView.activePointerScrollLockOrigin {
+            let current = contentView.bounds.origin
+            if abs(current.x - lockedOrigin.x) > 0.5 || abs(current.y - lockedOrigin.y) > 0.5 {
+                contentView.scroll(to: lockedOrigin)
+                reflectScrolledClipView(contentView)
+            }
+            return
+        }
         let minY = -contentInsets.top
         // Use the real content height (not the inflated frame) so small
         // documents can't scroll past their actual content.

@@ -322,11 +322,13 @@ extension NativeTextView {
             coordinator: coordinator,
             displayLength: textLength
         )
-        window?.makeFirstResponder(self)
-        coordinator.isProgrammaticEdit = true
-        defer { coordinator.isProgrammaticEdit = false }
-        setSelectedRange(selection)
-        coordinator.previousCaretLocation = selection.location
+        preservePointerScrollDuringMutation(reason: "sourceBlockSelectActiveEnd") {
+            window?.makeFirstResponder(self)
+            coordinator.isProgrammaticEdit = true
+            defer { coordinator.isProgrammaticEdit = false }
+            setSelectedRange(selection)
+            coordinator.previousCaretLocation = selection.location
+        }
         lastPointerActivationDetail = "selectActiveEnd reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) selection=\(selection.location),\(selection.length)"
         sourceBlockActivationLogger.debug(
             "Source block click selected active source end via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"

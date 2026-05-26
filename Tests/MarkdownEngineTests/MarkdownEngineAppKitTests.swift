@@ -708,6 +708,146 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPointerContentPointKeepsDocumentYAfterScroll() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 320, height: 900)
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = (1...80)
+            .map { String(format: "Line %03d", $0) }
+            .joined(separator: "\n")
+
+        window.contentView = scrollView
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+        textView.recalcOverscroll(for: scrollView)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 240))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let expectedContentPoint = NSPoint(x: 80, y: 320)
+        let windowPoint = textView.convert(expectedContentPoint, to: nil)
+        let resolvedPoint = textView.pointerContentPoint(forWindowPoint: windowPoint)
+
+        #expect(abs(resolvedPoint.x - expectedContentPoint.x) < 0.5)
+        #expect(abs(resolvedPoint.y - expectedContentPoint.y) < 0.5)
+
+        let original = NSPoint(x: 0, y: 240)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        textView.restorePointerStaticClickScrollPosition(
+            to: original,
+            startScreenLocation: NSEvent.mouseLocation
+        )
+
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitPointerHitTestingReturnsClickedLineAfterScroll() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+
+        let targetRange = text.range(of: "Line 040")
+        #expect(targetRange.location != NSNotFound)
+        let line = try #require(bridge.lineFragments(for: targetRange).first)
+        let point = CGPoint(x: line.usedRect.minX + 24, y: line.usedRect.midY)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, point.y - 80)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        var fraction: CGFloat = 0
+        let index = bridge.characterIndex(
+            for: point,
+            in: try #require(textView.textContainer),
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        )
+        #expect(index >= targetRange.location)
+        #expect(index <= NSMaxRange(targetRange))
+    }
+
+    @MainActor
+    @Test func appKitPointerMutationPreservesScrollPosition() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let original = NSPoint(x: 0, y: 120)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        textView.isHandlingPointerMouseDown = true
+        defer { textView.isHandlingPointerMouseDown = false }
+        textView.preservePointerScrollDuringMutation(reason: "unit-test") {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 40))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitPointerScrollLockOverridesClampDuringClickMutation() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let original = NSPoint(x: 0, y: 120)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        textView.isHandlingPointerMouseDown = true
+        defer { textView.isHandlingPointerMouseDown = false }
+        textView.preservePointerScrollDuringMutation(reason: "unit-test") {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 40))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            scrollView.clampToInsets()
+        }
+
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitTypingRevealSuppressionKeepsScrollPosition() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let text = fixture.text as NSString
+        let original = NSPoint(x: 0, y: 120)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let selectedRange = text.range(of: "Line 001")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: selectedRange.location, length: 0))
+        textView.suppressTypingRevealUntil = Date().addingTimeInterval(1)
+        textView.typingRevealScrollOrigin = original
+
+        let didReveal = textView.revealSelectionInVisibleRect(
+            policy: .minimal(edgePaddingLines: 3),
+            reason: "typing"
+        )
+
+        #expect(!didReveal)
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
     @Test func appKitNoWrapPolicyPreservesWideManagedWidth() {
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
         let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 20_000, height: 40))
@@ -1597,6 +1737,84 @@ struct MarkdownEngineAppKitTests {
         #expect(!shouldProceed)
         #expect(storageText == "Open [[New|node-id]] today")
         #expect(textView.string == storageText)
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextCompositionBypassesMarkdownTypingInterceptor() throws {
+        var storageText = "Hello "
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let textView = NativeTextView()
+        textView.string = storageText
+        textView.setSelectedRange(NSRange(location: (storageText as NSString).length, length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+
+        textView.isApplyingMarkedText = true
+        defer { textView.isApplyingMarkedText = false }
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "ni"
+        )
+
+        #expect(shouldProceed)
+        #expect(storageText == "Hello ")
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextCommitInSourceRevealDoesNotSyncPreeditText() throws {
+        var storageText = "Before `code` After"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .inlineCode })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = activeState.display
+        coordinator.textView = textView
+
+        let insertion = (activeState.display as NSString).range(of: "code")
+        #expect(insertion.location != NSNotFound)
+        let pollutedDisplay = NSMutableString(string: activeState.display)
+        pollutedDisplay.insert("ni", at: insertion.location)
+        textView.string = pollutedDisplay as String
+        textView.markedTextOriginalDisplayRange = NSRange(location: insertion.location, length: 0)
+        textView.setSelectedRange(NSRange(location: insertion.location + 2, length: 0))
+
+        textView.insertText("你", replacementRange: NSRange(location: insertion.location, length: 2))
+
+        #expect(storageText.contains("你"))
+        #expect(!storageText.contains("ni"))
+        #expect(coordinator.displayState?.storage.contains("你") == true)
+        #expect(coordinator.displayState?.storage.contains("ni") == false)
     }
 
     @MainActor

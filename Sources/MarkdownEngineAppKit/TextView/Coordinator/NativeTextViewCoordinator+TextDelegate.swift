@@ -579,6 +579,11 @@ extension NativeTextViewCoordinator {
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if isProgrammaticEdit { return true }
         if isWritingToolsActive { return true }
+        if (textView as? NativeTextView)?.isApplyingMarkedText == true {
+            pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
+            return true
+        }
         let currentLen = (textView.string as NSString).length
         guard affectedCharRange.location != NSNotFound,
               affectedCharRange.location >= 0,

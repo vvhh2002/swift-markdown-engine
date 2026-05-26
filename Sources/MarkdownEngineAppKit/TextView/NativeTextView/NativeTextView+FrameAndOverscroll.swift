@@ -189,11 +189,23 @@ extension NativeTextView {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
-        if suppressAutoRevealOnce {
+        if suppressAutoRevealOnce || isAutoRevealTemporarilySuppressed {
+            markdownEditorLogger.debug(
+                "Auto reveal suppressed. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), scrollY=\(self.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public)"
+            )
             suppressAutoRevealOnce = false
             return
         }
         super.scrollRangeToVisible(range)
+    }
+
+    private var isAutoRevealTemporarilySuppressed: Bool {
+        guard let deadline = suppressAutoRevealUntil else { return false }
+        if Date() < deadline {
+            return true
+        }
+        suppressAutoRevealUntil = nil
+        return false
     }
 
     func scheduleRevealSelectionInVisibleRect(
@@ -312,6 +324,26 @@ extension NativeTextView {
             return false
         }
 
+        if shouldSuppressTransientTypingReveal(
+            reason: reason,
+            currentY: currentY,
+            targetY: targetY,
+            lineHeight: lineHeight
+        ) {
+            publishCaretCenteringDebug(
+                reason: reason,
+                policy: policy,
+                selection: selection,
+                caretMidY: caretRect.midY,
+                scrollY: currentY,
+                visibleHeight: visibleHeight
+            )
+            markdownEditorLogger.debug(
+                "Typing caret reveal suppressed. reason=\(reason, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), currentY=\(currentY, privacy: .public), targetY=\(targetY, privacy: .public)"
+            )
+            return false
+        }
+
         let clampedY = min(max(targetY, minY), maxY)
         guard abs(clampedY - currentY) > 0.5 else {
             publishCaretCenteringDebug(
@@ -344,6 +376,45 @@ extension NativeTextView {
             "Caret revealed. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
         )
         return true
+    }
+
+    private func shouldSuppressTransientTypingReveal(
+        reason: String,
+        currentY: CGFloat,
+        targetY: CGFloat,
+        lineHeight: CGFloat
+    ) -> Bool {
+        guard isTypingRevealReason(reason),
+              let deadline = suppressTypingRevealUntil else {
+            return false
+        }
+        if Date() >= deadline {
+            suppressTypingRevealUntil = nil
+            typingRevealScrollOrigin = nil
+            return false
+        }
+        if let origin = typingRevealScrollOrigin,
+           let scrollView = enclosingScrollView,
+           abs(scrollView.contentView.bounds.origin.x - origin.x) > 0.5
+                || abs(scrollView.contentView.bounds.origin.y - origin.y) > 0.5 {
+            restoreTypingRevealScrollOrigin(origin, in: scrollView)
+        }
+        return abs(targetY - currentY) > max(lineHeight * 2, 24)
+    }
+
+    private func isTypingRevealReason(_ reason: String) -> Bool {
+        reason == "typing"
+            || reason == "textDidChange"
+            || reason == "textDidChange-sourceBlockRefresh"
+            || reason == "wysiwygStorageEdit"
+    }
+
+    private func restoreTypingRevealScrollOrigin(_ origin: NSPoint, in scrollView: NSScrollView) {
+        markdownEditorLogger.debug(
+            "Typing reveal scroll restore. current=\(scrollView.contentView.bounds.origin.y, privacy: .public), target=\(origin.y, privacy: .public)"
+        )
+        scrollView.contentView.scroll(to: origin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     private func publishCaretCenteringDebug(

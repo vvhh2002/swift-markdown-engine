@@ -473,15 +473,18 @@ public struct CodeBlockStyle: Sendable {
     public var fontSizeScale: CGFloat
     public var paragraphSpacing: CGFloat
     public var horizontalIndent: CGFloat
+    public var continuousBackground: Bool
 
     public init(
         fontSizeScale: CGFloat = 0.85,
         paragraphSpacing: CGFloat = 2.0,
-        horizontalIndent: CGFloat = 12.0
+        horizontalIndent: CGFloat = 12.0,
+        continuousBackground: Bool = true
     ) {
         self.fontSizeScale = fontSizeScale
         self.paragraphSpacing = paragraphSpacing
         self.horizontalIndent = horizontalIndent
+        self.continuousBackground = continuousBackground
     }
 
     public static let `default` = CodeBlockStyle()

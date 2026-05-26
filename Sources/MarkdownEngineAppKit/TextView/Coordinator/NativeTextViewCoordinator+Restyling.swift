@@ -630,14 +630,24 @@ extension NativeTextViewCoordinator {
             "WYSIWYG source block refresh applying. visibleTokens=\(sourceVisibleTokens.count, privacy: .public), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), adjustedSourceSelection=(\(adjustedSourceSelection.location, privacy: .public), \(adjustedSourceSelection.length, privacy: .public)), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), safeSelection=(\(safeSelection.location, privacy: .public), \(safeSelection.length, privacy: .public)), displayLength=\(displayLength, privacy: .public), containsFence=\(containsFence, privacy: .public)"
         )
 
-        isProgrammaticEdit = true
-        displayState = nextState
-        wikiLinkMetadata = nextState.wikiLinkMetadata
-        lastSyncedText = nextState.storage
-        AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
-        (textView as? NativeTextView)?.suppressAutoRevealOnce = true
-        textView.setSelectedRange(safeSelection)
-        isProgrammaticEdit = false
+        let applyRefresh = {
+            self.isProgrammaticEdit = true
+            self.displayState = nextState
+            self.wikiLinkMetadata = nextState.wikiLinkMetadata
+            self.lastSyncedText = nextState.storage
+            AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+            (textView as? NativeTextView)?.suppressAutoRevealOnce = true
+            textView.setSelectedRange(safeSelection)
+            self.isProgrammaticEdit = false
+        }
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.preservePointerScrollDuringMutation(
+                reason: "sourceBlockRefresh",
+                applyRefresh
+            )
+        } else {
+            applyRefresh()
+        }
         markdownEditorLogger.debug(
             "WYSIWYG source block refresh complete. textViewLength=\((textView.string as NSString).length, privacy: .public), textViewContainsFence=\(textView.string.contains("```"), privacy: .public), selected=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public))"
         )
@@ -906,16 +916,26 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        textView.window?.makeFirstResponder(textView)
-        restyleTextView(
-            textView,
-            paragraphCandidates: [NSRange(location: 0, length: (textView.string as NSString).length)],
-            tokens: parsed.tokens,
-            document: parsed.document
-        )
-        previousActiveTokenIndices = activeTokenIndices
-        previousCaretLocation = textView.selectedRange().location
-        updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+        let finishActivation = {
+            textView.window?.makeFirstResponder(textView)
+            self.restyleTextView(
+                textView,
+                paragraphCandidates: [NSRange(location: 0, length: (textView.string as NSString).length)],
+                tokens: parsed.tokens,
+                document: parsed.document
+            )
+            self.previousActiveTokenIndices = self.activeTokenIndices
+            self.previousCaretLocation = textView.selectedRange().location
+            self.updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+        }
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.preservePointerScrollDuringMutation(
+                reason: "sourceBlockActivationRestyle",
+                finishActivation
+            )
+        } else {
+            finishActivation()
+        }
         return true
     }
 

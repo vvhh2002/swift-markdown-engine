@@ -18,7 +18,7 @@ extension NativeTextView {
               let tlm = textLayoutManager, let tcs = textContentStorage else {
             return false
         }
-        let viewPoint = remapContentPoint(for: event)
+        let viewPoint = pointerContentPoint(forWindowPoint: event.locationInWindow)
         let click = CGPoint(
             x: viewPoint.x - textContainerOrigin.x,
             y: viewPoint.y - textContainerOrigin.y
@@ -51,15 +51,20 @@ extension NativeTextView {
         let fragStart = tcs.offset(from: tcs.documentRange.location, to: chosenFragment.rangeInElement.location)
         guard fragStart != NSNotFound else { return false }
         let docLen = (string as NSString).length
+        let clickScrollOrigin = pointerStaticClickScrollOrigin(for: event)
+        let clickStartScreenLocation = clickScrollOrigin.map { _ in NSEvent.mouseLocation }
+        if clickScrollOrigin != nil {
+            suppressAutoRevealOnce = true
+        }
+        defer {
+            suppressAutoRevealOnce = false
+            restorePointerStaticClickScrollPosition(
+                to: clickScrollOrigin,
+                startScreenLocation: clickStartScreenLocation
+            )
+        }
         window?.makeFirstResponder(self)
         setSelectedRange(NSRange(location: min(max(fragStart + clampedInFrag, 0), docLen), length: 0))
         return true
-    }
-
-    private func remapContentPoint(for event: NSEvent) -> CGPoint {
-        guard let clipView = enclosingScrollView?.contentView else {
-            return convert(event.locationInWindow, from: nil)
-        }
-        return clipView.convert(event.locationInWindow, from: nil)
     }
 }

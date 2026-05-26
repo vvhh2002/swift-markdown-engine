@@ -223,28 +223,39 @@ extension NativeTextViewCoordinator {
         let displayLength = (nextDisplay as NSString).length
         let selection = clampedEditorRange(nextState.selection.displayRange, length: displayLength)
 
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
+        let applyResult = {
+            self.isProgrammaticEdit = true
+            defer { self.isProgrammaticEdit = false }
 
-        displayState = nextState.displayState
-        wikiLinkMetadata = nextState.displayState.wikiLinkMetadata
-        lastSyncedText = nextState.sourceText
-        text = nextState.sourceText
-        activeTokenIndices = nextState.activeTokenIndices
+            self.displayState = nextState.displayState
+            self.wikiLinkMetadata = nextState.displayState.wikiLinkMetadata
+            self.lastSyncedText = nextState.sourceText
+            self.text = nextState.sourceText
+            self.activeTokenIndices = nextState.activeTokenIndices
 
-        AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
-        textView.setSelectedRange(selection)
-        restyleTextView(
-            textView,
-            paragraphCandidates: restyleParagraphCandidates(
-                for: result,
-                displayText: nextDisplay,
-                fallbackSelection: selection
-            ),
-            tokens: nextState.parsedDocument.tokens,
-            document: nextState.parsedDocument
-        )
-        updateCodeBlockSelection(textView: textView, tokens: nextState.parsedDocument.tokens)
+            AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
+            textView.setSelectedRange(selection)
+            self.restyleTextView(
+                textView,
+                paragraphCandidates: self.restyleParagraphCandidates(
+                    for: result,
+                    displayText: nextDisplay,
+                    fallbackSelection: selection
+                ),
+                tokens: nextState.parsedDocument.tokens,
+                document: nextState.parsedDocument
+            )
+            self.updateCodeBlockSelection(textView: textView, tokens: nextState.parsedDocument.tokens)
+        }
+        if reason == "typing",
+           let nativeTextView = textView as? NativeTextView {
+            nativeTextView.preserveTypingScrollDuringMutation(
+                reason: reason,
+                applyResult
+            )
+        } else {
+            applyResult()
+        }
         if let revealPolicy {
             (textView as? NativeTextView)?.scheduleRevealSelectionInVisibleRect(policy: revealPolicy, reason: reason)
         } else {

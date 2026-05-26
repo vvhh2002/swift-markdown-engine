@@ -34,6 +34,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let rect: CGRect
     }
 
+    private struct CodeBlockBackgroundLine {
+        let range: NSRange
+        let rect: CGRect
+    }
+
     // MARK: - FB15131180
 
     /// Maps to TextKit-2's private `extraLineFragmentAttributes` selector so we can pin the trailing extra-line metrics to body font; otherwise a trailing heading paragraph inflates `usageBoundsForTextContainer` by ~30pt when the caret enters it. Pattern from STTextView.
@@ -51,6 +56,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             // Extend left to container edge for block backgrounds and quote bars.
             bounds.origin.x = -layoutFragmentFrame.origin.x
             bounds.size.width = containerWidth
+        }
+        if hasCodeBlockBackground && usesContinuousCodeBlockBackground {
+            bounds = bounds.insetBy(dx: 0, dy: -64)
         }
         if hasSourcePreviewContainer {
             let horizontalPadding: CGFloat = 32
@@ -736,6 +744,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
         let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let continuousBackground = usesContinuousCodeBlockBackground
 
         // Draw full-width background, clipping out any active selection rects
         // so the system's blue selection highlight remains visible inside code blocks.
@@ -752,6 +761,15 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             let color = (ts.attribute(.backgroundColor, at: intersection.location, effectiveRange: nil) as? NSColor)
                 ?? codeBlockBackgroundColor()
             let localRange = NSRange(location: intersection.location - range.location, length: intersection.length)
+            let blockRange = effectiveCodeBlockRange(at: intersection.location, fallback: attrRange)
+            let blockLines = continuousBackground
+                ? codeBlockLineRects(
+                    in: blockRange,
+                    drawPoint: point,
+                    containerWidth: containerWidth,
+                    scale: scale
+                )
+                : []
 
             for lineFragment in textLineFragments {
                 guard NSIntersectionRange(localRange, lineFragment.characterRange).length > 0,
@@ -772,24 +790,139 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 )
                 guard bgRect.width > 0, bgRect.height > 0 else { continue }
 
-                let selectionRects = selectionRectsInDrawCoordinates(
-                    drawPoint: point,
-                    snappedY: snappedY,
-                    snappedMaxY: snappedMaxY
-                )
-                color.setFill()
-                if selectionRects.isEmpty {
-                    NSBezierPath(rect: bgRect).fill()
-                } else {
-                    let path = NSBezierPath()
-                    path.windingRule = .evenOdd
-                    path.appendRect(bgRect)
-                    for r in selectionRects {
-                        path.appendRect(r.intersection(bgRect))
-                    }
-                    path.fill()
+                if continuousBackground {
+                    let extendedRect = continuousCodeBlockLineRect(
+                        for: lineFragment,
+                        baseRect: bgRect,
+                        blockLines: blockLines,
+                        containerWidth: containerWidth,
+                        scale: scale
+                    )
+                    drawCodeBlockBackgroundRect(extendedRect, color: color, drawPoint: point)
+                    continue
                 }
+
+                drawCodeBlockBackgroundRect(bgRect, color: color, drawPoint: point)
             }
+        }
+    }
+
+    private func drawCodeBlockBackgroundRect(_ bgRect: CGRect, color: NSColor, drawPoint: CGPoint) {
+        let selectionRects = selectionRectsInDrawCoordinates(
+            drawPoint: drawPoint,
+            snappedY: bgRect.minY,
+            snappedMaxY: bgRect.maxY
+        )
+
+        color.setFill()
+        if selectionRects.isEmpty {
+            NSBezierPath(rect: bgRect).fill()
+        } else {
+            let path = NSBezierPath()
+            path.windingRule = .evenOdd
+            path.appendRect(bgRect)
+            for rect in selectionRects {
+                path.appendRect(rect.intersection(bgRect))
+            }
+            path.fill()
+        }
+    }
+
+    private func effectiveCodeBlockRange(at location: Int, fallback: NSRange) -> NSRange {
+        guard let ts = textStorage else { return fallback }
+        var effectiveRange = NSRange(location: NSNotFound, length: 0)
+        _ = ts.attribute(
+            .markdownCodeBlock,
+            at: location,
+            longestEffectiveRange: &effectiveRange,
+            in: NSRange(location: 0, length: ts.length)
+        )
+        return effectiveRange.location == NSNotFound ? fallback : effectiveRange
+    }
+
+    private func continuousCodeBlockLineRect(
+        for lineFragment: NSTextLineFragment,
+        baseRect: CGRect,
+        blockLines: [CodeBlockBackgroundLine],
+        containerWidth: CGFloat,
+        scale: CGFloat
+    ) -> CGRect {
+        guard let fragmentRange = fragmentNSRange else { return baseRect }
+        let lineDocumentRange = NSRange(
+            location: fragmentRange.location + lineFragment.characterRange.location,
+            length: lineFragment.characterRange.length
+        )
+        guard let lineIndex = blockLines.firstIndex(where: {
+            $0.range.location == lineDocumentRange.location
+                && $0.range.length == lineDocumentRange.length
+        }) else {
+            return baseRect
+        }
+
+        var minY = baseRect.minY
+        var maxY = baseRect.maxY
+        if lineIndex > 0 {
+            let previous = blockLines[lineIndex - 1].rect
+            minY = floor(((previous.maxY + baseRect.minY) / 2) * scale) / scale
+        }
+        if lineIndex + 1 < blockLines.count {
+            let next = blockLines[lineIndex + 1].rect
+            maxY = ceil(((baseRect.maxY + next.minY) / 2) * scale) / scale
+        }
+        return CGRect(
+            x: baseRect.minX,
+            y: minY,
+            width: containerWidth,
+            height: max(0, maxY - minY)
+        )
+    }
+
+    private func codeBlockLineRects(
+        in blockRange: NSRange,
+        drawPoint: CGPoint,
+        containerWidth: CGFloat,
+        scale: CGFloat
+    ) -> [CodeBlockBackgroundLine] {
+        guard let tlm = textLayoutManager,
+              let tcs = tlm.textContentManager as? NSTextContentStorage,
+              let textRange = NSTextRange(markdownNSRange: blockRange, in: tcs) else {
+            return []
+        }
+
+        var lines: [CodeBlockBackgroundLine] = []
+        tlm.markdownEnumerateTextLayoutFragments(in: textRange, options: [.ensuresLayout]) { layoutFragment in
+            guard let layoutFragmentRange = NSRange(markdownTextRange: layoutFragment.rangeInElement, in: tcs) else {
+                return true
+            }
+            let fragmentIntersection = NSIntersectionRange(layoutFragmentRange, blockRange)
+            guard fragmentIntersection.length > 0 else { return true }
+            let fragmentDeltaY = layoutFragment.layoutFragmentFrame.origin.y - self.layoutFragmentFrame.origin.y
+            for lineFragment in layoutFragment.textLineFragments {
+                let lineDocumentRange = NSRange(
+                    location: layoutFragmentRange.location + lineFragment.characterRange.location,
+                    length: lineFragment.characterRange.length
+                )
+                guard NSIntersectionRange(lineDocumentRange, blockRange).length > 0 else { continue }
+                let bounds = lineFragment.typographicBounds
+                let rawY = drawPoint.y + fragmentDeltaY + bounds.minY
+                let rawMaxY = drawPoint.y + fragmentDeltaY + bounds.maxY
+                let snappedY = floor(rawY * scale) / scale
+                let snappedMaxY = ceil(rawMaxY * scale) / scale
+                let rect = CGRect(
+                    x: drawPoint.x - self.layoutFragmentFrame.origin.x,
+                    y: snappedY,
+                    width: containerWidth,
+                    height: max(0, snappedMaxY - snappedY)
+                )
+                lines.append(CodeBlockBackgroundLine(range: lineDocumentRange, rect: rect))
+            }
+            return true
+        }
+        return lines.sorted { lhs, rhs in
+            if lhs.rect.minY == rhs.rect.minY {
+                return lhs.range.location < rhs.range.location
+            }
+            return lhs.rect.minY < rhs.rect.minY
         }
     }
 
@@ -833,6 +966,12 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             .configuration.services.syntaxHighlighter
             ?? PlainTextSyntaxHighlighter()
         return highlighter.backgroundColor()
+    }
+
+    private var usesContinuousCodeBlockBackground: Bool {
+        (textLayoutManager?.textContainer?.textView as? NativeTextView)?
+            .configuration.codeBlock.continuousBackground
+            ?? CodeBlockStyle.default.continuousBackground
     }
 
     // MARK: - Tables

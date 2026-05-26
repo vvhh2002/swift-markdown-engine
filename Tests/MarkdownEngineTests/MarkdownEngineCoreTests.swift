@@ -4204,8 +4204,8 @@ struct MarkdownEngineCoreTests {
             }
             return false
         })
-        #expect(allStyles.contains(.imageAttachment(.latexInline)))
-        #expect(allStyles.contains(.imageAttachment(.latexBlock)))
+        #expect(allStyles.contains { if case .imageAttachment(.latexInline(_)) = $0 { return true } else { return false } })
+        #expect(allStyles.contains { if case .imageAttachment(.latexBlock(_)) = $0 { return true } else { return false } })
         #expect(allStyles.contains(.imageAttachment(.taskCheckbox(checked: true))))
         #expect(allStyles.contains(.codeBlockBackground))
         #expect(allStyles.contains(.syntaxToken(kind: "keyword")))
@@ -4678,8 +4678,8 @@ struct MarkdownEngineCoreTests {
             if case .imageAttachment(.embeddedImage) = $0 { return true }
             return false
         })
-        #expect(!allStyles.contains(.imageAttachment(.latexInline)))
-        #expect(!allStyles.contains(.imageAttachment(.latexBlock)))
+        #expect(!allStyles.contains { if case .imageAttachment(.latexInline(_)) = $0 { return true } else { return false } })
+        #expect(!allStyles.contains { if case .imageAttachment(.latexBlock(_)) = $0 { return true } else { return false } })
         #expect(plans.contains {
             $0.range == imageToken.markerRanges[0] && $0.styles.contains(.mutedText)
         })

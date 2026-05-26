@@ -2008,7 +2008,7 @@ struct MarkdownEngineUIKitTests {
             plans: [
                 StyledRangePlan(
                     range: NSRange(location: 0, length: latexAttributed.length),
-                    styles: [.imageAttachment(.latexInline)]
+                    styles: [.imageAttachment(.latexInline(source: "x"))]
                 )
             ],
             to: latexAttributed,
