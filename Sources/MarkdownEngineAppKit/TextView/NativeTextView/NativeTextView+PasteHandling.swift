@@ -155,7 +155,18 @@ extension NativeTextView {
             return true
         }
 
+        if let pasted = pasteboard.string(forType: .string),
+           MarkdownPasteRules.looksLikeMarkdownSource(pasted) {
+            markdownEditorLogger.debug(
+                "WYSIWYG paste using markdown-looking plain string. length=\((pasted as NSString).length, privacy: .public)"
+            )
+            return insertMarkdownText(pasted)
+        }
+
         if let html = htmlString(from: pasteboard) {
+            markdownEditorLogger.debug(
+                "WYSIWYG paste converting HTML. length=\((html as NSString).length, privacy: .public)"
+            )
             let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
             if insertMarkdownText(markdown) {
                 return true

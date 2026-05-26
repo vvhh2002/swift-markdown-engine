@@ -57,6 +57,16 @@ extension NativeTextView {
             publishPointerClickDebug(clickDebug, outcome: "inlineSourceStart")
             return
         }
+        if consumeWYSIWYGTrailingBlankClickIfHit(event: event) {
+            finishPointerClickScrollPreservation()
+            publishPointerClickDebug(clickDebug, outcome: "trailingBlank")
+            return
+        }
+        if consumeWYSIWYGInvisibleTextClickIfHit(event: event) {
+            finishPointerClickScrollPreservation()
+            publishPointerClickDebug(clickDebug, outcome: "invisibleText")
+            return
+        }
         if activateWYSIWYGCodeBlockIfHit(event: event) {
             finishPointerClickScrollPreservation()
             publishPointerClickDebug(clickDebug, outcome: "sourceBlock")

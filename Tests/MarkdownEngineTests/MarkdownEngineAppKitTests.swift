@@ -820,6 +820,154 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSourceBlockTrailingBlankDetectionUsesVisibleContentBottom() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let fullRange = NSRange(location: 0, length: text.length)
+        let fragments = bridge.lineFragments(for: fullRange)
+        let contentBottom = try #require(fragments.map(\.usedRect.maxY).max())
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, contentBottom - 120)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let visibleBottom = contentBottom
+            + textView.textContainerOrigin.y
+            - scrollView.contentView.bounds.origin.y
+        let trailingInfo = textView.sourceBlockTrailingBlankInfo(
+            visualPoint: CGPoint(x: 120, y: visibleBottom + 40),
+            displayLength: text.length,
+            bridge: bridge
+        )
+        let contentInfo = textView.sourceBlockTrailingBlankInfo(
+            visualPoint: CGPoint(x: 120, y: visibleBottom - 2),
+            displayLength: text.length,
+            bridge: bridge
+        )
+
+        #expect(trailingInfo.isTrailingBlank)
+        #expect(!contentInfo.isTrailingBlank)
+        #expect(abs((trailingInfo.contentBottomY ?? 0) - visibleBottom) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitTrailingBlankClickIsConsumedWithoutMovingSelection() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        window.contentView = scrollView
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let selectedRange = text.range(of: "Line 040")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: selectedRange.location, length: 0))
+
+        let fullRange = NSRange(location: 0, length: text.length)
+        let fragments = bridge.lineFragments(for: fullRange)
+        let contentBottom = try #require(fragments.map(\.usedRect.maxY).max())
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, contentBottom - 120)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let visibleBottom = contentBottom
+            + textView.textContainerOrigin.y
+            - scrollView.contentView.bounds.origin.y
+        let trailingVisualPoint = NSPoint(x: 120, y: visibleBottom + 40)
+        let trailingLocalPoint = NSPoint(
+            x: trailingVisualPoint.x,
+            y: trailingVisualPoint.y + scrollView.contentView.bounds.origin.y
+        )
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(trailingLocalPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        let consumed = textView.consumeWYSIWYGTrailingBlankClickIfHit(event: event)
+
+        #expect(consumed)
+        #expect(textView.selectedRange().location == selectedRange.location)
+        #expect(textView.selectedRange().length == 0)
+    }
+
+    @MainActor
+    @Test func appKitInvisibleWysiwygTextClickIsConsumedWithoutMovingSelection() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        window.contentView = scrollView
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let selectedRange = text.range(of: "Line 010")
+        let hiddenRange = text.range(of: "Line 040")
+        #expect(selectedRange.location != NSNotFound)
+        #expect(hiddenRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: selectedRange.location, length: 0))
+        let line = try #require(bridge.lineFragments(for: hiddenRange).first)
+        let contentPoint = CGPoint(x: line.usedRect.minX + 10, y: line.usedRect.midY)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, contentPoint.y - 80)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let viewPoint = NSPoint(
+            x: contentPoint.x + textView.textContainerOrigin.x,
+            y: contentPoint.y + textView.textContainerOrigin.y
+        )
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(viewPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let eventIndex = try #require(textView.pointerStaticClickInsertionIndex(forWindowPoint: event.locationInWindow))
+        textView.textStorage?.addAttributes(
+            [
+                .foregroundColor: NSColor.clear,
+                .font: NSFont.systemFont(ofSize: 0.1)
+            ],
+            range: NSRange(location: min(eventIndex, text.length - 1), length: 1)
+        )
+        let hiddenIndex = textView.invisibleWYSIWYGTextIndex(
+            near: eventIndex,
+            textStorageLength: text.length
+        )
+        let consumed = textView.consumeWYSIWYGInvisibleTextClickIfHit(event: event)
+
+        #expect(hiddenIndex == eventIndex)
+        #expect(consumed)
+        #expect(textView.selectedRange().location == selectedRange.location)
+        #expect(textView.selectedRange().length == 0)
+    }
+
+    @MainActor
     @Test func appKitPointerMutationPreservesScrollPosition() throws {
         let fixture = try makeCaretRevealFixture()
         let scrollView = fixture.scrollView
@@ -2068,6 +2216,69 @@ struct MarkdownEngineAppKitTests {
 
         #expect(textView.readSelection(from: pasteboard))
         #expect(textView.string == "# Rendered")
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWYSIWYGPastePrefersMarkdownLookingPlainStringOverHTML() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownSourceStringPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("<h1>Rendered HTML</h1><p>Converted path should not win.</p>", forType: .html)
+        pasteboard.setString("""
+        # Markdown Source
+
+        **Exact** source should be inserted.
+        """, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == """
+        # Markdown Source
+
+        **Exact** source should be inserted.
+        """)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewPastesTyporaMarkdownFixtureWithoutHTMLConversion() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let initialState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = initialState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = initialState.display
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        coordinator.textView = textView
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownTyporaFixturePaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        let markdown = Array(repeating: Self.typoraPasteSmokeMarkdown, count: 3).joined(separator: "\n\n")
+        pasteboard.setString("<h1>Rendered HTML should not be converted first</h1>", forType: .html)
+        pasteboard.setString(markdown, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(storageText.contains("# Markdown For Typora"))
+        #expect(storageText.contains("````gfm"))
+        #expect(storageText.contains("```js"))
+        #expect(storageText.contains("$$"))
+        #expect(storageText.contains("<video src=\"xxx.mp4\" />"))
+        #expect(coordinator.displayState?.storage.contains("# Markdown For Typora") == true)
     }
 
     @MainActor
@@ -3722,6 +3933,44 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitSelectionRetainsExplicitSourceRevealAtTrailingParagraphBoundary() throws {
+        var storageText = "Before\n\n> Lifecycle blockquote\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let quoteIndex = try #require(tokens.firstIndex { $0.kind == .blockQuote })
+        let revealedState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealTokenIndices: [quoteIndex]
+        )
+        coordinator.displayState = revealedState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = revealedState.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let displayRange = try #require(revealedState.mergedDisplayRange(intersectingStorageRange: tokens[quoteIndex].range))
+        let trailingBoundary = min((textView.string as NSString).length, NSMaxRange(displayRange) + 1)
+        textView.setSelectedRange(NSRange(location: trailingBoundary, length: 0))
+
+        coordinator.selectionEntryOrigin = .pointer
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(textView.string.contains("> Lifecycle blockquote"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(quoteIndex) == true)
+    }
+
+    @MainActor
     @Test func appKitSelectionRestyleClampsStaleDisplayParagraphRanges() throws {
         var storageText = "Before\n\n![Alt](https://example.com/image.png)"
         var isWikiLinkActive = false
@@ -4382,6 +4631,111 @@ struct MarkdownEngineAppKitTests {
         "horizontalRule",
         "mermaid"
     ]
+
+    private static var typoraPasteSmokeMarkdown: String {
+        #"""
+        # Markdown For Typora
+
+        ## Overview
+
+        **Markdown** is created by [John Gruber](http://daringfireball.net/), the original guideline is [here](http://daringfireball.net/projects/markdown/syntax).
+
+        [toc]
+
+        ## Block Elements
+
+        ### Blockquotes
+
+        ``` markdown
+        > This is a blockquote with two paragraphs. This is first paragraph.
+        >
+        > This is second paragraph.
+
+
+
+        > This is another blockquote with one paragraph. There is three empty line to separate two blockquote.
+        ```
+
+        ### Task List
+
+        ``` markdown
+        - [ ] a task list item
+        - [ ] normal **formatting**, @mentions, #1234 refs
+        - [x] completed
+        ```
+
+        ### (Fenced) Code Blocks
+
+        ````gfm
+        Here's an example:
+
+        ```js
+        function test() {
+          console.log("notice the blank line before this function?");
+        }
+        ```
+
+        syntax highlighting:
+        ```ruby
+        require 'redcarpet'
+        markdown = Redcarpet.new("Hello World!")
+        puts markdown.to_html
+        ```
+        ````
+
+        ### Math Blocks
+
+        $$
+        \mathbf{V}_1 \times \mathbf{V}_2 =  \begin{vmatrix}
+        \mathbf{i} & \mathbf{j} & \mathbf{k} \\
+        \frac{\partial X}{\partial u} &  \frac{\partial Y}{\partial u} & 0 \\
+        \frac{\partial X}{\partial v} &  \frac{\partial Y}{\partial v} & 0 \\
+        \end{vmatrix}
+        $$
+
+        ``` markdown
+        $$
+        \mathbf{V}_1 \times \mathbf{V}_2 =  \begin{vmatrix}
+        \mathbf{i} & \mathbf{j} & \mathbf{k} \\
+        \end{vmatrix}
+        $$
+        ```
+
+        ### Tables
+
+        | Left-Aligned  | Center Aligned  | Right Aligned |
+        | :------------ |:---------------:| -----:|
+        | col 3 is      | some wordy text | $1600 |
+        | col 2 is      | centered        |   $12 |
+        | zebra stripes | are neat        |    $1 |
+
+        ### Footnotes
+
+        You can create footnotes like this[^footnote].
+
+        [^footnote]: Here is the *text* of the **footnote**.
+
+        ## Span Elements
+
+        This is [an example](http://example.com/ "Title") inline link.
+
+        `<i@typora.io>` becomes <i@typora.io>.
+
+        ### Images
+
+        ![Alt text](/path/to/img.jpg "Optional title")
+
+        ### HTML
+
+        <span style="color:red">this text is red</span>
+
+        <iframe height='265' scrolling='no' title='Fancy Animated SVG Menu' src='http://codepen.io/example/embed/' frameborder='no' allowtransparency='true' allowfullscreen='true' style='width: 100%;'></iframe>
+
+        <video src="xxx.mp4" />
+
+        [GFM]: https://help.github.com/articles/github-flavored-markdown/
+        """#
+    }
 
     private static func navigationSource(for identifier: String) -> String {
         switch identifier {

@@ -354,6 +354,7 @@ extension NativeTextViewCoordinator {
         }
 
         let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
+            || displayState.sourceRevealTokenIndices.contains(tokenIndex)
         if wasAlreadyVisible {
             return displaySelection.location >= displayRange.location
                 && (
