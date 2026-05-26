@@ -253,8 +253,44 @@ public enum MarkdownStyleApplierAppKit {
         for style in styles {
             guard case .imageAttachment(let role) = style else { continue }
             switch role {
-            case .taskCheckbox, .latexInline, .latexBlock, .sourcePreviewLabel:
+            case .taskCheckbox, .sourcePreviewLabel:
                 continue
+            case .latexInline(let source):
+                guard !source.isEmpty,
+                      let result = configuration.services.latex.render(
+                        latex: source,
+                        fontSize: baseFont.pointSize,
+                        theme: configuration.theme
+                      ) else {
+                    continue
+                }
+                return attachmentAttributes(
+                    image: result.image,
+                    bounds: CGRect(
+                        x: 0,
+                        y: result.baselineOffset,
+                        width: result.size.width,
+                        height: result.size.height
+                    )
+                )
+            case .latexBlock(let source):
+                guard !source.isEmpty,
+                      let result = configuration.services.latex.render(
+                        latex: source,
+                        fontSize: baseFont.pointSize,
+                        theme: configuration.theme
+                      ) else {
+                    continue
+                }
+                return attachmentAttributes(
+                    image: result.image,
+                    bounds: CGRect(
+                        x: 0,
+                        y: result.baselineOffset,
+                        width: result.size.width,
+                        height: result.size.height
+                    )
+                )
             case .htmlMedia(let request):
                 return attachmentAttributes(
                     image: htmlMediaCardImage(request: request, baseFont: baseFont, configuration: configuration),
@@ -295,11 +331,10 @@ public enum MarkdownStyleApplierAppKit {
                     configuration: configuration
                 )
             case .mermaidDiagram(let request):
-                guard range.length == 1,
-                      let result = configuration.services.diagrams.render(
-                        diagram: request,
-                        theme: configuration.theme
-                      ) else {
+                guard let result = configuration.services.diagrams.render(
+                    diagram: request,
+                    theme: configuration.theme
+                ) else {
                     continue
                 }
                 return attachmentAttributes(image: result.image, bounds: CGRect(origin: .zero, size: result.size))

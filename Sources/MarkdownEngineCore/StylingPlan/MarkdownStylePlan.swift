@@ -36,8 +36,8 @@ public enum ImageRole: Sendable, Equatable {
     case tableOfContents(MarkdownTOCRequest)
     case mermaidDiagram(MermaidDiagramRequest)
     case pageBreak
-    case latexBlock
-    case latexInline
+    case latexBlock(source: String)
+    case latexInline(source: String)
     case sourcePreview(MarkdownSourcePreviewRequest)
     case sourcePreviewLabel(String)
 }
@@ -467,9 +467,9 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         case .htmlInline:
             appendHTMLInline(for: node)
         case .latexBlock:
-            appendLatex(for: node, role: .latexBlock)
+            appendLatex(for: node, isBlock: true)
         case .latexInline:
-            appendLatex(for: node, role: .latexInline)
+            appendLatex(for: node, isBlock: false)
         default:
             break
         }
@@ -771,15 +771,28 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         appendMutedMarkers(for: node)
     }
 
-    private mutating func appendLatex(for node: MarkdownMarkupNode, role: ImageRole) {
+    private mutating func appendLatex(for node: MarkdownMarkupNode, isBlock: Bool) {
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
         if showsSourcePreviewSourceText(for: node) {
             appendSourcePreviewSourceRun(for: node)
         } else if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
             appendMutedMarkersWithoutHiddenFont(for: node)
         } else {
+            let source = latexSource(for: node, isBlock: isBlock)
+            let role: ImageRole = isBlock
+                ? .latexBlock(source: source)
+                : .latexInline(source: source)
             plan.append(StyledRangePlan(range: node.range, styles: [.imageAttachment(role)]))
         }
+    }
+
+    private func latexSource(for node: MarkdownMarkupNode, isBlock: Bool) -> String {
+        let range = node.contentRange ?? node.range
+        guard range.location >= 0,
+              range.location + range.length <= nsText.length else {
+            return ""
+        }
+        return nsText.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func standaloneImageParagraphRange(for node: MarkdownMarkupNode) -> NSRange? {

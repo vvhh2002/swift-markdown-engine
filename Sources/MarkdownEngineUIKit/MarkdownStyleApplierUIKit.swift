@@ -285,9 +285,13 @@ public enum MarkdownStyleApplierUIKit {
                     paragraphSpacing: configuration.core.codeBlock.paragraphSpacing,
                     hidesRemainingCharacters: true
                 )
-            case .latexInline, .latexBlock:
-                let isBlock = role == .latexBlock
-                let latex = latexSource(in: attributedString.string, range: range, isBlock: isBlock)
+            case .latexInline(let latex), .latexBlock(let latex):
+                let isBlock: Bool
+                if case .latexBlock = role {
+                    isBlock = true
+                } else {
+                    isBlock = false
+                }
                 guard !latex.isEmpty,
                       let result = configuration.services.latex.render(
                         latex: latex,
@@ -598,19 +602,6 @@ public enum MarkdownStyleApplierUIKit {
             .foregroundColor: color,
             .paragraphStyle: paragraph
         ])
-    }
-
-    private static func latexSource(in text: String, range: NSRange, isBlock: Bool) -> String {
-        let nsText = text as NSString
-        guard range.location >= 0, range.location + range.length <= nsText.length else { return "" }
-        let raw = nsText.substring(with: range)
-        if isBlock, raw.hasPrefix("$$"), raw.hasSuffix("$$") {
-            return String(raw.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if !isBlock, raw.hasPrefix("$"), raw.hasSuffix("$") {
-            return String(raw.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func font(
