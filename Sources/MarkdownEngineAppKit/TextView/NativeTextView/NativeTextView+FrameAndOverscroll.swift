@@ -407,6 +407,7 @@ extension NativeTextView {
             || reason == "textDidChange"
             || reason == "textDidChange-sourceBlockRefresh"
             || reason == "wysiwygStorageEdit"
+            || reason == "wysiwygStorageEdit-reassertSelection"
     }
 
     private func restoreTypingRevealScrollOrigin(_ origin: NSPoint, in scrollView: NSScrollView) {

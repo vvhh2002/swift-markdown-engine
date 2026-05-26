@@ -784,6 +784,42 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPointerStaticClickInsertionIndexUsesDocumentCoordinatesAfterScroll() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        window.contentView = scrollView
+
+        let targetRange = text.range(of: "Line 040")
+        #expect(targetRange.location != NSNotFound)
+        let line = try #require(bridge.lineFragments(for: targetRange).first)
+        let contentPoint = CGPoint(x: line.usedRect.minX + 32, y: line.usedRect.midY)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, contentPoint.y - 80)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.ensurePointerHitTestingLayout()
+
+        let viewPoint = NSPoint(
+            x: contentPoint.x + textView.textContainerOrigin.x,
+            y: contentPoint.y + textView.textContainerOrigin.y
+        )
+        let windowPoint = textView.convert(viewPoint, to: nil)
+        let index = try #require(textView.pointerStaticClickInsertionIndex(forWindowPoint: windowPoint))
+
+        #expect(index >= targetRange.location)
+        #expect(index <= NSMaxRange(targetRange))
+    }
+
+    @MainActor
     @Test func appKitPointerMutationPreservesScrollPosition() throws {
         let fixture = try makeCaretRevealFixture()
         let scrollView = fixture.scrollView
@@ -841,6 +877,31 @@ struct MarkdownEngineAppKitTests {
         let didReveal = textView.revealSelectionInVisibleRect(
             policy: .minimal(edgePaddingLines: 3),
             reason: "typing"
+        )
+
+        #expect(!didReveal)
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygStorageEditReassertRevealSuppressionKeepsScrollPosition() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let text = fixture.text as NSString
+        let original = NSPoint(x: 0, y: 120)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let selectedRange = text.range(of: "Line 001")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: selectedRange.location, length: 0))
+        textView.suppressTypingRevealUntil = Date().addingTimeInterval(1)
+        textView.typingRevealScrollOrigin = original
+
+        let didReveal = textView.revealSelectionInVisibleRect(
+            policy: .minimal(edgePaddingLines: 3),
+            reason: "wysiwygStorageEdit-reassertSelection"
         )
 
         #expect(!didReveal)

@@ -1103,7 +1103,8 @@ extension NativeTextViewCoordinator {
         reassertSelectionAsync: Bool = false,
         preservesTouchedSourceReveal: Bool = false,
         forcedSourceRevealTokenIndices: Set<Int> = [],
-        suppressesForcedSourceRevealPreview: Bool = false
+        suppressesForcedSourceRevealPreview: Bool = false,
+        suppressesTransientTypingReveal: Bool = false
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
@@ -1178,54 +1179,65 @@ extension NativeTextViewCoordinator {
         )
         let fullDisplayRange = NSRange(location: 0, length: (textView.string as NSString).length)
 
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
+        let applyDisplayEdit = {
+            self.isProgrammaticEdit = true
+            defer { self.isProgrammaticEdit = false }
 
-        if checksShouldChange,
-           !textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) {
+            if checksShouldChange,
+               !textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) {
+                return true
+            }
+
+            self.displayState = nextState
+            self.wikiLinkMetadata = nextState.wikiLinkMetadata
+            self.lastSyncedText = nextState.storage
+            self.text = nextState.storage
+            self.activeTokenIndices = nextActiveTokens
+            AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+            textView.setSelectedRange(safeSelection)
+            textView.didChangeText()
+            self.restyleTextView(
+                textView,
+                paragraphCandidates: self.restyleParagraphCandidates(
+                    for: transaction,
+                    displayText: nextState.display,
+                    fallbackSelection: safeSelection
+                ),
+                tokens: nextParsed.tokens,
+                document: nextParsed.document
+            )
+            self.previousActiveTokenIndices = self.activeTokenIndices
+            if let actionName {
+                textView.undoManager?.setActionName(actionName)
+            }
+            self.syncEditorSession(
+                storageText: nextState.storage,
+                displayState: nextState,
+                displaySelection: safeSelection
+            )
+            (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
+            if reassertSelectionAsync {
+                let expectedDisplay = nextState.display
+                DispatchQueue.main.async { [weak textView] in
+                    guard let textView,
+                          textView.string == expectedDisplay else {
+                        return
+                    }
+                    textView.setSelectedRange(safeSelection)
+                    (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit-reassertSelection")
+                }
+            }
             return true
         }
 
-        displayState = nextState
-        wikiLinkMetadata = nextState.wikiLinkMetadata
-        lastSyncedText = nextState.storage
-        text = nextState.storage
-        activeTokenIndices = nextActiveTokens
-        AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
-        textView.setSelectedRange(safeSelection)
-        textView.didChangeText()
-        restyleTextView(
-            textView,
-            paragraphCandidates: restyleParagraphCandidates(
-                for: transaction,
-                displayText: nextState.display,
-                fallbackSelection: safeSelection
-            ),
-            tokens: nextParsed.tokens,
-            document: nextParsed.document
-        )
-        previousActiveTokenIndices = activeTokenIndices
-        if let actionName {
-            textView.undoManager?.setActionName(actionName)
+        if suppressesTransientTypingReveal,
+           let nativeTextView = textView as? NativeTextView {
+            return nativeTextView.preserveTypingScrollDuringMutation(
+                reason: "wysiwygStorageEdit",
+                applyDisplayEdit
+            )
         }
-        syncEditorSession(
-            storageText: nextState.storage,
-            displayState: nextState,
-            displaySelection: safeSelection
-        )
-        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
-        if reassertSelectionAsync {
-            let expectedDisplay = nextState.display
-            DispatchQueue.main.async { [weak textView] in
-                guard let textView,
-                      textView.string == expectedDisplay else {
-                    return
-                }
-                textView.setSelectedRange(safeSelection)
-                (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit-reassertSelection")
-            }
-        }
-        return true
+        return applyDisplayEdit()
     }
 
     private func preservedWYSIWYGSourceRevealTokenIndices(

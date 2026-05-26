@@ -11,6 +11,10 @@
 import AppKit
 import MarkdownEngineCore
 
+private struct PointerStaticClickSelectionCorrection {
+    let selectionRange: NSRange
+}
+
 extension NativeTextView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard bounds.contains(point), isHidden == false, alphaValue > 0 else {
@@ -28,6 +32,7 @@ extension NativeTextView {
         let clickDebug = pointerClickDebugSnapshot(for: event)
         let clickScrollOrigin = pointerStaticClickScrollOrigin(for: event)
         let clickStartScreenLocation = clickScrollOrigin.map { _ in NSEvent.mouseLocation }
+        let clickSelectionCorrection = pointerStaticClickSelectionCorrection(for: event)
         if clickScrollOrigin != nil {
             suppressAutoRevealOnce = true
             suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
@@ -74,7 +79,11 @@ extension NativeTextView {
         }
 
         super.mouseDown(with: event)
-        publishPointerClickDebug(clickDebug, outcome: "super")
+        let correctedSelection = applyPointerStaticClickSelectionCorrection(
+            clickSelectionCorrection,
+            startScreenLocation: clickStartScreenLocation
+        )
+        publishPointerClickDebug(clickDebug, outcome: correctedSelection ? "superCorrected" : "super")
     }
 
     private func pointerClickDebugSnapshot(for event: NSEvent) -> String {
@@ -148,6 +157,83 @@ extension NativeTextView {
 
     func pointerContentPoint(forWindowPoint windowPoint: NSPoint) -> CGPoint {
         convert(windowPoint, from: nil)
+    }
+
+    func pointerStaticClickInsertionIndex(forWindowPoint windowPoint: NSPoint) -> Int? {
+        guard let layoutBridge,
+              let textContainer else {
+            return nil
+        }
+        let viewPoint = pointerContentPoint(forWindowPoint: windowPoint)
+        let contentPoint = CGPoint(
+            x: viewPoint.x - textContainerOrigin.x,
+            y: viewPoint.y - textContainerOrigin.y
+        )
+        var fraction: CGFloat = 0
+        let hitIndex = layoutBridge.characterIndex(
+            for: contentPoint,
+            in: textContainer,
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        )
+        let index = hitIndex == NSNotFound
+            ? layoutBridge.characterIndex(at: contentPoint)
+            : hitIndex
+        guard let index else { return nil }
+        let length = (string as NSString).length
+        return min(max(0, index), length)
+    }
+
+    private func pointerStaticClickSelectionCorrection(for event: NSEvent) -> PointerStaticClickSelectionCorrection? {
+        let disallowedModifiers = event.modifierFlags.intersection([.shift, .command, .option, .control])
+        guard event.clickCount == 1,
+              disallowedModifiers.isEmpty,
+              !hasMarkedText(),
+              let index = pointerStaticClickInsertionIndex(forWindowPoint: event.locationInWindow),
+              !shouldDeferPointerStaticClickSelectionCorrection(at: index) else {
+            return nil
+        }
+        return PointerStaticClickSelectionCorrection(selectionRange: NSRange(location: index, length: 0))
+    }
+
+    private func applyPointerStaticClickSelectionCorrection(
+        _ correction: PointerStaticClickSelectionCorrection?,
+        startScreenLocation: NSPoint?
+    ) -> Bool {
+        guard let correction,
+              !hasMarkedText() else {
+            return false
+        }
+        if let startScreenLocation,
+           pointerMovementSince(startScreenLocation) > configuration.dragSelection.movementThreshold {
+            return false
+        }
+        let currentRange = selectedRange()
+        guard currentRange.length == 0,
+              currentRange.location != correction.selectionRange.location else {
+            return false
+        }
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
+        setSelectedRange(correction.selectionRange)
+        markdownEditorLogger.debug(
+            "Pointer static click selection corrected. from=\(currentRange.location, privacy: .public), to=\(correction.selectionRange.location, privacy: .public)"
+        )
+        return true
+    }
+
+    private func shouldDeferPointerStaticClickSelectionCorrection(at index: Int) -> Bool {
+        guard let textStorage,
+              textStorage.length > 0 else {
+            return false
+        }
+        let attributeIndex = min(max(0, index), textStorage.length - 1)
+        if textStorage.attribute(.link, at: attributeIndex, effectiveRange: nil) != nil {
+            return true
+        }
+        if textStorage.attribute(.attachment, at: attributeIndex, effectiveRange: nil) != nil {
+            return true
+        }
+        return false
     }
 
     func pointerStaticClickScrollOrigin(for event: NSEvent) -> NSPoint? {

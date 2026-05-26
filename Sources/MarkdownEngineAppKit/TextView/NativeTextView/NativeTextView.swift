@@ -469,7 +469,8 @@ final class NativeTextView: NSTextView {
             checksShouldChange: false,
             actionName: "Insert Text",
             reassertSelectionAsync: true,
-            preservesTouchedSourceReveal: true
+            preservesTouchedSourceReveal: true,
+            suppressesTransientTypingReveal: true
         )
     }
 

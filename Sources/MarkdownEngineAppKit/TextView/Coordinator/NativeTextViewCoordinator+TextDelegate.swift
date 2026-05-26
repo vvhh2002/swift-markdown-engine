@@ -640,7 +640,8 @@ extension NativeTextViewCoordinator {
                     to: textView,
                     checksShouldChange: false,
                     reassertSelectionAsync: true,
-                    preservesTouchedSourceReveal: preservesTouchedSourceReveal
+                    preservesTouchedSourceReveal: preservesTouchedSourceReveal,
+                    suppressesTransientTypingReveal: true
                 )
                 return false
             }
@@ -657,7 +658,8 @@ extension NativeTextViewCoordinator {
                     to: textView,
                     checksShouldChange: false,
                     reassertSelectionAsync: true,
-                    preservesTouchedSourceReveal: preservesTouchedSourceReveal
+                    preservesTouchedSourceReveal: preservesTouchedSourceReveal,
+                    suppressesTransientTypingReveal: true
                 )
                 return false
             }
@@ -812,7 +814,8 @@ extension NativeTextViewCoordinator {
             reassertSelectionAsync: true,
             preservesTouchedSourceReveal: true,
             forcedSourceRevealTokenIndices: forcedSourceRevealTokenIndices,
-            suppressesForcedSourceRevealPreview: true
+            suppressesForcedSourceRevealPreview: true,
+            suppressesTransientTypingReveal: true
         )
     }
 
@@ -1277,7 +1280,8 @@ extension NativeTextViewCoordinator {
                         preservesTouchedSourceReveal: shouldPreserveTouchedSourceReveal(
                             for: affectedDisplayRange,
                             displayText: textView.string
-                        )
+                        ),
+                        suppressesTransientTypingReveal: true
                     )
                     return true
                 }
