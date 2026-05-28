@@ -462,13 +462,26 @@ extension NativeTextView {
            let afterAnchorRect {
             let deltaY = afterAnchorRect.minY - beforeAnchorRect.minY
             let maxPlausibleDelta = maxAnchorDelta ?? max(scrollView.contentView.bounds.height * 0.5, 160)
-            if deltaY.isFinite,
-               abs(deltaY) > 0.5,
-               abs(deltaY) <= maxPlausibleDelta {
-                lockOrigin.y += deltaY
+            let anchorDeltaIsPlausible = deltaY.isFinite
+                && abs(deltaY) > 0.5
+                && abs(deltaY) <= maxPlausibleDelta
+            let proposedLockY = lockOrigin.y + deltaY
+            let topAnchorSuppressed = anchorDeltaIsPlausible
+                && shouldSuppressTopEdgePointerAnchorCorrection(
+                    initialOrigin: initialOrigin,
+                    proposedY: proposedLockY,
+                    in: scrollView
+                )
+            if anchorDeltaIsPlausible,
+               !topAnchorSuppressed {
+                lockOrigin.y = proposedLockY
+            } else if topAnchorSuppressed {
+                markdownEditorLogger.debug(
+                    "Pointer mutation top-edge anchor suppressed. reason=\(reason, privacy: .public), initial=\(self.formatDebugPoint(initialOrigin), privacy: .public), proposedY=\(proposedLockY, privacy: .public), deltaY=\(deltaY, privacy: .public)"
+                )
             }
             markdownEditorLogger.debug(
-                "Pointer mutation scroll anchor range. reason=\(reason, privacy: .public), beforeRange=(\(anchorBeforeRange?.location ?? NSNotFound, privacy: .public), \(anchorBeforeRange?.length ?? 0, privacy: .public)), afterRange=(\(afterAnchorRange?.location ?? NSNotFound, privacy: .public), \(afterAnchorRange?.length ?? 0, privacy: .public)), beforeRect=\(self.formatDebugRect(beforeAnchorRect), privacy: .public), afterRect=\(self.formatDebugRect(afterAnchorRect), privacy: .public), deltaY=\(deltaY, privacy: .public), maxDelta=\(maxPlausibleDelta, privacy: .public), applied=\(abs(deltaY) > 0.5 && abs(deltaY) <= maxPlausibleDelta, privacy: .public), adjustedOrigin=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
+                "Pointer mutation scroll anchor range. reason=\(reason, privacy: .public), beforeRange=(\(anchorBeforeRange?.location ?? NSNotFound, privacy: .public), \(anchorBeforeRange?.length ?? 0, privacy: .public)), afterRange=(\(afterAnchorRange?.location ?? NSNotFound, privacy: .public), \(afterAnchorRange?.length ?? 0, privacy: .public)), beforeRect=\(self.formatDebugRect(beforeAnchorRect), privacy: .public), afterRect=\(self.formatDebugRect(afterAnchorRect), privacy: .public), deltaY=\(deltaY, privacy: .public), maxDelta=\(maxPlausibleDelta, privacy: .public), applied=\(anchorDeltaIsPlausible && !topAnchorSuppressed, privacy: .public), topSuppressed=\(topAnchorSuppressed, privacy: .public), adjustedOrigin=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
             )
         }
         let unclampedLockOrigin = lockOrigin
@@ -873,11 +886,28 @@ extension NativeTextView {
     }
 
     private func clampedPointerScrollOrigin(_ origin: NSPoint, in scrollView: NSScrollView) -> NSPoint {
-        let minY = -scrollView.contentInsets.top
+        let minY = minimumPointerScrollY(in: scrollView)
         let maxY = max(minY, scrollableContentHeight - scrollView.contentView.bounds.height)
         var clamped = origin
         clamped.y = min(max(origin.y, minY), maxY)
         return clamped
+    }
+
+    private func minimumPointerScrollY(in scrollView: NSScrollView) -> CGFloat {
+        -scrollView.contentInsets.top
+    }
+
+    private func shouldSuppressTopEdgePointerAnchorCorrection(
+        initialOrigin: NSPoint,
+        proposedY: CGFloat,
+        in scrollView: NSScrollView
+    ) -> Bool {
+        let minY = minimumPointerScrollY(in: scrollView)
+        let topTolerance: CGFloat = 8
+        guard initialOrigin.y <= minY + topTolerance else {
+            return false
+        }
+        return proposedY > initialOrigin.y + topTolerance
     }
 
     private func flushPointerMutationVisibleLayout(reason: String, in scrollView: NSScrollView) {

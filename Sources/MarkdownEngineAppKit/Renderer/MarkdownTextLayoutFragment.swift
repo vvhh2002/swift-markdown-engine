@@ -789,6 +789,10 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                     height: snappedMaxY - snappedY
                 )
                 guard bgRect.width > 0, bgRect.height > 0 else { continue }
+                let lineRange = NSRange(
+                    location: range.location + lineFragment.characterRange.location,
+                    length: lineFragment.characterRange.length
+                )
 
                 if continuousBackground {
                     let extendedRect = continuousCodeBlockLineRect(
@@ -798,16 +802,35 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                         containerWidth: containerWidth,
                         scale: scale
                     )
-                    drawCodeBlockBackgroundRect(extendedRect, color: color, drawPoint: point)
+                    drawCodeBlockBackgroundRect(
+                        extendedRect,
+                        color: color,
+                        drawPoint: point,
+                        lineRange: lineRange
+                    )
                     continue
                 }
 
-                drawCodeBlockBackgroundRect(bgRect, color: color, drawPoint: point)
+                drawCodeBlockBackgroundRect(
+                    bgRect,
+                    color: color,
+                    drawPoint: point,
+                    lineRange: lineRange
+                )
             }
         }
     }
 
-    private func drawCodeBlockBackgroundRect(_ bgRect: CGRect, color: NSColor, drawPoint: CGPoint) {
+    private func drawCodeBlockBackgroundRect(
+        _ bgRect: CGRect,
+        color: NSColor,
+        drawPoint: CGPoint,
+        lineRange: NSRange
+    ) {
+        if codeBlockLineIntersectsTextViewSelection(lineRange) {
+            return
+        }
+
         let selectionRects = selectionRectsInDrawCoordinates(
             drawPoint: drawPoint,
             snappedY: bgRect.minY,
@@ -825,6 +848,15 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 path.appendRect(rect.intersection(bgRect))
             }
             path.fill()
+        }
+    }
+
+    private func codeBlockLineIntersectsTextViewSelection(_ lineRange: NSRange) -> Bool {
+        guard let textView = textLayoutManager?.textContainer?.textView else { return false }
+        return textView.selectedRanges.contains { selectedRangeValue in
+            let selectedRange = selectedRangeValue.rangeValue
+            return selectedRange.length > 0
+                && NSIntersectionRange(selectedRange, lineRange).length > 0
         }
     }
 
@@ -935,27 +967,44 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let dx = drawPoint.x - layoutFragmentFrame.origin.x
         let myRange = self.rangeInElement
 
+        func appendSelectionRects(for textRange: NSTextRange) {
+            let interStart = textRange.location.compare(myRange.location) == .orderedAscending
+                ? myRange.location : textRange.location
+            let interEnd = textRange.endLocation.compare(myRange.endLocation) == .orderedDescending
+                ? myRange.endLocation : textRange.endLocation
+            guard interStart.compare(interEnd) == .orderedAscending,
+                  let intersection = NSTextRange(location: interStart, end: interEnd) else { return }
+
+            tlm.enumerateTextSegments(in: intersection, type: .selection, options: []) { _, segFrame, _, _ in
+                // Expand vertically to match the bgRect's snapped span so the
+                // even-odd cut-out is geometrically congruent with the fill.
+                let drawRect = CGRect(
+                    x: segFrame.origin.x + dx,
+                    y: snappedY,
+                    width: segFrame.width,
+                    height: snappedMaxY - snappedY
+                )
+                rects.append(drawRect)
+                return true
+            }
+        }
+
         for selection in tlm.textSelections {
             for textRange in selection.textRanges {
-                let interStart = textRange.location.compare(myRange.location) == .orderedAscending
-                    ? myRange.location : textRange.location
-                let interEnd = textRange.endLocation.compare(myRange.endLocation) == .orderedDescending
-                    ? myRange.endLocation : textRange.endLocation
-                guard interStart.compare(interEnd) == .orderedAscending,
-                      let intersection = NSTextRange(location: interStart, end: interEnd) else { continue }
+                appendSelectionRects(for: textRange)
+            }
+        }
 
-                tlm.enumerateTextSegments(in: intersection, type: .selection, options: []) { _, segFrame, _, _ in
-                    // Expand vertically to match the bgRect's snapped span so the
-                    // even-odd cut-out is geometrically congruent with the fill.
-                    let drawRect = CGRect(
-                        x: segFrame.origin.x + dx,
-                        y: snappedY,
-                        width: segFrame.width,
-                        height: snappedMaxY - snappedY
-                    )
-                    rects.append(drawRect)
-                    return true
+        if rects.isEmpty,
+           let textView = tlm.textContainer?.textView,
+           let textContentManager = tlm.textContentManager {
+            for selectedRangeValue in textView.selectedRanges {
+                let selectedRange = selectedRangeValue.rangeValue
+                guard selectedRange.length > 0,
+                      let textRange = NSTextRange(markdownNSRange: selectedRange, in: textContentManager) else {
+                    continue
                 }
+                appendSelectionRects(for: textRange)
             }
         }
         return rects

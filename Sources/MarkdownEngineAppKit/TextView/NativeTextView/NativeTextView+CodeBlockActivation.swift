@@ -511,27 +511,33 @@ extension NativeTextView {
             displayRange: NSRange(location: displayLocation, length: 0),
             in: self
         )
-        if activated {
-            // Coordinator 已通过 DisplayState 双向映射正确计算 safeSelection。
-            // 任何 post-activation remap（包括 applyActivationVisualSelection）
-            // 在布局变化后不可靠，已全部移除。仅同步 EditorSession。
-            let currentSelection = selectedRange()
-            if let state = coordinator.displayState {
-                coordinator.syncEditorSession(
-                    storageText: state.storage,
-                    displayState: state,
-                    displaySelection: currentSelection
-                )
-            }
+        guard activated else {
+            let detailSuffix = debugDetail.map { " \($0)" } ?? ""
+            lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=false consumed=false\(detailSuffix)"
             sourceBlockActivationLogger.debug(
-                "Source block activation selection finalized by coordinator safeSelection. reason=\(reason, privacy: .public), displayLocation=\(displayLocation, privacy: .public), safeSelection=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public))"
+                "Source block click rejected via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public), activated=false\(detailSuffix, privacy: .public)"
+            )
+            return false
+        }
+
+        // Coordinator 已通过 DisplayState 双向映射正确计算 safeSelection。
+        // 任何 post-activation remap（包括 applyActivationVisualSelection）
+        // 在布局变化后不可靠，已全部移除。仅同步 EditorSession。
+        let currentSelection = selectedRange()
+        if let state = coordinator.displayState {
+            coordinator.syncEditorSession(
+                storageText: state.storage,
+                displayState: state,
+                displaySelection: currentSelection
             )
         }
-        let outcome = activated ? "activated" : "consumed"
-        let detailSuffix = debugDetail.map { " \($0)" } ?? ""
-        lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=\(activated) consumed=true\(detailSuffix)"
         sourceBlockActivationLogger.debug(
-            "Source block click \(outcome, privacy: .public) via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public), activated=\(activated, privacy: .public)\(detailSuffix, privacy: .public)"
+            "Source block activation selection finalized by coordinator safeSelection. reason=\(reason, privacy: .public), displayLocation=\(displayLocation, privacy: .public), safeSelection=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public))"
+        )
+        let detailSuffix = debugDetail.map { " \($0)" } ?? ""
+        lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=true consumed=true\(detailSuffix)"
+        sourceBlockActivationLogger.debug(
+            "Source block click activated via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public), activated=true\(detailSuffix, privacy: .public)"
         )
         return true
     }

@@ -119,10 +119,8 @@ public enum MarkdownStyleApplierAppKit {
                     }
                 }
             case .codeBlockBackground:
-                attrs[.backgroundColor] = styles.containsCodeBlockParagraph
-                    ? codeBackgroundColor
-                    : configuration.theme.inlineCodeBackground
                 if !styles.containsCodeBlockParagraph {
+                    attrs[.backgroundColor] = configuration.theme.inlineCodeBackground
                     attrs[.foregroundColor] = configuration.theme.inlineCodeText
                 }
             case .sourcePreviewContainer:

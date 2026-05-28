@@ -2244,7 +2244,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             node: MarkdownMarkupNode
         ) -> Bool {
             if displaySelection.length > 0 {
-                return NSIntersectionRange(displaySelection, displayRange).length > 0
+                return displaySelectionStartsInDisplayRange(displaySelection, displayRange: displayRange)
             }
 
             let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
@@ -2259,6 +2259,14 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             }
 
             return displaySelection.location >= displayRange.location
+                && displaySelection.location < NSMaxRange(displayRange)
+        }
+
+        private func displaySelectionStartsInDisplayRange(
+            _ displaySelection: NSRange,
+            displayRange: NSRange
+        ) -> Bool {
+            displaySelection.location >= displayRange.location
                 && displaySelection.location < NSMaxRange(displayRange)
         }
 
@@ -2989,16 +2997,19 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             activeTokenIndices: Set<Int>
         ) -> NSRange {
             guard displayState?.mode == .wysiwyg else { return sourceSelection }
+            if sourceSelection.length > 0 {
+                return expandedWYSIWYGSourceRevealRangeSelection(
+                    sourceSelection,
+                    markup: markup,
+                    activeTokenIndices: activeTokenIndices
+                )
+            }
 
             let matchingNodes = markup.descendants(includingSelf: true).filter { node in
                 guard let tokenIndex = node.tokenIndex,
                       activeTokenIndices.contains(tokenIndex),
                       node.isSourceRevealWhenActive else {
                     return false
-                }
-
-                if sourceSelection.length > 0 {
-                    return NSIntersectionRange(sourceSelection, node.range).length > 0
                 }
 
                 return sourceSelection.location >= node.range.location
@@ -3011,7 +3022,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
 
             let isBoundarySelection = sourceSelection.location <= node.range.location
                 || sourceSelection.location >= NSMaxRange(node.range)
-            guard sourceSelection.length > 0 || isBoundarySelection else {
+            guard isBoundarySelection else {
                 return sourceSelection
             }
 
@@ -3023,6 +3034,39 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 location: preferredSourceRevealCaretLocation(in: node, fallback: sourceSelection.location),
                 length: 0
             )
+        }
+
+        private func expandedWYSIWYGSourceRevealRangeSelection(
+            _ sourceSelection: NSRange,
+            markup: MarkdownMarkupNode,
+            activeTokenIndices: Set<Int>
+        ) -> NSRange {
+            guard sourceSelection.location != NSNotFound else { return sourceSelection }
+
+            var lower = sourceSelection.location
+            var upper = NSMaxRange(sourceSelection)
+            for node in markup.descendants(includingSelf: true) {
+                guard let tokenIndex = node.tokenIndex,
+                      activeTokenIndices.contains(tokenIndex),
+                      node.isSourceRevealWhenActive,
+                      case .heading = node.kind,
+                      let contentRange = node.contentRange,
+                      NSIntersectionRange(sourceSelection, contentRange).length > 0 else {
+                    continue
+                }
+
+                if sourceSelection.location <= contentRange.location {
+                    lower = min(lower, node.range.location)
+                }
+                if NSMaxRange(sourceSelection) >= NSMaxRange(contentRange) {
+                    upper = max(upper, NSMaxRange(node.range))
+                }
+            }
+
+            guard lower != sourceSelection.location || upper != NSMaxRange(sourceSelection) else {
+                return sourceSelection
+            }
+            return NSRange(location: lower, length: max(0, upper - lower))
         }
 
         private func preferredSourceRevealCaretLocation(in node: MarkdownMarkupNode, fallback: Int) -> Int {

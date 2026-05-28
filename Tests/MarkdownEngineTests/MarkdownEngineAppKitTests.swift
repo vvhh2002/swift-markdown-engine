@@ -139,7 +139,7 @@ struct MarkdownEngineAppKitTests {
 
         #expect((attrs[0].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.cyan) == true)
         #expect((attrs[0].attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.black) == true)
-        #expect((attrs[1].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.red) == true)
+        #expect(attrs[1].attributes[.backgroundColor] == nil)
         #expect((attrs[2].attributes[.blockQuoteBarColor] as? NSColor)?.isEqual(NSColor.orange) == true)
         #expect((attrs[2].attributes[.blockQuoteBackgroundColor] as? NSColor)?.isEqual(NSColor.brown) == true)
         #expect((attrs[3].attributes[.markdownTableBorderColor] as? NSColor)?.isEqual(NSColor.purple) == true)
@@ -282,7 +282,7 @@ struct MarkdownEngineAppKitTests {
         let firstAttrs = try #require(attrs.first?.attributes)
 
         #expect(firstAttrs[.markdownCodeBlock] as? Bool == true)
-        #expect(firstAttrs[.backgroundColor] is NSColor)
+        #expect(firstAttrs[.backgroundColor] == nil)
         #expect(firstAttrs[.paragraphStyle] is NSParagraphStyle)
     }
 
@@ -3346,6 +3346,161 @@ struct MarkdownEngineAppKitTests {
 
         #expect(!textView.string.contains("``` js"))
         #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+    }
+
+    @MainActor
+    @Test func appKitHeadingRangeSelectionIncludesRevealedSourceMarker() throws {
+        var storageText = "# Markdown For Typora\n\nBody"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let headingRange = (state.display as NSString).range(of: "Markdown For Typora")
+        try #require(headingRange.location != NSNotFound)
+        textView.setSelectedRange(headingRange)
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        let selectedText = (textView.string as NSString).substring(with: textView.selectedRange())
+        #expect(textView.string.hasPrefix("# Markdown For Typora"))
+        #expect(textView.selectedRange().location == 0)
+        #expect(selectedText.hasPrefix("# Markdown For Typora"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+    }
+
+    @MainActor
+    @Test func appKitHeadingRangeSelectionDoesNotRevealIntersectedBlockquoteSource() throws {
+        var storageText = """
+        ### Blockquotes
+
+        Intro paragraph.
+
+        > Quote one
+
+        After quote
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        #expect(!textView.string.contains("> Quote one"))
+
+        let display = state.display as NSString
+        let headingRange = display.range(of: "Blockquotes")
+        let quoteRange = display.range(of: "Quote one")
+        try #require(headingRange.location != NSNotFound)
+        try #require(quoteRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(
+            location: headingRange.location,
+            length: NSMaxRange(quoteRange) - headingRange.location
+        ))
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(textView.string.contains("### Blockquotes"))
+        #expect(!textView.string.contains("> Quote one"))
+        #expect(coordinator.displayState?.activeTokenIndices.count == 1)
+    }
+
+    @MainActor
+    @Test func appKitActiveHeadingSourceClickFallsThroughToSelectionHandling() throws {
+        var storageText = "# Markdown For Typora\n\nBody"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        let font = NSFont.systemFont(ofSize: 14)
+        textView.baseFont = font
+        textView.font = font
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.delegate = coordinator
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+        textView.string = state.display
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        window.contentView = scrollView
+
+        let headingDisplayRange = (state.display as NSString).range(of: "Markdown For Typora")
+        try #require(headingDisplayRange.location != NSNotFound)
+        let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
+            displayRange: NSRange(location: headingDisplayRange.location, length: 0),
+            in: textView
+        )
+        #expect(activated)
+        #expect(textView.string.hasPrefix("# Markdown For Typora"))
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+
+        textView.ensurePointerHitTestingLayout()
+        let sourceHeadingRange = (textView.string as NSString).range(of: "# Markdown For Typora")
+        try #require(sourceHeadingRange.location != NSNotFound)
+        let line = try #require(bridge.lineFragments(for: NSRange(location: sourceHeadingRange.location, length: 1)).first)
+        let viewPoint = NSPoint(
+            x: textView.textContainerOrigin.x + line.usedRect.minX + 4,
+            y: textView.textContainerOrigin.y + line.usedRect.midY
+        )
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(viewPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        #expect(!textView.activateWYSIWYGCodeBlockIfHit(event: event))
     }
 
     @MainActor

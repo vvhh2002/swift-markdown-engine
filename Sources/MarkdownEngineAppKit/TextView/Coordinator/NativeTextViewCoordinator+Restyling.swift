@@ -350,7 +350,7 @@ extension NativeTextViewCoordinator {
         node: MarkdownMarkupNode
     ) -> Bool {
         if displaySelection.length > 0 {
-            return NSIntersectionRange(displaySelection, displayRange).length > 0
+            return displaySelectionStartsInDisplayRange(displaySelection, displayRange: displayRange)
         }
 
         let wasAlreadyVisible = displayState.activeTokenIndices.contains(tokenIndex)
@@ -374,6 +374,14 @@ extension NativeTextViewCoordinator {
 
         return displaySelection.location >= displayRange.location
             && displaySelection.location <= NSMaxRange(displayRange)
+    }
+
+    private func displaySelectionStartsInDisplayRange(
+        _ displaySelection: NSRange,
+        displayRange: NSRange
+    ) -> Bool {
+        displaySelection.location >= displayRange.location
+            && displaySelection.location < NSMaxRange(displayRange)
     }
 
     private func displaySelectionIsAtTrailingParagraphBoundary(
@@ -656,9 +664,11 @@ extension NativeTextViewCoordinator {
             self.isProgrammaticEdit = false
         }
         if let nativeTextView = textView as? NativeTextView {
+            let selectionAnchorBeforeRange = sourceRevealAnchorRange == nil ? currentDisplaySelection : nil
+            let selectionAnchorAfterRange = sourceRevealAnchorRange == nil ? safeSelection : nil
             let anchorBeforeRange = sourceRevealAnchorRange.flatMap {
                 self.displayState?.mergedDisplayRange(intersectingStorageRange: $0)
-            }
+            } ?? selectionAnchorBeforeRange
             let maxAnchorDelta = sourceRevealAnchorRange == nil
                 ? nil
                 : max(textView.visibleRect.height * 3, 2_400)
@@ -668,7 +678,7 @@ extension NativeTextViewCoordinator {
                 anchorAfterRange: {
                     sourceRevealAnchorRange.flatMap {
                         nextState.mergedDisplayRange(intersectingStorageRange: $0)
-                    }
+                    } ?? selectionAnchorAfterRange
                 },
                 maxAnchorDelta: maxAnchorDelta,
                 flushLayoutAfterRestore: flushPointerLayoutAfterRestore,
@@ -689,16 +699,19 @@ extension NativeTextViewCoordinator {
         activeTokenIndices: Set<Int>
     ) -> NSRange {
         guard configuration.editingMode == .wysiwyg else { return sourceSelection }
+        if sourceSelection.length > 0 {
+            return expandedWYSIWYGSourceRevealRangeSelection(
+                sourceSelection,
+                markup: markup,
+                activeTokenIndices: activeTokenIndices
+            )
+        }
 
         let matchingNodes = markup.descendants(includingSelf: true).filter { node in
             guard let tokenIndex = node.tokenIndex,
                   activeTokenIndices.contains(tokenIndex),
                   node.isSourceRevealWhenActive else {
                 return false
-            }
-
-            if sourceSelection.length > 0 {
-                return NSIntersectionRange(sourceSelection, node.range).length > 0
             }
 
             return sourceSelection.location >= node.range.location
@@ -711,7 +724,7 @@ extension NativeTextViewCoordinator {
 
         let isBoundarySelection = sourceSelection.location <= node.range.location
             || sourceSelection.location >= NSMaxRange(node.range)
-        guard sourceSelection.length > 0 || isBoundarySelection else {
+        guard isBoundarySelection else {
             return sourceSelection
         }
 
@@ -736,6 +749,39 @@ extension NativeTextViewCoordinator {
             location: preferredSourceRevealCaretLocation(in: node, fallback: sourceSelection.location),
             length: 0
         )
+    }
+
+    private func expandedWYSIWYGSourceRevealRangeSelection(
+        _ sourceSelection: NSRange,
+        markup: MarkdownMarkupNode,
+        activeTokenIndices: Set<Int>
+    ) -> NSRange {
+        guard sourceSelection.location != NSNotFound else { return sourceSelection }
+
+        var lower = sourceSelection.location
+        var upper = NSMaxRange(sourceSelection)
+        for node in markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  activeTokenIndices.contains(tokenIndex),
+                  node.isSourceRevealWhenActive,
+                  case .heading = node.kind,
+                  let contentRange = node.contentRange,
+                  NSIntersectionRange(sourceSelection, contentRange).length > 0 else {
+                continue
+            }
+
+            if sourceSelection.location <= contentRange.location {
+                lower = min(lower, node.range.location)
+            }
+            if NSMaxRange(sourceSelection) >= NSMaxRange(contentRange) {
+                upper = max(upper, NSMaxRange(node.range))
+            }
+        }
+
+        guard lower != sourceSelection.location || upper != NSMaxRange(sourceSelection) else {
+            return sourceSelection
+        }
+        return NSRange(location: lower, length: max(0, upper - lower))
     }
 
     private func preferredSourceRevealCaretLocation(in node: MarkdownMarkupNode, fallback: Int) -> Int {

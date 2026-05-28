@@ -204,7 +204,7 @@ struct MarkdownEngineUIKitTests {
 
         #expect(inlineAttrs[.backgroundColor] as? UIColor == UIColor.cyan)
         #expect(inlineAttrs[.foregroundColor] as? UIColor == UIColor.black)
-        #expect(codeBlockAttrs[.backgroundColor] as? UIColor == UIColor.red)
+        #expect(codeBlockAttrs[.backgroundColor] == nil)
         #expect(quoteAttrs[.blockQuoteBarColor] as? UIColor == UIColor.orange)
         #expect(quoteAttrs[.blockQuoteBackgroundColor] as? UIColor == UIColor.brown)
         #expect(rowAttrs[.markdownTableBorderColor] as? UIColor == UIColor.purple)
@@ -225,7 +225,7 @@ struct MarkdownEngineUIKitTests {
         )
 
         #expect(attrs[.markdownCodeBlock] as? Bool == true)
-        #expect(attrs[.backgroundColor] is UIColor)
+        #expect(attrs[.backgroundColor] == nil)
         #expect(attrs[.paragraphStyle] is NSParagraphStyle)
     }
 
