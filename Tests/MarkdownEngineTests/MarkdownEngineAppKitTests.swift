@@ -2094,6 +2094,48 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitMarkedTextCommitInWysiwygReplacesPreeditText() throws {
+        var storageText = "Hello "
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = displayState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = displayState.display
+        coordinator.textView = textView
+
+        let insertion = (displayState.display as NSString).length
+        textView.string = displayState.display + "zhon wen"
+        textView.markedTextOriginalDisplayRange = NSRange(location: insertion, length: 0)
+        textView.installSyntheticMarkedTextRange(NSRange(location: insertion, length: 8))
+        textView.setSelectedRange(NSRange(location: insertion + 8, length: 0))
+
+        textView.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        #expect(storageText == "Hello 中文")
+        #expect(textView.string == "Hello 中文")
+        #expect(coordinator.displayState?.storage == "Hello 中文")
+        #expect(!storageText.contains("zhon wen"))
+        #expect(!textView.string.contains("zhon wen"))
+    }
+
+    @MainActor
     @Test func appKitSwitchingWysiwygToSourceRestoresRawMarkdownText() throws {
         let storageText = "# [[Node|node-id]]"
         var boundText = storageText

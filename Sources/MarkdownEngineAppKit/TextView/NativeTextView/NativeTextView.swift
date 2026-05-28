@@ -223,18 +223,26 @@ final class NativeTextView: NSTextView {
 
     // AppKit skips textDidChange for setMarkedText, so markdown attrs (heading font, code-block bg) don't reach the marked range — restyle the affected paragraph to fix it.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        clearSyntheticMarkedTextRange()
+        let existingMarkedRange = markedRange()
+        let isUpdatingExistingMarkedText = existingMarkedRange.location != NSNotFound && existingMarkedRange.length > 0
         if isUnsafeRange(replacementRange) {
             insertTextWithoutAppKitUndoCoalescing(string, replacementRange: sanitizedReplacementRange(replacementRange))
             return
         }
-        let existingMarkedRange = markedRange()
-        let isUpdatingExistingMarkedText = existingMarkedRange.location != NSNotFound && existingMarkedRange.length > 0
-        let appKitReplacementRange = sanitizedReplacementRange(replacementRange)
-        if markedTextOriginalDisplayRange == nil || !isUpdatingExistingMarkedText {
-            markedTextOriginalDisplayRange = effectiveInsertionRange(replacementRange)
+        let requestedReplacementRange = effectiveInsertionRange(replacementRange)
+        let appKitReplacementRange: NSRange
+        if replacementRange.location == NSNotFound, isUpdatingExistingMarkedText {
+            appKitReplacementRange = existingMarkedRange
+        } else if replacementRange.location == NSNotFound {
+            appKitReplacementRange = requestedReplacementRange
+        } else {
+            appKitReplacementRange = sanitizedReplacementRange(replacementRange)
         }
-        let compositionReplacementRange = markedTextOriginalDisplayRange ?? effectiveInsertionRange(replacementRange)
+        if markedTextOriginalDisplayRange == nil || !isUpdatingExistingMarkedText {
+            markedTextOriginalDisplayRange = requestedReplacementRange
+        }
+        let compositionReplacementRange = markedTextOriginalDisplayRange ?? requestedReplacementRange
+        clearSyntheticMarkedTextRange()
         isApplyingMarkedText = true
         defer { isApplyingMarkedText = false }
         super.setMarkedText(
@@ -242,14 +250,18 @@ final class NativeTextView: NSTextView {
             selectedRange: selectedRange,
             replacementRange: appKitReplacementRange
         )
-        guard hasMarkedText(),
-              let coord = delegate as? NativeTextViewCoordinator else { return }
         let markedText: String
         if let attributed = string as? NSAttributedString {
             markedText = attributed.string
         } else {
             markedText = String(describing: string)
         }
+        if !super.hasMarkedText() {
+            let markedLength = (markedText as NSString).length
+            installSyntheticMarkedTextRange(NSRange(location: appKitReplacementRange.location, length: markedLength))
+        }
+        guard hasMarkedText(),
+              let coord = delegate as? NativeTextViewCoordinator else { return }
         coord.updateEditorComposition(
             markedText: markedText,
             replacementDisplayRange: compositionReplacementRange,
@@ -261,10 +273,21 @@ final class NativeTextView: NSTextView {
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
         let wasCommittingMarkedText = hasMarkedText() || markedTextOriginalDisplayRange != nil
         let compositionReplacementRange = markedTextOriginalDisplayRange
+        let committedMarkedRange = markedRange()
         clearSyntheticMarkedTextRange()
-        let effectiveRange = compositionReplacementRange ?? effectiveInsertionRange(replacementRange)
+        let effectiveRange = compositionReplacementRange
+            ?? sanitizedQueryRange(committedMarkedRange)
+            ?? effectiveInsertionRange(replacementRange)
         if wasCommittingMarkedText {
             super.unmarkText()
+        }
+        if wasCommittingMarkedText,
+           commitWYSIWYGInputComposition(
+               insertString,
+               replacementDisplayRange: compositionReplacementRange ?? effectiveRange
+           ) {
+            finishInputComposition()
+            return
         }
         if applyWYSIWYGSourceRevealInsertion(
             insertString,
@@ -282,7 +305,7 @@ final class NativeTextView: NSTextView {
             finishInputComposition()
             return
         }
-        super.insertText(insertString, replacementRange: replacementRange)
+        super.insertText(insertString, replacementRange: wasCommittingMarkedText ? effectiveRange : replacementRange)
         if wasCommittingMarkedText {
             finishInputComposition()
         }
@@ -468,6 +491,47 @@ final class NativeTextView: NSTextView {
             return
         }
         super.insertText(insertString, replacementRange: replacementRange)
+    }
+
+    private func commitWYSIWYGInputComposition(
+        _ insertString: Any,
+        replacementDisplayRange: NSRange
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let coordinator = delegate as? NativeTextViewCoordinator,
+              let displayState = coordinator.displayState,
+              displayState.mode == .wysiwyg else {
+            return false
+        }
+        let replacement = replacementString(from: insertString)
+        let replacementLength = (replacement as NSString).length
+        let storageRange = inputCompositionSession().storageSelection(forDisplayRange: replacementDisplayRange)
+        coordinator.updateEditorComposition(
+            markedText: replacement,
+            replacementDisplayRange: replacementDisplayRange,
+            markedSelection: NSRange(location: replacementLength, length: 0),
+            textView: self,
+            committing: true
+        )
+        let applied = coordinator.applyWYSIWYGStorageEdit(
+            MarkdownTextEdit(
+                range: storageRange,
+                replacement: replacement,
+                selectedRange: NSRange(location: storageRange.location + replacementLength, length: 0)
+            ),
+            to: self,
+            checksShouldChange: false,
+            actionName: "Commit Marked Text",
+            reassertSelectionAsync: true,
+            preservesTouchedSourceReveal: coordinator.shouldPreserveTouchedSourceReveal(
+                for: replacementDisplayRange,
+                displayText: displayState.display,
+                displayState: displayState
+            ),
+            suppressesTransientTypingReveal: true
+        )
+        _ = coordinator.editorSession.dispatch(.clearComposition)
+        return applied
     }
 
     private func applyWYSIWYGSourceRevealInsertion(

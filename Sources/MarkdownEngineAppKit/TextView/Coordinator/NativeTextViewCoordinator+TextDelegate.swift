@@ -57,6 +57,15 @@ extension NativeTextViewCoordinator {
                 }
             }
         }
+        if (tv as? NativeTextView)?.isApplyingMarkedText == true {
+            let rawSelection = tv.selectedRange()
+            let fullLength = (tv.string as NSString).length
+            previousCaretLocation = min(rawSelection.location, fullLength)
+            pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
+            (tv as? NativeTextView)?.invalidateLineNumberRuler()
+            return
+        }
         if isProgrammaticEdit {
             let rawSelection = tv.selectedRange()
             let fullLength = (tv.string as NSString).length
