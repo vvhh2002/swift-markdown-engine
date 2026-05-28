@@ -113,9 +113,10 @@ public enum MarkdownDetection {
 
     // MARK: - Code Block Detection
 
-    /// Slow: parses tokens each call
+    /// Convenience API: reuses the shared parsed-document memo when available.
+    /// UI hot paths should still pass precomputed markup or token slices.
     public static func isInsideCodeBlock(range: NSRange, in text: String) -> Bool {
-        isInsideCodeBlock(range: range, markup: MarkdownMarkupParser.parse(text))
+        isInsideCodeBlock(range: range, markup: MarkdownParsedDocument.parse(text).markup)
     }
 
     public static func isInsideCodeBlock(location: Int, in text: String) -> Bool {
@@ -168,7 +169,7 @@ public enum MarkdownDetection {
     // MARK: - LaTeX Detection
 
     public static func isInsideLatex(location: Int, in text: String) -> Bool {
-        isInsideLatex(location: location, markup: MarkdownMarkupParser.parse(text))
+        isInsideLatex(location: location, markup: MarkdownParsedDocument.parse(text).markup)
     }
 
     public static func isInsideLatex(location: Int, markup: MarkdownMarkupNode) -> Bool {
@@ -198,7 +199,7 @@ public enum MarkdownDetection {
     }
 
     public static func isInsideInlineLatex(range: NSRange, in text: String) -> Bool {
-        isInsideInlineLatex(range: range, markup: MarkdownMarkupParser.parse(text))
+        isInsideInlineLatex(range: range, markup: MarkdownParsedDocument.parse(text).markup)
     }
 
     public static func isInsideInlineLatex(location: Int, in text: String) -> Bool {

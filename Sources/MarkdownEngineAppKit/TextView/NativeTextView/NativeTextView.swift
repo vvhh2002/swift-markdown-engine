@@ -14,10 +14,22 @@
 //
 
 import AppKit
+import Foundation
 import MarkdownEngineCore
 import UniformTypeIdentifiers
 
 final class NativeTextView: NSTextView {
+    struct SourcePasteFastPathContext {
+        let replacementRange: NSRange
+        let replacementLength: Int
+        let lineBreakCount: Int
+
+        func matches(affectedRange: NSRange, replacementString: String?) -> Bool {
+            affectedRange == replacementRange
+                && replacementString.map { ($0 as NSString).length } == replacementLength
+        }
+    }
+
     // MARK: Frame & overscroll state
     var baseContentHeight: CGFloat = 0
     var activeBottomOverscroll: CGFloat = 0
@@ -25,12 +37,29 @@ final class NativeTextView: NSTextView {
     var suppressAutoRevealOnce: Bool = false
     var suppressAutoRevealUntil: Date?
     var isHandlingPointerMouseDown: Bool = false
+    var pointerMouseDownMutationRevision: Int = 0
     var pointerScrollLockOrigin: NSPoint?
     var pointerScrollLockUntil: Date?
+    var lastScrollWheelEventAt: Date?
+    var suppressPostClickMomentumScrollUntil: Date?
+    var suppressPostClickMomentumScrollOrigin: NSPoint?
+    var suppressPostClickMomentumScrollStartedAt: Date?
+    var initialWYSIWYGTopLockOrigin: NSPoint?
+    var initialWYSIWYGTopLockSelection: NSRange?
+    var initialWYSIWYGTopLockStartedAt: Date?
+    var initialWYSIWYGTopLockUntil: Date?
     var suppressTypingRevealUntil: Date?
     var typingRevealScrollOrigin: NSPoint?
     var isApplyingMarkedText: Bool = false
     var markedTextOriginalDisplayRange: NSRange?
+    var pendingSourcePasteFastPath: SourcePasteFastPathContext?
+    var isApplyingWYSIWYGMarkdownSourcePaste = false
+    var suppressPointerStaticClickCorrectionUntil: Date?
+    var sourcePasteDiagnosticsGeneration: Int = 0
+    var sourcePasteDiagnosticsUntil: Date?
+    var sourcePasteMainThreadProbe: SourcePasteMainThreadProbe?
+    var sourcePasteFrameRecalcDeferredUntil: Date?
+    var sourcePasteFrameRecalcNeedsFlush = false
 
     // MARK: Configuration
     var configuration: MarkdownEditorConfiguration = .default {
@@ -77,8 +106,24 @@ final class NativeTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let diagnosticsActive = isSourcePasteDiagnosticsActive
+        let drawStart = CFAbsoluteTimeGetCurrent()
+        if diagnosticsActive {
+            markSourcePasteDiagnostics("draw.begin")
+        }
         super.draw(dirtyRect)
+        let superMS = (CFAbsoluteTimeGetCurrent() - drawStart) * 1_000
+        let blockQuoteStart = CFAbsoluteTimeGetCurrent()
         drawMarkdownBlockQuoteBars(in: dirtyRect)
+        let totalMS = (CFAbsoluteTimeGetCurrent() - drawStart) * 1_000
+        if diagnosticsActive || totalMS > 20 {
+            markdownEditorLogger.debug(
+                "Source paste draw pass. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), superMS=\(superMS, privacy: .public), blockQuoteMS=\((CFAbsoluteTimeGetCurrent() - blockQuoteStart) * 1_000, privacy: .public), dirty=(\(dirtyRect.origin.x, privacy: .public), \(dirtyRect.origin.y, privacy: .public), \(dirtyRect.size.width, privacy: .public), \(dirtyRect.size.height, privacy: .public)), textLength=\(self.currentTextLength(), privacy: .public)"
+            )
+            if diagnosticsActive {
+                markSourcePasteDiagnostics("draw.end")
+            }
+        }
     }
 
     func invalidateLineNumberRuler() {
@@ -396,7 +441,7 @@ final class NativeTextView: NSTextView {
         ).clampedDisplayRange(range)
     }
 
-    private func currentTextLength() -> Int {
+    func currentTextLength() -> Int {
         textStorage?.length ?? (string as NSString).length
     }
 
@@ -451,7 +496,13 @@ final class NativeTextView: NSTextView {
         }
 
         let replacement = replacementString(from: insertString)
-        let storageRange = displayState.storageRange(forDisplayRange: replacementRange)
+        let mappedStorageRange = displayState.storageRange(forDisplayRange: replacementRange)
+        let storageRange = adjustedStorageRangeForWYSIWYGMarkdownSourcePaste(
+            mappedStorageRange,
+            replacement: replacement,
+            displayState: displayState,
+            coordinator: coordinator
+        )
         let storageEdit = MarkdownTypingRules.edit(
             for: displayState.storage,
             affectedRange: storageRange,
@@ -469,9 +520,59 @@ final class NativeTextView: NSTextView {
             checksShouldChange: false,
             actionName: "Insert Text",
             reassertSelectionAsync: true,
-            preservesTouchedSourceReveal: true,
+            preservesTouchedSourceReveal: !isApplyingWYSIWYGMarkdownSourcePaste,
             suppressesTransientTypingReveal: true
         )
+    }
+
+    private func adjustedStorageRangeForWYSIWYGMarkdownSourcePaste(
+        _ storageRange: NSRange,
+        replacement: String,
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator
+    ) -> NSRange {
+        guard isApplyingWYSIWYGMarkdownSourcePaste,
+              shouldExpandHeadingReplacementForMarkdownSourcePaste(replacement) else {
+            return storageRange
+        }
+
+        let parsed = coordinator.parsedDocument(for: displayState.storage)
+        for node in parsed.markup.descendants(includingSelf: true) {
+            guard case .heading = node.kind,
+                  let contentRange = node.contentRange,
+                  storageRange.location == contentRange.location else {
+                continue
+            }
+            let expandedEnd = max(NSMaxRange(storageRange), NSMaxRange(node.range))
+            let expandedRange = NSRange(location: node.range.location, length: expandedEnd - node.range.location)
+            markdownEditorLogger.debug(
+                "WYSIWYG markdown paste expanded heading replacement. original=(\(storageRange.location, privacy: .public), \(storageRange.length, privacy: .public)), expanded=(\(expandedRange.location, privacy: .public), \(expandedRange.length, privacy: .public)), content=(\(contentRange.location, privacy: .public), \(contentRange.length, privacy: .public)), replacementLength=\((replacement as NSString).length, privacy: .public)"
+            )
+            return expandedRange
+        }
+
+        return storageRange
+    }
+
+    private func shouldExpandHeadingReplacementForMarkdownSourcePaste(_ replacement: String) -> Bool {
+        let trimmed = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if replacement.contains(where: \.isNewline) {
+            return true
+        }
+
+        let firstLine = trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
+        let blockPatterns = [
+            #"^\s{0,3}#{1,6}\s+\S"#,
+            #"^\s{0,3}([-*+]|\d+[.)])\s+\S"#,
+            #"^\s{0,3}[-*+]\s+\[[ xX]\]\s+\S"#,
+            #"^\s{0,3}(```|~~~)"#,
+            #"^\s{0,3}>\s+\S"#,
+            #"^\s*\|.+\|\s*$"#
+        ]
+        return blockPatterns.contains { pattern in
+            firstLine.range(of: pattern, options: .regularExpression) != nil
+        }
     }
 
     private func replacementString(from insertString: Any) -> String {
@@ -484,5 +585,224 @@ final class NativeTextView: NSTextView {
         return "\(insertString)"
     }
 
-    deinit { caretIndicatorObservation?.invalidate() }
+    deinit {
+        sourcePasteMainThreadProbe?.stop(reason: "textViewDeinit")
+        caretIndicatorObservation?.invalidate()
+    }
+}
+
+final class SourcePasteMainThreadProbe {
+    private let generation: Int
+    private let documentLength: Int
+    private let lineBreakCount: Int
+    private let startedAt: CFAbsoluteTime
+    private let runLoop: CFRunLoop
+    private let lock = NSLock()
+
+    private var observer: CFRunLoopObserver?
+    private var timer: DispatchSourceTimer?
+    private var lastActivityAt: CFAbsoluteTime
+    private var lastActivityName = "none"
+    private var lastMode = "none"
+    private var phase = "starting"
+    private var stopped = false
+
+    init(generation: Int, documentLength: Int, lineBreakCount: Int) {
+        self.generation = generation
+        self.documentLength = documentLength
+        self.lineBreakCount = lineBreakCount
+        self.startedAt = CFAbsoluteTimeGetCurrent()
+        self.lastActivityAt = startedAt
+        self.runLoop = CFRunLoopGetMain()
+    }
+
+    func start() {
+        let activities: CFRunLoopActivity = [
+            .entry,
+            .beforeTimers,
+            .beforeSources,
+            .beforeWaiting,
+            .afterWaiting,
+            .exit
+        ]
+        observer = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault,
+            activities.rawValue,
+            true,
+            0
+        ) { [weak self] _, activity in
+            self?.recordRunLoopActivity(activity)
+        }
+        if let observer {
+            CFRunLoopAddObserver(runLoop, observer, .commonModes)
+        }
+
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        timer.setEventHandler { [weak self] in
+            self?.watchdogTick()
+        }
+        self.timer = timer
+        timer.resume()
+
+        markdownEditorLogger.debug(
+            "Source paste main probe started. generation=\(self.generation, privacy: .public), documentLength=\(self.documentLength, privacy: .public), lineBreaks=\(self.lineBreakCount, privacy: .public), mode=\(self.currentRunLoopMode(), privacy: .public)"
+        )
+    }
+
+    func mark(_ nextPhase: String) {
+        let elapsedMS = elapsedMilliseconds()
+        lock.lock()
+        phase = nextPhase
+        let lastActivity = lastActivityName
+        let mode = lastMode
+        let sinceActivityMS = (CFAbsoluteTimeGetCurrent() - lastActivityAt) * 1_000
+        lock.unlock()
+
+        markdownEditorLogger.debug(
+            "Source paste phase. generation=\(self.generation, privacy: .public), phase=\(nextPhase, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), lastRunLoopActivity=\(lastActivity, privacy: .public), lastRunLoopMode=\(mode, privacy: .public), sinceRunLoopActivityMS=\(sinceActivityMS, privacy: .public)"
+        )
+    }
+
+    func stop(reason: String) {
+        lock.lock()
+        guard !stopped else {
+            lock.unlock()
+            return
+        }
+        stopped = true
+        let lastActivity = lastActivityName
+        let mode = lastMode
+        let phaseSnapshot = phase
+        let sinceActivityMS = (CFAbsoluteTimeGetCurrent() - lastActivityAt) * 1_000
+        lock.unlock()
+
+        if let observer {
+            CFRunLoopRemoveObserver(runLoop, observer, .commonModes)
+        }
+        timer?.cancel()
+        observer = nil
+        timer = nil
+
+        markdownEditorLogger.debug(
+            "Source paste main probe stopped. generation=\(self.generation, privacy: .public), reason=\(reason, privacy: .public), elapsedMS=\(self.elapsedMilliseconds(), privacy: .public), phase=\(phaseSnapshot, privacy: .public), lastRunLoopActivity=\(lastActivity, privacy: .public), lastRunLoopMode=\(mode, privacy: .public), sinceRunLoopActivityMS=\(sinceActivityMS, privacy: .public)"
+        )
+    }
+
+    private func recordRunLoopActivity(_ activity: CFRunLoopActivity) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let name = Self.activityName(activity)
+        let mode = currentRunLoopMode()
+
+        lock.lock()
+        let previousAt = lastActivityAt
+        let previousName = lastActivityName
+        let previousMode = lastMode
+        let phaseSnapshot = phase
+        let isStopped = stopped
+        lastActivityAt = now
+        lastActivityName = name
+        lastMode = mode
+        lock.unlock()
+
+        guard !isStopped else { return }
+        let gapMS = (now - previousAt) * 1_000
+        if gapMS > 250 {
+            markdownEditorLogger.debug(
+                "Source paste main runloop resumed. generation=\(self.generation, privacy: .public), gapMS=\(gapMS, privacy: .public), fromActivity=\(previousName, privacy: .public), fromMode=\(previousMode, privacy: .public), toActivity=\(name, privacy: .public), toMode=\(mode, privacy: .public), phase=\(phaseSnapshot, privacy: .public), elapsedMS=\(self.elapsedMilliseconds(at: now), privacy: .public)"
+            )
+        }
+    }
+
+    private func watchdogTick() {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let isStopped = stopped
+        let lastActivity = lastActivityName
+        let mode = lastMode
+        let phaseSnapshot = phase
+        let sinceActivityMS = (now - lastActivityAt) * 1_000
+        lock.unlock()
+
+        guard !isStopped else { return }
+        markdownEditorLogger.debug(
+            "Source paste main watchdog. generation=\(self.generation, privacy: .public), elapsedMS=\(self.elapsedMilliseconds(at: now), privacy: .public), phase=\(phaseSnapshot, privacy: .public), lastRunLoopActivity=\(lastActivity, privacy: .public), lastRunLoopMode=\(mode, privacy: .public), sinceRunLoopActivityMS=\(sinceActivityMS, privacy: .public), currentMode=\(self.currentRunLoopMode(), privacy: .public)"
+        )
+    }
+
+    private func elapsedMilliseconds(at now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Double {
+        (now - startedAt) * 1_000
+    }
+
+    private func currentRunLoopMode() -> String {
+        guard let mode = CFRunLoopCopyCurrentMode(runLoop) else {
+            return "none"
+        }
+        return mode.rawValue as String
+    }
+
+    private static func activityName(_ activity: CFRunLoopActivity) -> String {
+        switch activity {
+        case .entry:
+            return "entry"
+        case .beforeTimers:
+            return "beforeTimers"
+        case .beforeSources:
+            return "beforeSources"
+        case .beforeWaiting:
+            return "beforeWaiting"
+        case .afterWaiting:
+            return "afterWaiting"
+        case .exit:
+            return "exit"
+        default:
+            return "activity-\(activity.rawValue)"
+        }
+    }
+}
+
+extension NativeTextView {
+    @discardableResult
+    func beginSourcePasteDiagnostics(
+        replacementLength: Int,
+        lineBreakCount: Int,
+        replacementRange: NSRange
+    ) -> Int {
+        sourcePasteDiagnosticsGeneration += 1
+        sourcePasteDiagnosticsUntil = Date().addingTimeInterval(35)
+        sourcePasteMainThreadProbe?.stop(reason: "replaced")
+        let probe = SourcePasteMainThreadProbe(
+            generation: sourcePasteDiagnosticsGeneration,
+            documentLength: replacementLength,
+            lineBreakCount: lineBreakCount
+        )
+        sourcePasteMainThreadProbe = probe
+        probe.start()
+        markdownEditorLogger.debug(
+            "Source paste diagnostics armed. generation=\(self.sourcePasteDiagnosticsGeneration, privacy: .public), replacement=(\(replacementRange.location, privacy: .public), \(replacementRange.length, privacy: .public)), replacementLength=\(replacementLength, privacy: .public), lineBreaks=\(lineBreakCount, privacy: .public)"
+        )
+        return sourcePasteDiagnosticsGeneration
+    }
+
+    func markSourcePasteDiagnostics(_ phase: String) {
+        guard isSourcePasteDiagnosticsActive else { return }
+        sourcePasteMainThreadProbe?.mark(phase)
+    }
+
+    func stopSourcePasteDiagnostics(reason: String) {
+        sourcePasteDiagnosticsUntil = nil
+        sourcePasteMainThreadProbe?.stop(reason: reason)
+        sourcePasteMainThreadProbe = nil
+    }
+
+    var isSourcePasteDiagnosticsActive: Bool {
+        guard let deadline = sourcePasteDiagnosticsUntil else { return false }
+        if Date() < deadline {
+            return true
+        }
+        sourcePasteDiagnosticsUntil = nil
+        sourcePasteMainThreadProbe?.stop(reason: "expired")
+        sourcePasteMainThreadProbe = nil
+        return false
+    }
 }

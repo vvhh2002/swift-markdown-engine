@@ -179,12 +179,12 @@ extension NativeTextView {
         }.first
         if let inactiveVisualMatch,
            activateInactiveSourceBlock(
-            displayRange: inactiveVisualMatch.displayRange,
+               displayRange: inactiveVisualMatch.displayRange,
                hitIndex: visualDisplayLocation(
-                for: inactiveVisualMatch.displayRange,
-                hitIndex: hitIndex,
-                visualPoint: visualPoint,
-                bridge: bridge
+                   for: inactiveVisualMatch.displayRange,
+                   hitIndex: hitIndex,
+                   visualPoint: visualPoint,
+                   bridge: bridge
                ),
                coordinator: coordinator,
                reason: "inactive-block-visual-rect",
@@ -282,13 +282,13 @@ extension NativeTextView {
            activateInactiveSourceBlock(
                displayRange: displayRange,
                hitIndex: visualDisplayLocation(
-                for: displayRange,
-                hitIndex: hitIndex,
-                visualPoint: visualPoint,
-                bridge: bridge
+                   for: displayRange,
+                   hitIndex: hitIndex,
+                   visualPoint: visualPoint,
+                   bridge: bridge
                ),
                coordinator: coordinator,
-                reason: "visual-rect"
+               reason: "visual-rect"
            ) {
             return true
         }
@@ -354,6 +354,7 @@ extension NativeTextView {
             return false
         }
 
+        preservePointerScrollAfterConsumedStaticClick(reason: "trailingBlank")
         window?.makeFirstResponder(self)
         lastPointerActivationDetail = "trailingBlank contentBottomY=\(formatSourceBlockDebugOptionalNumber(trailingBlankInfo.contentBottomY)) tolerance=\(formatSourceBlockDebugNumber(trailingBlankInfo.tolerance)) \(clickContext)"
         sourceBlockActivationLogger.debug(
@@ -387,7 +388,18 @@ extension NativeTextView {
             return false
         }
 
+        preservePointerScrollAfterConsumedStaticClick(reason: "invisibleText")
         window?.makeFirstResponder(self)
+        let remappedSelection = visibleWYSIWYGCaretLocation(
+            near: invisibleIndex,
+            textStorageLength: textStorage.length
+        ).map { NSRange(location: $0, length: 0) }
+        let beforeSelection = selectedRange()
+        if let remappedSelection,
+           beforeSelection.location != remappedSelection.location || beforeSelection.length != 0 {
+            suppressAutoRevealOnce = true
+            setSelectedRange(remappedSelection)
+        }
         let clickContext = sourceBlockClickContext(
             localPoint: localPoint,
             visualPoint: visualPoint,
@@ -398,7 +410,10 @@ extension NativeTextView {
         )
         lastPointerActivationDetail = "invisibleText index=\(invisibleIndex) \(clickContext)"
         sourceBlockActivationLogger.debug(
-            "Invisible WYSIWYG text click consumed. index=\(invisibleIndex, privacy: .public), \(clickContext, privacy: .public)"
+            "Invisible WYSIWYG text click consumed. index=\(invisibleIndex, privacy: .public), remappedSelection=(\(remappedSelection?.location ?? NSNotFound, privacy: .public), \(remappedSelection?.length ?? 0, privacy: .public)), before=(\(beforeSelection.location, privacy: .public), \(beforeSelection.length, privacy: .public)), after=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), \(clickContext, privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "Invisible WYSIWYG text click consumed. index=\(invisibleIndex), remappedSelection=(\(remappedSelection?.location ?? NSNotFound), \(remappedSelection?.length ?? 0)), before=(\(beforeSelection.location), \(beforeSelection.length)), after=(\(self.selectedRange().location), \(self.selectedRange().length)), \(clickContext)"
         )
         return true
     }
@@ -417,6 +432,54 @@ extension NativeTextView {
             return candidate
         }
         return nil
+    }
+
+    private func visibleWYSIWYGCaretLocation(near index: Int, textStorageLength: Int) -> Int? {
+        guard index != NSNotFound,
+              textStorageLength > 0,
+              let textStorage else {
+            return nil
+        }
+
+        let clampedIndex = min(max(0, index), textStorageLength - 1)
+        let searchLimit = min(textStorageLength, 80)
+        let lowerBound = max(0, clampedIndex - searchLimit)
+        let upperBound = min(textStorageLength - 1, clampedIndex + searchLimit)
+
+        var previousVisible: Int?
+        if clampedIndex > lowerBound {
+            for candidate in stride(from: clampedIndex - 1, through: lowerBound, by: -1) {
+                if !isInvisibleWYSIWYGText(at: candidate, in: textStorage) {
+                    previousVisible = candidate
+                    break
+                }
+            }
+        }
+
+        var nextVisible: Int?
+        if clampedIndex < upperBound {
+            for candidate in (clampedIndex + 1)...upperBound {
+                if !isInvisibleWYSIWYGText(at: candidate, in: textStorage) {
+                    nextVisible = candidate
+                    break
+                }
+            }
+        }
+
+        switch (previousVisible, nextVisible) {
+        case let (previous?, next?):
+            let previousDistance = clampedIndex - previous
+            let nextDistance = next - clampedIndex
+            return nextDistance <= previousDistance
+                ? next
+                : min(previous + 1, textStorageLength)
+        case let (previous?, nil):
+            return min(previous + 1, textStorageLength)
+        case let (nil, next?):
+            return next
+        case (nil, nil):
+            return nil
+        }
     }
 
     private func isInvisibleWYSIWYGText(at index: Int, in textStorage: NSTextStorage) -> Bool {
@@ -448,6 +511,22 @@ extension NativeTextView {
             displayRange: NSRange(location: displayLocation, length: 0),
             in: self
         )
+        if activated {
+            // Coordinator 已通过 DisplayState 双向映射正确计算 safeSelection。
+            // 任何 post-activation remap（包括 applyActivationVisualSelection）
+            // 在布局变化后不可靠，已全部移除。仅同步 EditorSession。
+            let currentSelection = selectedRange()
+            if let state = coordinator.displayState {
+                coordinator.syncEditorSession(
+                    storageText: state.storage,
+                    displayState: state,
+                    displaySelection: currentSelection
+                )
+            }
+            sourceBlockActivationLogger.debug(
+                "Source block activation selection finalized by coordinator safeSelection. reason=\(reason, privacy: .public), displayLocation=\(displayLocation, privacy: .public), safeSelection=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public))"
+            )
+        }
         let outcome = activated ? "activated" : "consumed"
         let detailSuffix = debugDetail.map { " \($0)" } ?? ""
         lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=\(activated) consumed=true\(detailSuffix)"
@@ -911,7 +990,16 @@ extension NativeTextView {
     ) -> String {
         let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
         let visibleRange = bridge.visibleCharacterRange(in: visibleRect)
-        return "local=\(formatSourceBlockDebugPoint(localPoint)) visual=\(formatSourceBlockDebugPoint(visualPoint)) container=\(formatSourceBlockDebugPoint(containerPoint)) scroll=\(formatSourceBlockDebugPoint(scrollOffset)) hitIndex=\(hitIndex) displayLength=\(displayLength) visibleRange=\(formatSourceBlockDebugRange(visibleRange)) hitAttrs=\(sourceBlockHitAttributeSummary(at: hitIndex))"
+        var fraction: CGFloat = 0
+        let fractionHitIndex = textContainer.map {
+            bridge.characterIndex(
+                for: containerPoint,
+                in: $0,
+                fractionOfDistanceBetweenInsertionPoints: &fraction
+            )
+        } ?? NSNotFound
+        let caretHitIndex = bridge.characterIndex(at: containerPoint) ?? NSNotFound
+        return "local=\(formatSourceBlockDebugPoint(localPoint)) visual=\(formatSourceBlockDebugPoint(visualPoint)) container=\(formatSourceBlockDebugPoint(containerPoint)) scroll=\(formatSourceBlockDebugPoint(scrollOffset)) hitIndex=\(hitIndex) caretHit=\(caretHitIndex) fractionHit=\(fractionHitIndex) fraction=\(formatSourceBlockDebugNumber(fraction)) displayLength=\(displayLength) visibleRange=\(formatSourceBlockDebugRange(visibleRange)) hitAttrs=\(sourceBlockHitAttributeSummary(at: hitIndex)) fractionAttrs=\(sourceBlockHitAttributeSummary(at: fractionHitIndex))"
     }
 
     private func sourceBlockMatchDebugDetail(

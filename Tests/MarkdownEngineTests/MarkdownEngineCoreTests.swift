@@ -1305,6 +1305,41 @@ struct MarkdownEngineCoreTests {
         #expect(edited.storage == "# Title\n\n**boldtext** and [site](https://example.com) with `code`")
     }
 
+    @Test func wysiwygCollapsedDisplaySegmentBoundariesPreferFollowingSegment() {
+        let source = "A **bold** B"
+        let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let nsSource = source as NSString
+        let nsDisplay = state.display as NSString
+        let boldDisplayRange = nsDisplay.range(of: "bold")
+        let boldStorageRange = nsSource.range(of: "bold")
+        let afterBoldStorageRange = nsSource.range(
+            of: " B",
+            options: [],
+            range: NSRange(
+                location: NSMaxRange(boldStorageRange),
+                length: nsSource.length - NSMaxRange(boldStorageRange)
+            )
+        )
+
+        #expect(state.display == "A bold B")
+        #expect(state.storageRange(forDisplayRange: NSRange(
+            location: boldDisplayRange.location,
+            length: 0
+        )) == NSRange(location: boldStorageRange.location, length: 0))
+        #expect(state.storageRange(forDisplayRange: NSRange(
+            location: NSMaxRange(boldDisplayRange),
+            length: 0
+        )) == NSRange(location: afterBoldStorageRange.location, length: 0))
+        #expect(state.displayRange(forStorageRange: NSRange(
+            location: boldStorageRange.location,
+            length: 0
+        )) == NSRange(location: boldDisplayRange.location, length: 0))
+        #expect(state.displayRange(forStorageRange: NSRange(
+            location: afterBoldStorageRange.location,
+            length: 0
+        )) == NSRange(location: NSMaxRange(boldDisplayRange), length: 0))
+    }
+
     @Test func wysiwygStorageLineStartAfterHiddenMarkersMapsToNextDisplayLine() throws {
         let text = """
         Before delete previous
@@ -1771,6 +1806,32 @@ struct MarkdownEngineCoreTests {
         })
     }
 
+    @Test func sourceModeStylePlanKeepsMarkdownSourcePlain() throws {
+        let text = "# Title\n\n**Bold** and `code`\n\n- Item"
+        let configuration = MarkdownCoreConfiguration(
+            editingMode: .source,
+            sourcePreviews: .all
+        )
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .source,
+            configuration: configuration
+        )
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            configuration: configuration
+        )
+        let styles = plans.flatMap(\.styles)
+
+        #expect(state.display == text)
+        #expect(!styles.contains(.paragraph(.heading(level: 1))))
+        #expect(!styles.contains(.font(.heading(level: 1))))
+        #expect(!styles.contains(.headingMarker))
+        #expect(!styles.contains(.font(.bold)))
+        #expect(!styles.contains(.font(.code)))
+        #expect(!styles.contains(.font(.hiddenMarker)))
+    }
+
     @Test func sourceModePreviewNavigationLeavesSelectionUnchanged() throws {
         let text = """
         Intro
@@ -2174,6 +2235,62 @@ struct MarkdownEngineCoreTests {
 
         #expect(edited.storage == "- [x] todo")
         #expect(edited.display == "\(MarkdownDisplayService.checkedTaskCharacter) todo")
+    }
+
+    @Test func wysiwygStorageStateDeletesObjectAtomsWithoutLeakingPlaceholder() throws {
+        let cases = [
+            (
+                source: "Before ![Alt](https://example.com/image.png) After",
+                deletedSource: "![Alt](https://example.com/image.png)"
+            ),
+            (
+                source: "Before ![[Diagram|11111111-2222-3333-4444-555555555555|120]] After",
+                deletedSource: "![[Diagram|11111111-2222-3333-4444-555555555555|120]]"
+            ),
+            (
+                source: "Before\n\n```mermaid\ngraph TD\n```\n\nAfter",
+                deletedSource: "```mermaid"
+            ),
+            (
+                source: "Before\n\n---\n\nAfter",
+                deletedSource: "---"
+            )
+        ]
+
+        for (source, deletedSource) in cases {
+            let initial = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+            let atomRange = (initial.display as NSString).range(of: MarkdownDisplayService.objectReplacementCharacter)
+            try #require(atomRange.location != NSNotFound)
+
+            let editedDisplay = (initial.display as NSString).replacingCharacters(in: atomRange, with: "")
+            let edited = MarkdownDisplayService.makeStorageState(
+                from: editedDisplay,
+                previousState: initial
+            )
+
+            #expect(!edited.storage.contains(MarkdownDisplayService.objectReplacementCharacter))
+            #expect(!edited.storage.contains(deletedSource))
+            #expect(!edited.display.contains(MarkdownDisplayService.objectReplacementCharacter))
+        }
+    }
+
+    @Test func wysiwygStorageStatePreservesObjectAtomSourceWhenReplacementStillContainsPlaceholder() throws {
+        let source = "Before ![Alt](https://example.com/image.png) After"
+        let initial = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let atomRange = (initial.display as NSString).range(of: MarkdownDisplayService.objectReplacementCharacter)
+        try #require(atomRange.location != NSNotFound)
+
+        let editedDisplay = (initial.display as NSString).replacingCharacters(
+            in: atomRange,
+            with: "X\(MarkdownDisplayService.objectReplacementCharacter)Y"
+        )
+        let edited = MarkdownDisplayService.makeStorageState(
+            from: editedDisplay,
+            previousState: initial
+        )
+
+        #expect(edited.storage == "Before X![Alt](https://example.com/image.png)Y After")
+        #expect(!edited.storage.contains(MarkdownDisplayService.objectReplacementCharacter))
     }
 
     @Test func taskEditingRulesToggleTaskCheckboxes() throws {
@@ -5223,6 +5340,45 @@ struct MarkdownEngineCoreTests {
         #expect(session.state.sourceText == "abcx")
         #expect(session.canUndo)
         #expect(!session.canRedo)
+    }
+
+    @Test func editorSessionBoundsUndoAndRedoHistory() {
+        var session = EditorSession(
+            text: "",
+            selectedRange: NSRange(location: 0, length: 0),
+            historyLimit: 3
+        )
+
+        for value in 0..<5 {
+            let location = (session.state.sourceText as NSString).length
+            _ = session.dispatch(.applyTextEdit(
+                MarkdownTextEdit(
+                    range: NSRange(location: location, length: 0),
+                    replacement: "\(value)",
+                    selectedRange: NSRange(location: location + 1, length: 0)
+                ),
+                source: .typing
+            ))
+        }
+
+        #expect(session.state.sourceText == "01234")
+        #expect(session.history.count == 3)
+
+        _ = session.undo()
+        _ = session.undo()
+        _ = session.undo()
+
+        #expect(session.state.sourceText == "01")
+        #expect(session.history.isEmpty)
+        #expect(session.redoHistory.count == 3)
+
+        _ = session.redo()
+        _ = session.redo()
+        _ = session.redo()
+
+        #expect(session.state.sourceText == "01234")
+        #expect(session.history.count == 3)
+        #expect(session.redoHistory.isEmpty)
     }
 
     private static func tableColumns(from kind: MarkdownMarkupKind) -> [MarkdownTableColumn]? {

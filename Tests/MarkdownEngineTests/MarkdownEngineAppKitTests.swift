@@ -674,6 +674,7 @@ struct MarkdownEngineAppKitTests {
         ruler.apply(configuration: textView.configuration)
 
         #expect(ruler.ruleThickness == 64)
+        #expect(!ruler.isOpaque)
     }
 
     @Test func appKitLineNumberRulerDrawEntriesDeduplicateWrappedFragmentsAndApplyScrollOffset() {
@@ -705,6 +706,32 @@ struct MarkdownEngineAppKitTests {
         #expect(entries.map(\.lineNumber) == [1, 2])
         #expect(entries[0].rect.minY == 29)
         #expect(entries[1].rect.minY == 77)
+    }
+
+    @Test func appKitLineNumberRulerDrawEntriesIncludesBlankSourceLines() {
+        let text = "first\n\nthird" as NSString
+        let entries = MarkdownLineNumberRulerView.drawEntries(
+            for: [
+                MarkdownLineFragment(
+                    characterRange: NSRange(location: 0, length: 5),
+                    usedRect: CGRect(x: 0, y: 10, width: 120, height: 18),
+                    typographicBounds: CGRect(x: 0, y: 10, width: 120, height: 18)
+                ),
+                MarkdownLineFragment(
+                    characterRange: NSRange(location: 7, length: 5),
+                    usedRect: CGRect(x: 0, y: 50, width: 120, height: 18),
+                    typographicBounds: CGRect(x: 0, y: 50, width: 120, height: 18)
+                )
+            ],
+            text: text,
+            visibleRange: NSRange(location: 0, length: text.length),
+            textContainerOrigin: .zero,
+            visibleOriginY: 0,
+            ruleThickness: 52
+        )
+
+        #expect(entries.map(\.lineNumber) == [1, 2, 3])
+        #expect(entries[1].rect.minY == 31)
     }
 
     @MainActor
@@ -984,6 +1011,46 @@ struct MarkdownEngineAppKitTests {
         }
 
         #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitPointerMutationPreservesAnchorVisualPositionAfterRestyle() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let anchorRange = text.range(of: "Line 050")
+        try #require(anchorRange.location != NSNotFound)
+
+        let anchorRect = try #require(textView.viewRect(forCharacterRange: anchorRange, using: bridge))
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, anchorRect.minY - 80)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.ensureVisibleLayout()
+        let beforeRect = try #require(textView.viewRect(forCharacterRange: anchorRange, using: bridge))
+
+        textView.isHandlingPointerMouseDown = true
+        defer { textView.isHandlingPointerMouseDown = false }
+        textView.preservePointerScrollDuringMutation(
+            reason: "unit-test-anchor",
+            anchorBeforeRange: anchorRange,
+            anchorAfterRange: { anchorRange },
+            maxAnchorDelta: 2_400
+        ) {
+            let enlargedRange = NSRange(location: 0, length: anchorRange.location)
+            textView.textStorage?.addAttribute(
+                .font,
+                value: NSFont.systemFont(ofSize: 24),
+                range: enlargedRange
+            )
+            if let textLayoutManager = textView.textLayoutManager {
+                textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+            }
+            textView.layoutSubtreeIfNeeded()
+        }
+
+        let afterRect = try #require(textView.viewRect(forCharacterRange: anchorRange, using: bridge))
+        #expect(abs(afterRect.minY - beforeRect.minY) < 2)
     }
 
     @MainActor
@@ -2061,6 +2128,49 @@ struct MarkdownEngineAppKitTests {
         #expect(boundText == storageText)
     }
 
+    @Test func appKitSourceStylerKeepsMarkdownMarkersVisibleAndPlain() throws {
+        let text = "# Title\n\n**Bold** and `code`"
+        let nsText = text as NSString
+        let configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: text,
+            mode: .source,
+            configuration: configuration.coreConfiguration
+        )
+        let ranges = MarkdownStyler.styleAttributes(
+            text: text,
+            fontName: NSFont.monospacedSystemFont(ofSize: 16, weight: .regular).fontName,
+            fontSize: 16,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: state,
+            configuration: configuration
+        )
+        let markerRanges = [
+            nsText.range(of: "#"),
+            nsText.range(of: "**"),
+            nsText.range(of: "**", options: [], range: NSRange(location: 10, length: nsText.length - 10)),
+            nsText.range(of: "`")
+        ].filter { $0.location != NSNotFound }
+        let titleRange = nsText.range(of: "Title")
+
+        let hasCollapsedMarkerStyle = ranges.contains { styledRange in
+            markerRanges.contains { markerRange in
+                NSIntersectionRange(styledRange.range, markerRange).length > 0
+            } && (
+                styledRange.attributes[.kern] != nil
+                    || (styledRange.attributes[.foregroundColor] as? NSColor)?.alphaComponent == 0
+            )
+        }
+        let hasHeadingSizedTitle = ranges.contains { styledRange in
+            NSIntersectionRange(styledRange.range, titleRange).length > 0
+                && ((styledRange.attributes[.font] as? NSFont)?.pointSize ?? 0) > 16
+        }
+
+        #expect(!hasCollapsedMarkerStyle)
+        #expect(!hasHeadingSizedTitle)
+    }
+
     @MainActor
     @Test func appKitSourceInputNormalizesProjectedTextBeforeEditing() throws {
         var storageText = "# [[Node|node-id]]"
@@ -2197,6 +2307,207 @@ struct MarkdownEngineAppKitTests {
 
         #expect(textView.readSelection(from: pasteboard))
         #expect(textView.string == "# Source\n\n**Exact**")
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewSourcePastePrefersMarkdownLookingPlainStringOverHTML() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownSourceStringSourcePaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("<h1>Rendered HTML should not win</h1>", forType: .html)
+        pasteboard.setString("""
+        # Source
+
+        **Exact**
+        """, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == """
+        # Source
+
+        **Exact**
+        """)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewSourcePasteConvertsRichHTMLWhenPlainStringIsVisibleText() throws {
+        let textView = NativeTextView(frame: .zero)
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .source)
+        textView.string = ""
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownTyporaRenderedSourcePaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("""
+        <h1>现在没有正确显示</h1>
+        <p>This is <strong>bold</strong> and <code>code</code>.</p>
+        """, forType: .html)
+        pasteboard.setString("""
+        现在没有正确显示
+
+        This is bold and code.
+        """, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(textView.string == """
+        # 现在没有正确显示
+
+        This is **bold** and `code`.
+        """)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewSourceLargePasteUsesFastPathAndKeepsCoreUndo() throws {
+        var storageText = "Before\n"
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .source)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .source,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        textView.configuration = configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        textView.setSelectedRange(NSRange(location: (storageText as NSString).length, length: 0))
+        coordinator.textView = textView
+
+        let markdown = Array(repeating: Self.typoraPasteSmokeMarkdown, count: 2).joined(separator: "\n\n")
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownSourceFastPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("<h1>Rendered HTML should not win</h1>", forType: .html)
+        pasteboard.setString(markdown, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(storageText == "Before\n\(markdown)")
+        #expect(textView.string == storageText)
+        #expect(coordinator.editorSession.canUndo)
+
+        #expect(coordinator.performCoreUndo(in: textView))
+        #expect(storageText == "Before\n")
+        #expect(textView.string == "Before\n")
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWYSIWYGLargePasteArmsSelectionFastPath() throws {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let initialState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = initialState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        textView.configuration = configuration
+        textView.delegate = coordinator
+        textView.string = initialState.display
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        coordinator.textView = textView
+
+        let markdown = Array(repeating: Self.typoraPasteSmokeMarkdown, count: 2).joined(separator: "\n\n")
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownWYSIWYGLargePaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString(markdown, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(storageText == markdown)
+        #expect(coordinator.displayState?.storage == markdown)
+        #expect(textView.string == coordinator.displayState?.display)
+        #expect(coordinator.wysiwygPasteSelectionFastPathUntil != nil)
+        #expect(coordinator.wysiwygPasteImmediateSelectionFastPathUntil != nil)
+        #expect(textView.suppressPointerStaticClickCorrectionUntil != nil)
+
+        coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+        #expect(coordinator.wysiwygPasteSelectionFastPathUntil != nil)
+        #expect(coordinator.wysiwygPasteImmediateSelectionFastPathUntil != nil)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewWYSIWYGMarkdownPasteReplacesActiveHeadingMarker() throws {
+        var storageText = """
+        # Old title
+
+        Old body
+        """
+        var isWikiLinkActive = false
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let headingIndex = try #require(tokens.firstIndex { $0.kind == .heading })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [headingIndex],
+            configuration: configuration.coreConfiguration
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [headingIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        textView.configuration = configuration
+        textView.delegate = coordinator
+        textView.string = activeState.display
+        let sourceSelection = NSRange(
+            location: tokens[headingIndex].contentRange.location,
+            length: (storageText as NSString).length - tokens[headingIndex].contentRange.location
+        )
+        textView.setSelectedRange(activeState.displayRange(forStorageRange: sourceSelection))
+        coordinator.textView = textView
+
+        let markdown = """
+        # Markdown For Typora
+
+        Overview
+        """
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MarkdownWYSIWYGActiveHeadingPaste-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString(markdown, forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard))
+        #expect(storageText == markdown)
+        #expect(!storageText.hasPrefix("# # Markdown For Typora"))
+        #expect(coordinator.displayState?.display.hasPrefix("Markdown For Typora") == true)
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == true)
     }
 
     @MainActor
@@ -3894,6 +4205,218 @@ struct MarkdownEngineAppKitTests {
         #expect(afterRange.location != NSNotFound)
         #expect(selectedLocation >= tableStart.location)
         #expect(selectedLocation < afterRange.location)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygCommandASelectsFullDisplayWithoutSourceRevealCollapse() throws {
+        var storageText = """
+        Intro
+
+        ```swift
+        let sample = "code"
+        print(sample)
+        ```
+
+        | Name | Count |
+        | :--- | ----: |
+        | data | 1     |
+
+        Done
+        """
+        var publishedSelection: NSRange?
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onSelectionRangeChange: { publishedSelection = $0 },
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        #expect(textView.string.contains("\tName\tCount"))
+        #expect(!textView.string.contains("```swift"))
+        let displayLength = (textView.string as NSString).length
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSText.selectAll(_:)))
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+
+        #expect(handled)
+        #expect(textView.selectedRange() == NSRange(location: 0, length: displayLength))
+        #expect(textView.string == state.display)
+        #expect(coordinator.displayState?.display == state.display)
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == true)
+        #expect(publishedSelection == NSRange(location: 0, length: (storageText as NSString).length))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygSourceMovementWithinVisibleCodeBlockKeepsDisplayStable() throws {
+        var storageText = """
+        Before
+
+        ```swift
+        let sample = "code"
+        print(sample)
+        ```
+
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = state
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let sourceLocation = tokens[codeIndex].contentRange.location + 1
+        let displaySelection = state.displayRange(forStorageRange: NSRange(location: sourceLocation, length: 0))
+        textView.setSelectedRange(displaySelection)
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveRight(_:)))
+        let expectedSelection = state.displayRange(forStorageRange: NSRange(location: sourceLocation + 1, length: 0))
+
+        #expect(handled)
+        #expect(textView.string == state.display)
+        #expect(coordinator.displayState?.display == state.display)
+        #expect(textView.selectedRange() == expectedSelection)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygPointerSelectionInsideVisibleCodeBlockKeepsDisplayStable() throws {
+        var storageText = """
+        Before
+
+        ```swift
+        let sample = "code"
+        print(sample)
+        ```
+
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = state
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let sourceLocation = tokens[codeIndex].contentRange.location + 1
+        let displaySelection = state.displayRange(forStorageRange: NSRange(location: sourceLocation, length: 0))
+        textView.setSelectedRange(displaySelection)
+
+        coordinator.selectionEntryOrigin = .pointer
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+
+        #expect(textView.string == state.display)
+        #expect(coordinator.displayState?.display == state.display)
+        #expect(coordinator.displayState?.activeTokenIndices == [codeIndex])
+        #expect(coordinator.activeTokenIndices == [codeIndex])
+        #expect(textView.selectedRange() == displaySelection)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygProgrammaticSelectionRestoreDoesNotPublishOrRestyle() throws {
+        var storageText = """
+        Before
+
+        ```swift
+        let sample = "code"
+        print(sample)
+        ```
+
+        After
+        """
+        var isWikiLinkActive = false
+        var publishedSelection: NSRange?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onSelectionRangeChange: { publishedSelection = $0 },
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.previousActiveTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+        coordinator.selectionEntryOrigin = .programmatic
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let displaySelection = (state.display as NSString).range(of: "After")
+        textView.setSelectedRange(NSRange(location: displaySelection.location, length: 0))
+
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+
+        #expect(textView.string == state.display)
+        #expect(coordinator.displayState?.display == state.display)
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == true)
+        #expect(coordinator.activeTokenIndices.isEmpty)
+        #expect(publishedSelection == nil)
+        #expect(coordinator.editorSession.state.selection.storageRange == state.storageRange(
+            forDisplayRange: NSRange(location: displaySelection.location, length: 0)
+        ))
     }
 
     @MainActor

@@ -133,8 +133,12 @@ struct MarkdownLists {
             return false
         }
 
-        let isInCodeBlock = textView.string.contains("`")
-            ? MarkdownDetection.isInsideCodeBlock(location: affectedCharRange.location, in: textView.string)
+        let currentText = textView.string
+        let isInCodeBlock = currentText.contains("`")
+            ? ((textView.delegate as? NativeTextViewWrapper.Coordinator)?.isInsideCode(
+                range: NSRange(location: affectedCharRange.location, length: 0),
+                in: currentText
+            ) ?? MarkdownDetection.isInsideCodeBlock(location: affectedCharRange.location, in: currentText))
             : false
         if replacementString == "\t",
            let templateEdit = MarkdownTemplateExpansionRules.edit(for: textView.string, selectedRange: affectedCharRange) {

@@ -20,17 +20,85 @@ extension NativeTextView {
         max(ceil(baseContentHeight + activeBottomOverscroll), 0)
     }
 
+    func deferSourcePasteFrameRecalc(duration: TimeInterval) {
+        let deadline = Date().addingTimeInterval(duration)
+        if let existingDeadline = sourcePasteFrameRecalcDeferredUntil,
+           existingDeadline > deadline {
+            sourcePasteFrameRecalcNeedsFlush = true
+            return
+        }
+        sourcePasteFrameRecalcDeferredUntil = deadline
+        sourcePasteFrameRecalcNeedsFlush = true
+        if isSourcePasteDiagnosticsActive {
+            markSourcePasteDiagnostics("overscroll.deferral.armed")
+            markdownEditorLogger.debug(
+                "Source paste frame recalc deferred. durationMS=\(duration * 1_000, privacy: .public), textLength=\(self.currentTextLength(), privacy: .public), frame=(\(self.frame.size.width, privacy: .public), \(self.frame.size.height, privacy: .public))"
+            )
+        }
+    }
+
+    func flushDeferredSourcePasteFrameRecalc(
+        for scrollView: NSScrollView,
+        targetWidth: CGFloat? = nil,
+        debugTag: String
+    ) {
+        guard sourcePasteFrameRecalcDeferredUntil != nil || sourcePasteFrameRecalcNeedsFlush else {
+            recalcOverscroll(for: scrollView, targetWidth: targetWidth, debugTag: debugTag)
+            return
+        }
+        sourcePasteFrameRecalcDeferredUntil = nil
+        sourcePasteFrameRecalcNeedsFlush = false
+        if isSourcePasteDiagnosticsActive {
+            markSourcePasteDiagnostics("overscroll.\(debugTag).flush.begin")
+        }
+        recalcOverscroll(for: scrollView, targetWidth: targetWidth, debugTag: debugTag)
+        if isSourcePasteDiagnosticsActive {
+            markSourcePasteDiagnostics("overscroll.\(debugTag).flush.end")
+        }
+    }
+
+    private func shouldDeferSourcePasteFrameRecalc(debugTag: String) -> Bool {
+        guard let deadline = sourcePasteFrameRecalcDeferredUntil else { return false }
+        if debugTag.hasPrefix("sourcePasteDeferred") {
+            return false
+        }
+        let now = Date()
+        guard now < deadline else {
+            sourcePasteFrameRecalcDeferredUntil = nil
+            return false
+        }
+        sourcePasteFrameRecalcNeedsFlush = true
+        if isSourcePasteDiagnosticsActive {
+            let remainingMS = deadline.timeIntervalSince(now) * 1_000
+            markSourcePasteDiagnostics("overscroll.\(debugTag).deferred")
+            markdownEditorLogger.debug(
+                "Source paste overscroll deferred. tag=\(debugTag, privacy: .public), remainingMS=\(remainingMS, privacy: .public), textLength=\(self.currentTextLength(), privacy: .public), frame=(\(self.frame.size.width, privacy: .public), \(self.frame.size.height, privacy: .public)), baseHeight=\(self.baseContentHeight, privacy: .public), overscroll=\(self.activeBottomOverscroll, privacy: .public)"
+            )
+        }
+        return true
+    }
+
     func recalcOverscroll(
         for scrollView: NSScrollView,
         targetWidth: CGFloat? = nil,
         debugTag: String = "?"
     ) {
-        _ = debugTag
+        if shouldDeferSourcePasteFrameRecalc(debugTag: debugTag) {
+            return
+        }
+        let diagnosticsActive = isSourcePasteDiagnosticsActive
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        if diagnosticsActive {
+            markSourcePasteDiagnostics("overscroll.\(debugTag).begin")
+        }
         scrollView.contentInsets.bottom = 0
 
         let lineHeight = layoutBridgeDefaultLineHeight(for: self.baseFont, using: layoutBridge)
+        let measureStart = CFAbsoluteTimeGetCurrent()
         let measured = measuredBaseContentHeight(minimumHeight: lineHeight)
+        let measureMS = (CFAbsoluteTimeGetCurrent() - measureStart) * 1_000
         let visibleHeight = scrollView.contentView.bounds.height
+        let policyStart = CFAbsoluteTimeGetCurrent()
         let policy = BottomOverscrollPolicy(
             overscrollPercent: overscrollPercent,
             minOverscrollPoints: minOverscrollPoints,
@@ -43,16 +111,40 @@ extension NativeTextView {
             visibleHeight: visibleHeight,
             lineHeight: lineHeight
         )
+        let policyMS = (CFAbsoluteTimeGetCurrent() - policyStart) * 1_000
 
         let baseHeightChanged = abs(measured - baseContentHeight) > 0.5
         let overscrollChanged = abs(resolvedOverscroll - activeBottomOverscroll) > 0.5
-        guard baseHeightChanged || overscrollChanged else { return }
+        guard baseHeightChanged || overscrollChanged else {
+            let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+            if diagnosticsActive || totalMS > 20 {
+                markdownEditorLogger.debug(
+                    "Source paste overscroll no-op. tag=\(debugTag, privacy: .public), totalMS=\(totalMS, privacy: .public), measureMS=\(measureMS, privacy: .public), policyMS=\(policyMS, privacy: .public), measured=\(measured, privacy: .public), baseHeight=\(self.baseContentHeight, privacy: .public), overscroll=\(self.activeBottomOverscroll, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+                )
+                if diagnosticsActive {
+                    markSourcePasteDiagnostics("overscroll.\(debugTag).endNoop")
+                }
+            }
+            return
+        }
         baseContentHeight = measured
         activeBottomOverscroll = resolvedOverscroll
+        let frameStart = CFAbsoluteTimeGetCurrent()
         applyManagedFrameSize(width: targetWidth ?? frame.size.width)
+        let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+        if diagnosticsActive || totalMS > 20 {
+            markdownEditorLogger.debug(
+                "Source paste overscroll applied. tag=\(debugTag, privacy: .public), totalMS=\(totalMS, privacy: .public), measureMS=\(measureMS, privacy: .public), policyMS=\(policyMS, privacy: .public), frameMS=\((CFAbsoluteTimeGetCurrent() - frameStart) * 1_000, privacy: .public), measured=\(measured, privacy: .public), resolvedOverscroll=\(resolvedOverscroll, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public), targetWidth=\((targetWidth ?? self.frame.size.width), privacy: .public)"
+            )
+            if diagnosticsActive {
+                markSourcePasteDiagnostics("overscroll.\(debugTag).endApplied")
+            }
+        }
     }
 
     func measuredBaseContentHeight(minimumHeight: CGFloat) -> CGFloat {
+        let diagnosticsActive = isSourcePasteDiagnosticsActive
+        let totalStart = CFAbsoluteTimeGetCurrent()
         let minimumContentHeight = ceil(max(minimumHeight, 0) + (textContainerInset.height * 2))
         guard let textLayoutManager else { return minimumContentHeight }
 
@@ -61,6 +153,7 @@ extension NativeTextView {
         // Anchor: ensure the last fragment is laid out (also gives a max-Y fallback
         // in case `enumerateTextSegments` misses the trailing extra-line fragment).
         var fragmentMaxY: CGFloat = 0
+        let fragmentStart = CFAbsoluteTimeGetCurrent()
         textLayoutManager.enumerateTextLayoutFragments(
             from: documentEnd,
             options: [.reverse, .ensuresLayout, .ensuresExtraLineFragment]
@@ -68,11 +161,15 @@ extension NativeTextView {
             fragmentMaxY = fragment.layoutFragmentFrame.maxY
             return false
         }
+        let fragmentMS = (CFAbsoluteTimeGetCurrent() - fragmentStart) * 1_000
 
         // End-segment maxY = authoritative document height in TextKit 2.
         let segmentRange = NSTextRange(location: documentEnd)
+        let ensureStart = CFAbsoluteTimeGetCurrent()
         textLayoutManager.ensureLayout(for: segmentRange)
+        let ensureMS = (CFAbsoluteTimeGetCurrent() - ensureStart) * 1_000
         var segmentMaxY: CGFloat = 0
+        let segmentStart = CFAbsoluteTimeGetCurrent()
         textLayoutManager.enumerateTextSegments(
             in: segmentRange,
             type: .standard,
@@ -81,10 +178,18 @@ extension NativeTextView {
             segmentMaxY = max(segmentMaxY, rect.maxY)
             return true
         }
+        let segmentMS = (CFAbsoluteTimeGetCurrent() - segmentStart) * 1_000
 
         let rawHeight = max(segmentMaxY, fragmentMaxY)
         let measuredHeight = ceil(rawHeight + (textContainerInset.height * 2))
-        return max(measuredHeight, minimumContentHeight)
+        let resolved = max(measuredHeight, minimumContentHeight)
+        let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+        if diagnosticsActive || totalMS > 20 {
+            markdownEditorLogger.debug(
+                "Source paste content height measured. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), fragmentMS=\(fragmentMS, privacy: .public), ensureMS=\(ensureMS, privacy: .public), segmentMS=\(segmentMS, privacy: .public), textLength=\(self.currentTextLength(), privacy: .public), fragmentMaxY=\(fragmentMaxY, privacy: .public), segmentMaxY=\(segmentMaxY, privacy: .public), resolved=\(resolved, privacy: .public)"
+            )
+        }
+        return resolved
     }
 
     func applyManagedFrameSize(width: CGFloat) {
@@ -189,14 +294,23 @@ extension NativeTextView {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
+        let before = enclosingScrollView?.contentView.bounds.origin
         if suppressAutoRevealOnce || isAutoRevealTemporarilySuppressed {
             markdownEditorLogger.debug(
-                "Auto reveal suppressed. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), scrollY=\(self.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public)"
+                "Auto reveal suppressed. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), scroll=\(before.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
             )
             suppressAutoRevealOnce = false
             return
         }
         super.scrollRangeToVisible(range)
+        let after = enclosingScrollView?.contentView.bounds.origin
+        if let before,
+           let after,
+           (abs(before.x - after.x) > 0.5 || abs(before.y - after.y) > 0.5 || self.activePointerScrollLockOrigin != nil) {
+            markdownEditorLogger.debug(
+                "Auto reveal applied. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), before=\(self.formatDebugPoint(before), privacy: .public), after=\(self.formatDebugPoint(after), privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
+            )
+        }
     }
 
     private var isAutoRevealTemporarilySuppressed: Bool {
@@ -214,6 +328,16 @@ extension NativeTextView {
     ) {
         DispatchQueue.main.async { [weak self] in
             self?.revealSelectionInVisibleRect(policy: policy, reason: reason)
+        }
+    }
+
+    func scheduleRevealCharacterRangeInVisibleRect(
+        _ range: NSRange,
+        policy: MarkdownCaretRevealPolicy,
+        reason: String
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.revealCharacterRangeInVisibleRect(range, policy: policy, reason: reason)
         }
     }
 
@@ -583,12 +707,34 @@ extension NativeTextView {
     /// Force TextKit 2 to lay out all fragments within the current visible rect.
     func ensureVisibleLayout() {
         guard let tlm = textLayoutManager else { return }
+        let diagnosticsActive = isSourcePasteDiagnosticsActive
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        if diagnosticsActive {
+            markSourcePasteDiagnostics("ensureVisibleLayout.begin")
+        }
         let fullRange = NSRange(location: 0, length: (string as NSString).length)
         if let visibleRange = layoutBridge?.visibleCharacterRange(in: visibleRect),
            NSIntersectionRange(visibleRange, fullRange).length > 0 {
+            let ensureStart = CFAbsoluteTimeGetCurrent()
             layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
+            let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+            if diagnosticsActive || totalMS > 20 || activePointerScrollLockOrigin != nil {
+                markdownEditorLogger.debug(
+                    "Source paste ensure visible layout. active=\(diagnosticsActive, privacy: .public), pointerLock=\((self.activePointerScrollLockOrigin != nil), privacy: .public), branch=visibleRange, totalMS=\(totalMS, privacy: .public), ensureMS=\((CFAbsoluteTimeGetCurrent() - ensureStart) * 1_000, privacy: .public), visibleRange=(\(visibleRange.location, privacy: .public), \(visibleRange.length, privacy: .public)), fullLength=\(fullRange.length, privacy: .public)"
+                )
+            }
         } else {
+            let viewportStart = CFAbsoluteTimeGetCurrent()
             tlm.textViewportLayoutController.layoutViewport()
+            let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+            if diagnosticsActive || totalMS > 20 || activePointerScrollLockOrigin != nil {
+                markdownEditorLogger.debug(
+                    "Source paste ensure visible layout. active=\(diagnosticsActive, privacy: .public), pointerLock=\((self.activePointerScrollLockOrigin != nil), privacy: .public), branch=layoutViewport, totalMS=\(totalMS, privacy: .public), viewportMS=\((CFAbsoluteTimeGetCurrent() - viewportStart) * 1_000, privacy: .public), fullLength=\(fullRange.length, privacy: .public)"
+                )
+            }
+        }
+        if diagnosticsActive {
+            markSourcePasteDiagnostics("ensureVisibleLayout.end")
         }
     }
 }

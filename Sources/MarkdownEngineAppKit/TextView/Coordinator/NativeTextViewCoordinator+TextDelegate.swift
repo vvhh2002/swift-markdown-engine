@@ -40,6 +40,23 @@ extension NativeTextViewCoordinator {
 
     public func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
+        let diagnosticsTextView = tv as? NativeTextView
+        let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
+        let diagnosticsStart = CFAbsoluteTimeGetCurrent()
+        if diagnosticsActive {
+            diagnosticsTextView?.markSourcePasteDiagnostics("textDidChange.begin")
+        }
+        defer {
+            let totalMS = (CFAbsoluteTimeGetCurrent() - diagnosticsStart) * 1_000
+            if diagnosticsActive || totalMS > 20 {
+                markdownEditorLogger.debug(
+                    "Source paste textDidChange end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(tv.selectedRange().location, privacy: .public), \(tv.selectedRange().length, privacy: .public))"
+                )
+                if diagnosticsActive {
+                    diagnosticsTextView?.markSourcePasteDiagnostics("textDidChange.end")
+                }
+            }
+        }
         if isProgrammaticEdit {
             let rawSelection = tv.selectedRange()
             let fullLength = (tv.string as NSString).length
@@ -48,6 +65,14 @@ extension NativeTextViewCoordinator {
             pendingEditedRange = nil
             (tv as? NativeTextView)?.invalidateLineNumberRuler()
             return
+        }
+        let preservesWYSIWYGPasteFastPath = configuration.editingMode == .wysiwyg
+            && wysiwygPasteImmediateSelectionFastPathIsActive()
+            && displayState?.display == tv.string
+        sourcePasteSelectionFastPathUntil = nil
+        if !preservesWYSIWYGPasteFastPath {
+            wysiwygPasteSelectionFastPathUntil = nil
+            wysiwygPasteImmediateSelectionFastPathUntil = nil
         }
         let wtActive = isWritingToolsActive
         if configuration.editingMode == .wysiwyg,
@@ -286,6 +311,25 @@ extension NativeTextViewCoordinator {
 
     public func textViewDidChangeSelection(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
+        let diagnosticsTextView = tv as? NativeTextView
+        let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
+        let diagnosticsStart = CFAbsoluteTimeGetCurrent()
+        if diagnosticsActive {
+            diagnosticsTextView?.markSourcePasteDiagnostics("selectionDidChange.begin")
+        }
+        defer {
+            let totalMS = (CFAbsoluteTimeGetCurrent() - diagnosticsStart) * 1_000
+            if diagnosticsActive || totalMS > 20 {
+                let selRange = tv.selectedRange()
+                let currentEventType = NSApplication.shared.currentEvent?.type
+                markdownEditorLogger.debug(
+                    "Source paste selectionDidChange end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public))"
+                )
+                if diagnosticsActive {
+                    diagnosticsTextView?.markSourcePasteDiagnostics("selectionDidChange.end")
+                }
+            }
+        }
         if isWritingToolsActive { return }
         let selRange = tv.selectedRange()
         if configuration.editingMode == .wysiwyg,
@@ -295,15 +339,56 @@ extension NativeTextViewCoordinator {
             )
         }
         if isProgrammaticEdit { return }
+        let currentEventType = NSApplication.shared.currentEvent?.type
+        if let nativeTextView = tv as? NativeTextView,
+           let topSelection = nativeTextView.activeInitialWYSIWYGTopLockSelection {
+            if currentEventType == .scrollWheel || isInteractiveSelectionEvent(currentEventType) {
+                nativeTextView.clearInitialWYSIWYGTopLock(reason: "selectionUserInput", expectedDeadline: nil)
+            } else if selRange != topSelection {
+                isProgrammaticEdit = true
+                tv.setSelectedRange(topSelection)
+                isProgrammaticEdit = false
+                selectionEntryOrigin = .programmatic
+                previousCaretLocation = topSelection.location
+                activeTokenIndices = []
+                previousActiveTokenIndices = []
+                if let currentDisplayState = displayState,
+                   currentDisplayState.mode == .wysiwyg,
+                   currentDisplayState.display == tv.string,
+                   editorSession.state.sourceText == currentDisplayState.storage {
+                    editorSession.replacePresentationState(
+                        displayState: currentDisplayState,
+                        activeTokenIndices: [],
+                        selectedStorageRange: currentDisplayState.storageRange(forDisplayRange: topSelection)
+                    )
+                }
+                _ = nativeTextView.restoreInitialWYSIWYGTopBoundsChangeIfNeeded(currentEvent: NSApplication.shared.currentEvent)
+                markdownEditorLogger.debug(
+                    "Initial WYSIWYG selection restored. from=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), to=(\(topSelection.location, privacy: .public), \(topSelection.length, privacy: .public)), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public)"
+                )
+                return
+            }
+        }
         if tv.hasMarkedText() {
             previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
             return
         }
-        let currentEventType = NSApplication.shared.currentEvent?.type
         if currentEventType == .keyDown {
             selectionEntryOrigin = .keyboard
         } else if currentEventType == .leftMouseDown || currentEventType == .leftMouseUp {
             selectionEntryOrigin = .pointer
+        }
+        logWYSIWYGSelectionMappingDebug(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        )
+        if handleWYSIWYGNonInteractiveSelectionIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
+            return
         }
         if normalizeSourcePreviewSelectionIfNeeded(
             textView: tv,
@@ -320,6 +405,40 @@ extension NativeTextViewCoordinator {
             isImageEmbedActive = false
             isWikiLinkActive = false
             onInlineSelectionChange?(nil)
+            return
+        }
+        if useSourcePasteSelectionFastPathIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
+            return
+        }
+        if useWYSIWYGPasteSelectionFastPathIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
+            return
+        }
+        if handleWYSIWYGFullDisplaySelectionIfNeeded(
+            textView: tv,
+            selection: selRange
+        ) {
+            return
+        }
+        if handleWYSIWYGPointerSelectionFastPathIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
+            return
+        }
+        if handleWYSIWYGKeyboardSelectionFastPathIfNeeded(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType
+        ) {
             return
         }
 
@@ -523,6 +642,538 @@ extension NativeTextViewCoordinator {
         publishRenderedElementBoxesDebug(from: tv, reason: "selection")
     }
 
+    private func sourcePasteSelectionFastPathRemainingMilliseconds(now: Date = Date()) -> Double? {
+        guard let deadline = sourcePasteSelectionFastPathUntil else {
+            return nil
+        }
+        let remaining = deadline.timeIntervalSince(now)
+        guard remaining > 0 else {
+            sourcePasteSelectionFastPathUntil = nil
+            return nil
+        }
+        return remaining * 1_000
+    }
+
+    private func useSourcePasteSelectionFastPathIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard configuration.editingMode != .wysiwyg else { return false }
+        guard eventType == .leftMouseDown || eventType == .leftMouseUp else { return false }
+        guard let remainingMS = sourcePasteSelectionFastPathRemainingMilliseconds() else { return false }
+
+        let textLength = (textView.string as NSString).length
+        guard textLength >= 8_000,
+              selection.location != NSNotFound else {
+            return false
+        }
+
+        let safeLocation = min(max(0, selection.location), textLength)
+        let safeLength = min(max(0, selection.length), max(0, textLength - safeLocation))
+        let safeSelection = NSRange(location: safeLocation, length: safeLength)
+        previousCaretLocation = safeSelection.location
+        scheduleSourcePasteSelectionFastPathRefresh(
+            textView: textView,
+            selection: safeSelection,
+            remainingMS: remainingMS
+        )
+        return true
+    }
+
+    private func scheduleSourcePasteSelectionFastPathRefresh(
+        textView: NSTextView,
+        selection: NSRange,
+        remainingMS: Double
+    ) {
+        sourcePasteSelectionFastPathGeneration += 1
+        let generation = sourcePasteSelectionFastPathGeneration
+        let textSnapshot = textView.string
+        selectionDerivedWorkGeneration += 1
+        selectionDerivedWorkTask?.cancel()
+        markdownEditorLogger.debug(
+            "Source paste selection fast path. remainingMS=\(remainingMS, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), textLength=\((textSnapshot as NSString).length, privacy: .public)"
+        )
+
+        DispatchQueue.main.async { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  generation == self.sourcePasteSelectionFastPathGeneration,
+                  textView.string == textSnapshot else {
+                return
+            }
+
+            let textLength = (textSnapshot as NSString).length
+            let currentSelection = textView.selectedRange()
+            guard currentSelection.location != NSNotFound else { return }
+            let safeLocation = min(max(0, currentSelection.location), textLength)
+            let safeLength = min(max(0, currentSelection.length), max(0, textLength - safeLocation))
+            let safeSelection = NSRange(location: safeLocation, length: safeLength)
+            self.previousCaretLocation = safeSelection.location
+            self.onSelectionRangeChange?(safeSelection)
+
+            guard self.editorSession.state.sourceText == textSnapshot else { return }
+            let parsed = MarkdownDocumentQuery.snapshot(for: self.editorSession.state.parsedDocument)
+            self.scheduleSelectionDerivedWork(
+                textView: textView,
+                sourceText: textSnapshot,
+                displayState: nil,
+                selection: EditorSelection(storageRange: safeSelection, displayRange: safeSelection),
+                parsed: parsed,
+                activeTokenIndices: self.activeTokenIndices,
+                includeInlineSelection: false,
+                imageEmbedPreviewIsAllowed: false,
+                refreshCodeBlockSelections: false
+            )
+        }
+    }
+
+    func armWYSIWYGPasteSelectionFastPath(
+        textView: NSTextView,
+        replacementLength: Int,
+        lineBreakCount: Int
+    ) {
+        guard configuration.editingMode == .wysiwyg else { return }
+        wysiwygPasteSelectionFastPathUntil = Date().addingTimeInterval(30.0)
+        wysiwygPasteImmediateSelectionFastPathUntil = Date().addingTimeInterval(2.0)
+        wysiwygPasteSelectionFastPathGeneration += 1
+        selectionDerivedWorkGeneration += 1
+        selectionDerivedWorkTask?.cancel()
+        (textView as? NativeTextView)?.suppressPointerStaticClickCorrectionUntil = Date().addingTimeInterval(30.0)
+        markdownEditorLogger.debug(
+            "WYSIWYG paste selection fast path armed. replacementLength=\(replacementLength, privacy: .public), lineBreaks=\(lineBreakCount, privacy: .public), displayLength=\((textView.string as NSString).length, privacy: .public)"
+        )
+    }
+
+    private func wysiwygPasteSelectionFastPathRemainingMilliseconds(now: Date = Date()) -> Double? {
+        guard let deadline = wysiwygPasteSelectionFastPathUntil else {
+            return nil
+        }
+        let remaining = deadline.timeIntervalSince(now)
+        guard remaining > 0 else {
+            wysiwygPasteSelectionFastPathUntil = nil
+            wysiwygPasteImmediateSelectionFastPathUntil = nil
+            return nil
+        }
+        return remaining * 1_000
+    }
+
+    private func wysiwygPasteImmediateSelectionFastPathIsActive(now: Date = Date()) -> Bool {
+        guard let deadline = wysiwygPasteImmediateSelectionFastPathUntil else {
+            return false
+        }
+        if deadline.timeIntervalSince(now) > 0 {
+            return true
+        }
+        wysiwygPasteImmediateSelectionFastPathUntil = nil
+        return false
+    }
+
+    private func useWYSIWYGPasteSelectionFastPathIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg else { return false }
+        guard let remainingMS = wysiwygPasteSelectionFastPathRemainingMilliseconds() else { return false }
+        let isPointerSelection = eventType == .leftMouseDown || eventType == .leftMouseUp
+        guard isPointerSelection || wysiwygPasteImmediateSelectionFastPathIsActive() else { return false }
+        guard let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        guard displayLength >= 8_000,
+              selection.location != NSNotFound else {
+            return false
+        }
+
+        let safeLocation = min(max(0, selection.location), displayLength)
+        let safeLength = min(max(0, selection.length), max(0, displayLength - safeLocation))
+        let safeDisplaySelection = NSRange(location: safeLocation, length: safeLength)
+        let sourceSelection = currentDisplayState.storageRange(forDisplayRange: safeDisplaySelection)
+        previousCaretLocation = safeDisplaySelection.location
+        scheduleWYSIWYGPasteSelectionFastPathRefresh(
+            textView: textView,
+            displayState: currentDisplayState,
+            displaySelection: safeDisplaySelection,
+            storageSelection: sourceSelection,
+            remainingMS: remainingMS
+        )
+        return true
+    }
+
+    private func scheduleWYSIWYGPasteSelectionFastPathRefresh(
+        textView: NSTextView,
+        displayState: MarkdownDisplayState,
+        displaySelection: NSRange,
+        storageSelection: NSRange,
+        remainingMS: Double
+    ) {
+        wysiwygPasteSelectionFastPathGeneration += 1
+        let generation = wysiwygPasteSelectionFastPathGeneration
+        let displaySnapshot = textView.string
+        let sourceSnapshot = displayState.storage
+        selectionDerivedWorkGeneration += 1
+        selectionDerivedWorkTask?.cancel()
+        markdownEditorLogger.debug(
+            "WYSIWYG paste selection fast path. remainingMS=\(remainingMS, privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), storageSelection=(\(storageSelection.location, privacy: .public), \(storageSelection.length, privacy: .public)), displayLength=\((displaySnapshot as NSString).length, privacy: .public)"
+        )
+
+        DispatchQueue.main.async { [weak self, weak textView, displayState] in
+            guard let self,
+                  let textView,
+                  generation == self.wysiwygPasteSelectionFastPathGeneration,
+                  textView.string == displaySnapshot,
+                  self.editorSession.state.sourceText == sourceSnapshot else {
+                return
+            }
+
+            let displayLength = (displaySnapshot as NSString).length
+            let currentSelection = textView.selectedRange()
+            guard currentSelection.location != NSNotFound else { return }
+            let safeLocation = min(max(0, currentSelection.location), displayLength)
+            let safeLength = min(max(0, currentSelection.length), max(0, displayLength - safeLocation))
+            let safeDisplaySelection = NSRange(location: safeLocation, length: safeLength)
+            let safeStorageSelection = displayState.storageRange(forDisplayRange: safeDisplaySelection)
+            self.previousCaretLocation = safeDisplaySelection.location
+            self.onSelectionRangeChange?(safeStorageSelection)
+
+            let parsed = MarkdownDocumentQuery.snapshot(for: self.editorSession.state.parsedDocument)
+            self.scheduleSelectionDerivedWork(
+                textView: textView,
+                sourceText: sourceSnapshot,
+                displayState: displayState,
+                selection: EditorSelection(
+                    storageRange: safeStorageSelection,
+                    displayRange: safeDisplaySelection
+                ),
+                parsed: parsed,
+                activeTokenIndices: self.activeTokenIndices,
+                includeInlineSelection: false,
+                imageEmbedPreviewIsAllowed: false,
+                refreshCodeBlockSelections: false
+            )
+        }
+    }
+
+    private func handleWYSIWYGFullDisplaySelectionIfNeeded(
+        textView: NSTextView,
+        selection: NSRange
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              selection.location != NSNotFound,
+              selection.length > 0,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        guard displayLength > 0,
+              selection.location == 0,
+              selection.length >= displayLength else {
+            return false
+        }
+
+        let displaySelection = NSRange(location: 0, length: displayLength)
+        let storageSelection = currentDisplayState.storageRange(forDisplayRange: displaySelection)
+        previousCaretLocation = displayLength
+        onSelectionRangeChange?(storageSelection)
+        scheduleSelectionDerivedWork(
+            textView: textView,
+            sourceText: currentDisplayState.storage,
+            displayState: currentDisplayState,
+            selection: EditorSelection(
+                storageRange: storageSelection,
+                displayRange: displaySelection
+            ),
+            parsed: MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument),
+            activeTokenIndices: activeTokenIndices,
+            includeInlineSelection: false,
+            imageEmbedPreviewIsAllowed: false,
+            refreshCodeBlockSelections: false
+        )
+        return true
+    }
+
+    private func logWYSIWYGSelectionMappingDebug(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) {
+        guard configuration.editingMode == .wysiwyg,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              textView.string.contains("```") || currentDisplayState.display.contains("```") else {
+            return
+        }
+        let displayLength = (textView.string as NSString).length
+        let safeLocation = min(max(0, selection.location), displayLength)
+        let safeLength = min(max(0, selection.length), max(0, displayLength - safeLocation))
+        let displaySelection = NSRange(location: safeLocation, length: safeLength)
+        let storageSelection = currentDisplayState.storageRange(forDisplayRange: displaySelection)
+        let tokenSummary = debugTokenSummary(
+            containing: storageSelection.location,
+            in: MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        )
+        markdownEditorLogger.debug(
+            "WYSIWYG selection mapping. event=\(String(describing: eventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(eventType), privacy: .public), entryOrigin=\(String(describing: self.selectionEntryOrigin), privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), storageSelection=(\(storageSelection.location, privacy: .public), \(storageSelection.length, privacy: .public)), textLength=\(displayLength, privacy: .public), stateDisplayLength=\((currentDisplayState.display as NSString).length, privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public), stateActiveTokens=\(currentDisplayState.activeTokenIndices.count, privacy: .public), stateSourceRevealTokens=\(currentDisplayState.sourceRevealTokenIndices.count, privacy: .public), displayMatchesTextView=\(currentDisplayState.display == textView.string, privacy: .public), sourceMatchesSession=\(self.editorSession.state.sourceText == currentDisplayState.storage, privacy: .public), token=\(tokenSummary, privacy: .public)"
+        )
+    }
+
+    func selectionEventRawValue(_ eventType: NSEvent.EventType?) -> Int {
+        guard let eventType else { return -1 }
+        return Int(eventType.rawValue)
+    }
+
+    private func isInteractiveSelectionEvent(_ eventType: NSEvent.EventType?) -> Bool {
+        guard let eventType else { return false }
+        switch eventType {
+        case .keyDown,
+             .leftMouseDown,
+             .leftMouseUp,
+             .leftMouseDragged,
+             .rightMouseDown,
+             .rightMouseUp,
+             .rightMouseDragged,
+             .otherMouseDown,
+             .otherMouseUp,
+             .otherMouseDragged:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func debugTokenSummary(containing storageLocation: Int, in parsed: ParsedDocument) -> String {
+        let clampedLocation = max(0, storageLocation)
+        guard let match = parsed.tokens.enumerated().first(where: { _, token in
+            let tokenEnd = NSMaxRange(token.range)
+            return clampedLocation >= token.range.location
+                && clampedLocation <= tokenEnd
+        }) else {
+            return "nil@\(clampedLocation)"
+        }
+        let token = match.element
+        return "\(match.offset):\(String(describing: token.kind)) range=\(token.range.location),\(token.range.length) content=\(token.contentRange.location),\(token.contentRange.length)"
+    }
+
+    private func selectionTouchesSourceRevealNode(_ selection: NSRange, parsed: ParsedDocument) -> Bool {
+        let location = max(0, selection.location)
+        return parsed.markup.descendants(includingSelf: true).contains { node in
+            guard node.isSourceRevealWhenActive else { return false }
+            let range = node.range
+            return location >= range.location && location < NSMaxRange(range)
+        }
+    }
+
+    private func handleWYSIWYGNonInteractiveSelectionIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard !isInteractiveSelectionEvent(eventType),
+              selectionEntryOrigin == .programmatic,
+              configuration.editingMode == .wysiwyg,
+              selection.location != NSNotFound,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string,
+              editorSession.state.sourceText == currentDisplayState.storage else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let safeLocation = min(max(0, selection.location), displayLength)
+        let safeLength = min(max(0, selection.length), max(0, displayLength - safeLocation))
+        let displaySelection = NSRange(location: safeLocation, length: safeLength)
+        let storageSelection = currentDisplayState.storageRange(forDisplayRange: displaySelection)
+        let visibleTokenIndices = currentDisplayState.activeTokenIndices
+            .union(currentDisplayState.sourceRevealTokenIndices)
+        let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        if !(textView is NativeTextView) {
+            guard currentDisplayState.activeTokenIndices.isEmpty,
+                  currentDisplayState.sourceRevealTokenIndices.isEmpty,
+                  !selectionTouchesSourceRevealNode(storageSelection, parsed: parsed) else {
+                return false
+            }
+        }
+
+        activeTokenIndices = visibleTokenIndices
+        previousActiveTokenIndices = visibleTokenIndices
+        previousCaretLocation = displaySelection.location
+        updateAutocorrectSettings(
+            textView,
+            caretLocation: storageSelection.location,
+            codeTokens: parsed.codeTokens,
+            latexTokens: parsed.latexTokens + parsed.blockLatexTokens,
+            allTokens: parsed.tokens
+        )
+        editorSession.replacePresentationState(
+            displayState: currentDisplayState,
+            activeTokenIndices: visibleTokenIndices,
+            selectedStorageRange: storageSelection
+        )
+        selectionDerivedWorkGeneration += 1
+        selectionDerivedWorkTask?.cancel()
+        markdownEditorLogger.debug(
+            "WYSIWYG noninteractive selection fast path. event=\(String(describing: eventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(eventType), privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), storageSelection=(\(storageSelection.location, privacy: .public), \(storageSelection.length, privacy: .public)), visibleTokens=\(visibleTokenIndices.count, privacy: .public), skippedCallback=true, skippedRestyle=true, skippedReveal=true, displayLength=\(displayLength, privacy: .public)"
+        )
+        return true
+    }
+
+    private func handleWYSIWYGPointerSelectionFastPathIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        let isPointerEvent = eventType == .leftMouseDown || eventType == .leftMouseUp
+        guard eventType != .keyDown,
+              isPointerEvent || selectionEntryOrigin == .pointer else { return false }
+        guard configuration.editingMode == .wysiwyg,
+              selection.location != NSNotFound,
+              selection.length == 0,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string,
+              editorSession.state.sourceText == currentDisplayState.storage else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let safeLocation = min(max(0, selection.location), displayLength)
+        let displaySelection = NSRange(location: safeLocation, length: 0)
+        guard currentDisplayState.sourcePreviewSegment(containingDisplayLocation: displaySelection.location) == nil else {
+            return false
+        }
+
+        let storageSelection = currentDisplayState.storageRange(forDisplayRange: displaySelection)
+        guard storageSelection.length == 0 else { return false }
+
+        let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        guard pointerSelectionCanUseWYSIWYGFastPath(
+            displaySelection: displaySelection,
+            displayState: currentDisplayState,
+            parsed: parsed
+        ) else {
+            return false
+        }
+
+        let preservedActiveTokenIndices = currentDisplayState.activeTokenIndices
+            .union(currentDisplayState.sourceRevealTokenIndices)
+        activeTokenIndices = preservedActiveTokenIndices
+        previousCaretLocation = displaySelection.location
+        updateAutocorrectSettings(
+            textView,
+            caretLocation: storageSelection.location,
+            codeTokens: parsed.codeTokens,
+            latexTokens: parsed.latexTokens + parsed.blockLatexTokens,
+            allTokens: parsed.tokens
+        )
+        markdownEditorLogger.debug(
+            "WYSIWYG pointer selection fast path. displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), storageSelection=(\(storageSelection.location, privacy: .public), \(storageSelection.length, privacy: .public)), visibleTokens=\(currentDisplayState.activeTokenIndices.count + currentDisplayState.sourceRevealTokenIndices.count, privacy: .public), displayLength=\(displayLength, privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "WYSIWYG pointer selection fast path. displaySelection=(\(displaySelection.location), \(displaySelection.length)), storageSelection=(\(storageSelection.location), \(storageSelection.length)), visibleTokens=\(currentDisplayState.activeTokenIndices.count + currentDisplayState.sourceRevealTokenIndices.count), displayLength=\(displayLength)"
+        )
+        scheduleSelectionDerivedWork(
+            textView: textView,
+            sourceText: currentDisplayState.storage,
+            displayState: currentDisplayState,
+            selection: EditorSelection(
+                storageRange: storageSelection,
+                displayRange: displaySelection
+            ),
+            parsed: parsed,
+            activeTokenIndices: preservedActiveTokenIndices,
+            includeInlineSelection: false,
+            imageEmbedPreviewIsAllowed: false,
+            refreshCodeBlockSelections: false
+        )
+        return true
+    }
+
+    private func pointerSelectionCanUseWYSIWYGFastPath(
+        displaySelection: NSRange,
+        displayState: MarkdownDisplayState,
+        parsed: ParsedDocument
+    ) -> Bool {
+        let visibleTokenIndices = displayState.activeTokenIndices.union(displayState.sourceRevealTokenIndices)
+        guard !visibleTokenIndices.isEmpty else { return true }
+
+        for tokenIndex in visibleTokenIndices {
+            guard parsed.tokens.indices.contains(tokenIndex),
+                  let displayRange = displayState.mergedDisplayRange(
+                    intersectingStorageRange: parsed.tokens[tokenIndex].range
+                  ) else {
+                continue
+            }
+            if displaySelection.location >= displayRange.location,
+               displaySelection.location <= NSMaxRange(displayRange) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func handleWYSIWYGKeyboardSelectionFastPathIfNeeded(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?
+    ) -> Bool {
+        guard eventType == .keyDown,
+              configuration.editingMode == .wysiwyg,
+              selection.location != NSNotFound,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string,
+              editorSession.state.sourceText == currentDisplayState.storage else {
+            return false
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let safeLocation = min(max(0, selection.location), displayLength)
+        let safeLength = min(max(0, selection.length), max(0, displayLength - safeLocation))
+        let displaySelection = NSRange(location: safeLocation, length: safeLength)
+        guard currentDisplayState.sourcePreviewSegment(containingDisplayLocation: displaySelection.location) == nil else {
+            return false
+        }
+
+        let storageSelection = currentDisplayState.storageRange(forDisplayRange: displaySelection)
+        guard displaySelection.length > 0 || storageSelection.length == 0 else {
+            return false
+        }
+
+        let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        previousCaretLocation = displaySelection.location
+        updateAutocorrectSettings(
+            textView,
+            caretLocation: storageSelection.location,
+            codeTokens: parsed.codeTokens,
+            latexTokens: parsed.latexTokens + parsed.blockLatexTokens,
+            allTokens: parsed.tokens
+        )
+        scheduleSelectionDerivedWork(
+            textView: textView,
+            sourceText: currentDisplayState.storage,
+            displayState: currentDisplayState,
+            selection: EditorSelection(
+                storageRange: storageSelection,
+                displayRange: displaySelection
+            ),
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices,
+            includeInlineSelection: false,
+            imageEmbedPreviewIsAllowed: false,
+            refreshCodeBlockSelections: false
+        )
+        return true
+    }
+
     private func activateTableSourceRevealForKeyboardSelectionIfNeeded(
         textView: NSTextView,
         sourceSelection: NSRange,
@@ -610,6 +1261,22 @@ extension NativeTextViewCoordinator {
                 textView,
                 touchedDisplayRange: affectedCharRange
             )
+        }
+        if configuration.editingMode == .source,
+           let nativeTextView = textView as? NativeTextView,
+           let sourcePasteContext = nativeTextView.pendingSourcePasteFastPath,
+           sourcePasteContext.matches(affectedRange: affectedCharRange, replacementString: replacementString) {
+            nativeTextView.pendingSourcePasteFastPath = nil
+            pendingPreEditActiveTokenIndices = nil
+            pendingEditedRange = nil
+            if applySourcePasteFastPathEdit(
+                textView: textView,
+                affectedDisplayRange: affectedCharRange,
+                replacement: replacementString ?? "",
+                context: sourcePasteContext
+            ) {
+                return false
+            }
         }
         let sourceText = styleSourceText(for: textView.string)
         let parsed = parsedDocument(for: sourceText)
@@ -1190,11 +1857,38 @@ extension NativeTextViewCoordinator {
         }
 
         selectionEntryOrigin = .keyboard
+        let targetSourceSelection = NSRange(location: targetLocation, length: 0)
+        if let fastDisplaySelection = wysiwygKeyboardMovementDisplaySelectionIfSafe(
+            targetSourceSelection,
+            currentDisplaySelection: displaySelection,
+            displayState: currentState
+        ) {
+            textView.setSelectedRange(fastDisplaySelection)
+            previousCaretLocation = fastDisplaySelection.location
+            return true
+        }
         return applyWYSIWYGSourceSelection(
-            NSRange(location: targetLocation, length: 0),
+            targetSourceSelection,
             entryOrigin: .keyboard,
             to: textView
         )
+    }
+
+    private func wysiwygKeyboardMovementDisplaySelectionIfSafe(
+        _ sourceSelection: NSRange,
+        currentDisplaySelection: NSRange,
+        displayState: MarkdownDisplayState
+    ) -> NSRange? {
+        let displaySelection = displayState.displayRange(forStorageRange: sourceSelection)
+        let displayLength = (displayState.display as NSString).length
+        let safeSelection = clampedCommandRange(displaySelection, inLength: displayLength)
+        guard safeSelection != currentDisplaySelection else {
+            return nil
+        }
+        guard displayState.sourcePreviewSegment(containingDisplayLocation: safeSelection.location) == nil else {
+            return nil
+        }
+        return safeSelection
     }
 
     private func sourceLineRange(containing location: Int, in text: NSString) -> NSRange {
@@ -1229,6 +1923,7 @@ extension NativeTextViewCoordinator {
             return true
         }
         if commandSelector == #selector(NSText.selectAll(_:)) {
+            selectionEntryOrigin = .explicitCommand
             let displayLength = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: 0, length: displayLength))
             return true

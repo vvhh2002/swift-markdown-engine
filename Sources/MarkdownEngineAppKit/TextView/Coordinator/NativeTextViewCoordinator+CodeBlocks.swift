@@ -15,6 +15,7 @@ import MarkdownEngineCore
 
 extension NativeTextViewCoordinator {
     func updateCodeBlockSelection(textView: NSTextView, tokens: [MarkdownToken]? = nil) {
+        let start = CFAbsoluteTimeGetCurrent()
         guard let textContainer = textView.textContainer else {
             onCodeBlockSelectionChange?([])
             return
@@ -30,12 +31,13 @@ extension NativeTextViewCoordinator {
         }
 
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
+        let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect)
 
         // One-shot viewport layout per document; individual offscreen rect queries
         // still ensure their target ranges when needed.
         if !didEnsureLayoutForCurrentDocument, let tlm = textView.textLayoutManager {
             let fullRange = NSRange(location: 0, length: textView.textStorage?.length ?? (textView.string as NSString).length)
-            if let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect),
+            if let visibleRange,
                NSIntersectionRange(visibleRange, fullRange).length > 0 {
                 layoutBridge?.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
             } else {
@@ -44,11 +46,19 @@ extension NativeTextViewCoordinator {
             didEnsureLayoutForCurrentDocument = true
         }
 
-        let selections: [CodeBlockSelection] = cachedCodeBlockTokens.compactMap { originalIndex, token in
+        let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+        let candidates = cachedCodeBlockTokens.compactMap { originalIndex, token -> (Int, MarkdownToken, NSRange)? in
             guard !activeTokenIndices.contains(originalIndex) else { return nil }
-            let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
             let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
                 ?? token.range
+            if let visibleRange,
+               NSIntersectionRange(displayRange, visibleRange).length == 0 {
+                return nil
+            }
+            return (originalIndex, token, displayRange)
+        }
+
+        let selections: [CodeBlockSelection] = candidates.compactMap { originalIndex, token, displayRange in
             guard var boundingRect = textView.viewRect(forCharacterRange: displayRange, using: layoutBridge) else { return nil }
 
             boundingRect.origin.x = textView.textContainerOrigin.x - scrollOffset.x
@@ -67,5 +77,13 @@ extension NativeTextViewCoordinator {
         }
 
         onCodeBlockSelectionChange?(selections)
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+        if elapsedMS > 8 || cachedCodeBlockTokens.count > 100 {
+            let visibleLocation = visibleRange?.location ?? NSNotFound
+            let visibleLength = visibleRange?.length ?? 0
+            markdownEditorLogger.debug(
+                "Code block overlay refresh. elapsedMS=\(elapsedMS, privacy: .public), totalCodeBlocks=\(self.cachedCodeBlockTokens.count, privacy: .public), visibleCandidates=\(candidates.count, privacy: .public), selections=\(selections.count, privacy: .public), visibleRange=(\(visibleLocation, privacy: .public), \(visibleLength, privacy: .public))"
+            )
+        }
     }
 }

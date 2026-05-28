@@ -77,6 +77,14 @@ public struct MarkdownEditorTheme: Sendable {
     /// ``findMatchHighlight``.
     public var findCurrentMatchHighlight: NSColor
 
+    // MARK: Canvas
+
+    /// Background color for editor-owned AppKit surfaces such as line-number
+    /// gutters. The host SwiftUI view may also paint this color behind the
+    /// editor, but AppKit ruler views need an explicit fill to avoid exposing
+    /// scroll-view internals.
+    public var editorBackground: NSColor
+
     // MARK: LaTeX rendering
 
     /// Foreground color used when rendering LaTeX formulas in light mode.
@@ -112,6 +120,7 @@ public struct MarkdownEditorTheme: Sendable {
         tableHeaderFontWeight: CGFloat = 0.4,
         findMatchHighlight: NSColor = .systemYellow,
         findCurrentMatchHighlight: NSColor = .systemYellow,
+        editorBackground: NSColor = .textBackgroundColor,
         latexLightModeText: NSColor = .black,
         latexDarkModeText: NSColor = .white,
         strikethroughColor: NSColor = .labelColor
@@ -135,6 +144,7 @@ public struct MarkdownEditorTheme: Sendable {
         self.tableHeaderFontWeight = tableHeaderFontWeight
         self.findMatchHighlight = findMatchHighlight
         self.findCurrentMatchHighlight = findCurrentMatchHighlight
+        self.editorBackground = editorBackground
         self.latexLightModeText = latexLightModeText
         self.latexDarkModeText = latexDarkModeText
         self.strikethroughColor = strikethroughColor

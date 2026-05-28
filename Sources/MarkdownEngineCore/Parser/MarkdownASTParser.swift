@@ -246,26 +246,30 @@ enum MarkdownASTParser {
     ) -> [MarkdownMarkupNode] {
         let excludedNodes = codeNodes + yamlFrontMatterNodes + blockLatexNodes
         var nodes = excludedNodes
-        nodes.append(contentsOf: tableNodes(
+        var nodeRanges = nodes.map(\.range)
+        let tables = tableNodes(
             in: text,
             lines: lines,
             excludedNodes: excludedNodes,
             inlineNodes: inlineNodes,
             sourceMap: sourceMap
-        ))
+        )
+        nodes.append(contentsOf: tables)
+        nodeRanges.append(contentsOf: tables.map(\.range))
 
         var index = 0
         while index < lines.count {
-            if rangeOverlaps(lines[index].contentRange, nodes.map(\.range)) {
+            if rangeOverlaps(lines[index].contentRange, nodeRanges) {
                 index += 1
                 continue
             }
 
-            if let end = listRunEnd(startingAt: index, lines: lines, occupiedRanges: nodes.map(\.range)),
+            if let end = listRunEnd(startingAt: index, lines: lines, occupiedRanges: nodeRanges),
                end > index {
                 let run = Array(lines[index..<end])
                 if let list = listNode(from: run, in: text, inlineNodes: inlineNodes, sourceMap: sourceMap) {
                     nodes.append(list)
+                    nodeRanges.append(list.range)
                 }
                 index = end
                 continue
@@ -276,8 +280,8 @@ enum MarkdownASTParser {
 
         index = 0
         while index + 1 < lines.count {
-            if rangeOverlaps(lines[index].contentRange, nodes.map(\.range))
-                || rangeOverlaps(lines[index + 1].contentRange, nodes.map(\.range)) {
+            if rangeOverlaps(lines[index].contentRange, nodeRanges)
+                || rangeOverlaps(lines[index + 1].contentRange, nodeRanges) {
                 index += 1
                 continue
             }
@@ -288,43 +292,50 @@ enum MarkdownASTParser {
                 sourceMap: sourceMap
             ) {
                 nodes.append(heading)
+                nodeRanges.append(heading.range)
                 index += 2
                 continue
             }
             index += 1
         }
 
-        nodes.append(contentsOf: htmlBlockNodes(
+        let htmlBlocks = htmlBlockNodes(
             lines: lines,
             excludedNodes: nodes,
             inlineNodes: inlineNodes,
             sourceMap: sourceMap
-        ))
+        )
+        nodes.append(contentsOf: htmlBlocks)
+        nodeRanges.append(contentsOf: htmlBlocks.map(\.range))
 
         var activeCalloutKind: MarkdownCalloutKind?
         for line in lines {
-            if rangeOverlaps(line.contentRange, nodes.map(\.range)) {
+            if rangeOverlaps(line.contentRange, nodeRanges) {
                 activeCalloutKind = nil
                 continue
             }
             if let heading = headingNode(from: line, in: text, inlineNodes: inlineNodes, sourceMap: sourceMap) {
                 activeCalloutKind = nil
                 nodes.append(heading)
+                nodeRanges.append(heading.range)
                 continue
             }
             if let tocMarker = tocMarkerNode(from: line, sourceMap: sourceMap) {
                 activeCalloutKind = nil
                 nodes.append(tocMarker)
+                nodeRanges.append(tocMarker.range)
                 continue
             }
             if let pageBreak = pageBreakNode(from: line, sourceMap: sourceMap) {
                 activeCalloutKind = nil
                 nodes.append(pageBreak)
+                nodeRanges.append(pageBreak.range)
                 continue
             }
             if let thematicBreak = thematicBreakNode(from: line, in: text, sourceMap: sourceMap) {
                 activeCalloutKind = nil
                 nodes.append(thematicBreak)
+                nodeRanges.append(thematicBreak.range)
                 continue
             }
             if let blockQuote = blockQuoteNode(
@@ -340,15 +351,18 @@ enum MarkdownASTParser {
                     activeCalloutKind = nil
                 }
                 nodes.append(blockQuote)
+                nodeRanges.append(blockQuote.range)
                 continue
             }
             activeCalloutKind = nil
             if let footnote = footnoteDefinitionNode(from: line, in: text, sourceMap: sourceMap) {
                 nodes.append(footnote)
+                nodeRanges.append(footnote.range)
                 continue
             }
             if let reference = linkReferenceDefinitionNode(from: line, in: text, sourceMap: sourceMap) {
                 nodes.append(reference)
+                nodeRanges.append(reference.range)
             }
         }
 
@@ -361,11 +375,14 @@ enum MarkdownASTParser {
         inlineNodes: [MarkdownMarkupNode],
         sourceMap: MarkdownSourceMap
     ) -> [MarkdownMarkupNode] {
+        let excludedRanges = excludedNodes.map(\.range)
         var nodes: [MarkdownMarkupNode] = []
+        var nodeRanges: [NSRange] = []
         var index = 0
         while index < lines.count {
             let line = lines[index]
-            guard !rangeOverlaps(line.contentRange, excludedNodes.map(\.range) + nodes.map(\.range)),
+            guard !rangeOverlaps(line.contentRange, excludedRanges),
+                  !rangeOverlaps(line.contentRange, nodeRanges),
                   isHTMLBlockStart(line.text) else {
                 index += 1
                 continue
@@ -375,7 +392,8 @@ enum MarkdownASTParser {
             var cursor = index + 1
             while cursor < lines.count {
                 let candidate = lines[cursor]
-                guard !rangeOverlaps(candidate.contentRange, excludedNodes.map(\.range) + nodes.map(\.range)),
+                guard !rangeOverlaps(candidate.contentRange, excludedRanges),
+                      !rangeOverlaps(candidate.contentRange, nodeRanges),
                       !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     break
                 }
@@ -386,13 +404,15 @@ enum MarkdownASTParser {
             let start = lines[index].contentRange.location
             let end = NSMaxRange(lines[endIndex].contentRange)
             let range = NSRange(location: start, length: max(0, end - start))
-            nodes.append(makeNode(
+            let node = makeNode(
                 kind: .htmlBlock,
                 range: range,
                 contentRange: range,
                 children: inlineChildNodes(containedIn: range, from: inlineNodes),
                 sourceMap: sourceMap
-            ))
+            )
+            nodes.append(node)
+            nodeRanges.append(node.range)
             index = endIndex + 1
         }
         return nodes
@@ -437,16 +457,17 @@ enum MarkdownASTParser {
         excluding excludedNodes: [MarkdownMarkupNode],
         sourceMap: MarkdownSourceMap
     ) -> [MarkdownMarkupNode] {
+        let excludedRanges = excludedNodes.map(\.range)
         guard lines.count >= 2,
               let first = lines.first,
-              !rangeOverlaps(first.contentRange, excludedNodes.map(\.range)),
+              !rangeOverlaps(first.contentRange, excludedRanges),
               first.text.trimmingCharacters(in: .whitespacesAndNewlines) == "---" else {
             return []
         }
 
         for closingIndex in lines.indices.dropFirst() {
             let line = lines[closingIndex]
-            guard !rangeOverlaps(line.contentRange, excludedNodes.map(\.range)) else { break }
+            guard !rangeOverlaps(line.contentRange, excludedRanges) else { break }
             let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed == "---" || trimmed == "..." else { continue }
 
@@ -1045,13 +1066,14 @@ enum MarkdownASTParser {
     ) -> [MarkdownMarkupNode] {
         let nsText = text as NSString
         guard lines.count >= 2 else { return [] }
+        let excludedRanges = excludedNodes.map(\.range)
         var nodes: [MarkdownMarkupNode] = []
         var index = 0
         while index + 1 < lines.count {
             let header = lines[index]
             let delimiter = lines[index + 1]
-            guard !rangeOverlaps(header.contentRange, excludedNodes.map(\.range)),
-                  !rangeOverlaps(delimiter.contentRange, excludedNodes.map(\.range)),
+            guard !rangeOverlaps(header.contentRange, excludedRanges),
+                  !rangeOverlaps(delimiter.contentRange, excludedRanges),
                   isPotentialTableHeader(header.text),
                   let alignments = tableAlignments(in: delimiter.text),
                   let headerCells = splitTableCells(header.text),
@@ -1064,7 +1086,7 @@ enum MarkdownASTParser {
             var cursor = index + 2
             while cursor < lines.count {
                 let line = lines[cursor]
-                guard !rangeOverlaps(line.contentRange, excludedNodes.map(\.range)),
+                guard !rangeOverlaps(line.contentRange, excludedRanges),
                       isPotentialTableBody(line.text) else {
                     break
                 }

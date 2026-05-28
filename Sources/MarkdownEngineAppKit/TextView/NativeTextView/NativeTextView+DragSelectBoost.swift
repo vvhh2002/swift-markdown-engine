@@ -13,6 +13,7 @@ import MarkdownEngineCore
 
 private struct PointerStaticClickSelectionCorrection {
     let selectionRange: NSRange
+    let viewPoint: CGPoint
 }
 
 extension NativeTextView {
@@ -24,56 +25,96 @@ extension NativeTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let mouseDownStart = CFAbsoluteTimeGetCurrent()
         (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
         lastPointerActivationDetail = nil
         isHandlingPointerMouseDown = true
         defer { isHandlingPointerMouseDown = false }
-        ensurePointerHitTestingLayout()
-        let clickDebug = pointerClickDebugSnapshot(for: event)
+        let sourcePasteCooldownMS = sourcePastePointerCooldownRemainingMilliseconds()
+        if let sourcePasteCooldownMS {
+            markdownEditorLogger.debug(
+                "Pointer mouseDown source paste cooldown. remainingMS=\(sourcePasteCooldownMS, privacy: .public), skippingHitDiagnostics=true"
+            )
+        }
+        let layoutStart = CFAbsoluteTimeGetCurrent()
+        if sourcePasteCooldownMS == nil {
+            ensurePointerHitTestingLayout()
+        }
+        let ensureLayoutMS = (CFAbsoluteTimeGetCurrent() - layoutStart) * 1_000
+        let debugStart = CFAbsoluteTimeGetCurrent()
+        let clickDebug = pointerClickDebugSnapshot(
+            for: event,
+            includeHitTesting: sourcePasteCooldownMS == nil
+        )
+        let debugSnapshotMS = (CFAbsoluteTimeGetCurrent() - debugStart) * 1_000
         let clickScrollOrigin = pointerStaticClickScrollOrigin(for: event)
         let clickStartScreenLocation = clickScrollOrigin.map { _ in NSEvent.mouseLocation }
-        let clickSelectionCorrection = pointerStaticClickSelectionCorrection(for: event)
+        let correctionStart = CFAbsoluteTimeGetCurrent()
+        let clickSelectionCorrection = sourcePasteCooldownMS == nil
+            ? pointerStaticClickSelectionCorrection(for: event)
+            : nil
+        let correctionPreflightMS = (CFAbsoluteTimeGetCurrent() - correctionStart) * 1_000
         if clickScrollOrigin != nil {
             suppressAutoRevealOnce = true
             suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
         }
+        let preflightSelection = selectedRange()
+        markdownEditorLogger.debug(
+            "Pointer mouseDown preflight. ensureLayoutMS=\(ensureLayoutMS, privacy: .public), debugSnapshotMS=\(debugSnapshotMS, privacy: .public), correctionPreflightMS=\(correctionPreflightMS, privacy: .public), cooldownMS=\(sourcePasteCooldownMS ?? 0, privacy: .public), selection=(\(preflightSelection.location, privacy: .public), \(preflightSelection.length, privacy: .public))"
+        )
 
-        func finishPointerClickScrollPreservation() {
+        func logPointerMouseDownComplete(
+            outcome: String,
+            superMS: Double = 0,
+            correctionApplyMS: Double = 0
+        ) {
+            let totalMS = (CFAbsoluteTimeGetCurrent() - mouseDownStart) * 1_000
+            markdownEditorLogger.debug(
+                "Pointer mouseDown complete. outcome=\(outcome, privacy: .public), totalMS=\(totalMS, privacy: .public), ensureLayoutMS=\(ensureLayoutMS, privacy: .public), debugSnapshotMS=\(debugSnapshotMS, privacy: .public), correctionPreflightMS=\(correctionPreflightMS, privacy: .public), superMS=\(superMS, privacy: .public), correctionApplyMS=\(correctionApplyMS, privacy: .public), cooldownMS=\(sourcePasteCooldownMS ?? 0, privacy: .public)"
+            )
+        }
+
+        func finishPointerClickScrollPreservation(armMomentumSuppression: Bool = true) {
             guard clickScrollOrigin != nil else { return }
             suppressAutoRevealOnce = false
             restorePointerStaticClickScrollPosition(
                 to: clickScrollOrigin,
-                startScreenLocation: clickStartScreenLocation
+                startScreenLocation: clickStartScreenLocation,
+                armMomentumSuppression: armMomentumSuppression
             )
         }
 
         if let toggled = toggleTaskCheckboxIfHit(event: event), toggled {
             finishPointerClickScrollPreservation()
+            logPointerMouseDownComplete(outcome: "taskCheckbox")
             publishPointerClickDebug(clickDebug, outcome: "taskCheckbox")
             return
         }
         if activateWYSIWYGInlineSourceStartIfHit(event: event) {
-            finishPointerClickScrollPreservation()
+            logPointerMouseDownComplete(outcome: "inlineSourceStart")
             publishPointerClickDebug(clickDebug, outcome: "inlineSourceStart")
             return
         }
         if consumeWYSIWYGTrailingBlankClickIfHit(event: event) {
-            finishPointerClickScrollPreservation()
+            finishPointerClickScrollPreservation(armMomentumSuppression: false)
+            logPointerMouseDownComplete(outcome: "trailingBlank")
             publishPointerClickDebug(clickDebug, outcome: "trailingBlank")
             return
         }
         if consumeWYSIWYGInvisibleTextClickIfHit(event: event) {
-            finishPointerClickScrollPreservation()
+            finishPointerClickScrollPreservation(armMomentumSuppression: false)
+            logPointerMouseDownComplete(outcome: "invisibleText")
             publishPointerClickDebug(clickDebug, outcome: "invisibleText")
             return
         }
         if activateWYSIWYGCodeBlockIfHit(event: event) {
-            finishPointerClickScrollPreservation()
+            logPointerMouseDownComplete(outcome: "sourceBlock")
             publishPointerClickDebug(clickDebug, outcome: "sourceBlock")
             return
         }
         if remapClickInParagraphSpacing(event: event) {
-            finishPointerClickScrollPreservation()
+            finishPointerClickScrollPreservation(armMomentumSuppression: false)
+            logPointerMouseDownComplete(outcome: "paragraphSpacingRemap")
             publishPointerClickDebug(clickDebug, outcome: "paragraphSpacingRemap")
             return
         }
@@ -88,15 +129,27 @@ extension NativeTextView {
             finishPointerClickScrollPreservation()
         }
 
+        let superStart = CFAbsoluteTimeGetCurrent()
+        let correctionMutationRevision = pointerMouseDownMutationRevision
         super.mouseDown(with: event)
+        let superMS = (CFAbsoluteTimeGetCurrent() - superStart) * 1_000
+        let correctionApplyStart = CFAbsoluteTimeGetCurrent()
         let correctedSelection = applyPointerStaticClickSelectionCorrection(
             clickSelectionCorrection,
-            startScreenLocation: clickStartScreenLocation
+            startScreenLocation: clickStartScreenLocation,
+            mutationRevision: correctionMutationRevision
         )
-        publishPointerClickDebug(clickDebug, outcome: correctedSelection ? "superCorrected" : "super")
+        let correctionApplyMS = (CFAbsoluteTimeGetCurrent() - correctionApplyStart) * 1_000
+        let outcome = correctedSelection ? "superCorrected" : "super"
+        logPointerMouseDownComplete(
+            outcome: outcome,
+            superMS: superMS,
+            correctionApplyMS: correctionApplyMS
+        )
+        publishPointerClickDebug(clickDebug, outcome: outcome)
     }
 
-    private func pointerClickDebugSnapshot(for event: NSEvent) -> String {
+    private func pointerClickDebugSnapshot(for event: NSEvent, includeHitTesting: Bool = true) -> String {
         let beforeSelection = selectedRange()
         let windowPoint = event.locationInWindow
         let localPoint = pointerContentPoint(forWindowPoint: windowPoint)
@@ -121,7 +174,7 @@ extension NativeTextView {
         let viewportHitIndex: Int
         let contentCaretIndex: Int
         let viewportCaretIndex: Int
-        if let layoutBridge, let textContainer {
+        if includeHitTesting, let layoutBridge, let textContainer {
             contentHitIndex = layoutBridge.characterIndex(
                 for: contentPoint,
                 in: textContainer,
@@ -147,6 +200,18 @@ extension NativeTextView {
         }
 
         return "Pointer click: window=\(formatDebugPoint(windowPoint)) local=\(formatDebugPoint(localPoint)) clip=\(clipBoundsPoint.map(formatDebugPoint) ?? "nil") viewport=\(viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(contentPoint)) viewportContent=\(viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(scrollOffset)) contentHitIndex=\(contentHitIndex) contentCaretIndex=\(contentCaretIndex) contentFraction=\(formatDebugNumber(fraction)) viewportHitIndex=\(viewportHitIndex) viewportCaretIndex=\(viewportCaretIndex) viewportFraction=\(formatDebugNumber(viewportFraction)) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
+    }
+
+    private func sourcePastePointerCooldownRemainingMilliseconds(now: Date = Date()) -> Double? {
+        guard let deadline = suppressPointerStaticClickCorrectionUntil else {
+            return nil
+        }
+        let remaining = deadline.timeIntervalSince(now)
+        guard remaining > 0 else {
+            suppressPointerStaticClickCorrectionUntil = nil
+            return nil
+        }
+        return remaining * 1_000
     }
 
     func ensurePointerHitTestingLayout() {
@@ -185,15 +250,30 @@ extension NativeTextView {
             in: textContainer,
             fractionOfDistanceBetweenInsertionPoints: &fraction
         )
-        let index = hitIndex == NSNotFound
-            ? layoutBridge.characterIndex(at: contentPoint)
-            : hitIndex
+        let caretIndex = layoutBridge.characterIndex(at: contentPoint)
+        let index = hitIndex == NSNotFound ? caretIndex : hitIndex
+        if configuration.editingMode == .wysiwyg,
+           string.contains("```") || (delegate as? NativeTextViewCoordinator)?.displayState?.display.contains("```") == true {
+            let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
+            markdownEditorLogger.debug(
+                "Pointer static click hit-test. window=\(self.formatDebugPoint(windowPoint), privacy: .public), local=\(self.formatDebugPoint(viewPoint), privacy: .public), container=\(self.formatDebugPoint(contentPoint), privacy: .public), scroll=\(self.formatDebugPoint(scrollOffset), privacy: .public), fractionHit=\(hitIndex, privacy: .public), caretHit=\(caretIndex ?? NSNotFound, privacy: .public), chosen=\(index ?? NSNotFound, privacy: .public), fraction=\(self.formatDebugNumber(fraction), privacy: .public), textLength=\((self.string as NSString).length, privacy: .public), revision=\(self.pointerMouseDownMutationRevision, privacy: .public)"
+            )
+            markdownEditorUITestLog(
+                "Pointer static click hit-test. window=\(self.formatDebugPoint(windowPoint)), local=\(self.formatDebugPoint(viewPoint)), container=\(self.formatDebugPoint(contentPoint)), scroll=\(self.formatDebugPoint(scrollOffset)), fractionHit=\(hitIndex), caretHit=\(caretIndex ?? NSNotFound), chosen=\(index ?? NSNotFound), fraction=\(self.formatDebugNumber(fraction)), textLength=\((self.string as NSString).length), revision=\(self.pointerMouseDownMutationRevision)"
+            )
+        }
         guard let index else { return nil }
         let length = (string as NSString).length
         return min(max(0, index), length)
     }
 
     private func pointerStaticClickSelectionCorrection(for event: NSEvent) -> PointerStaticClickSelectionCorrection? {
+        if let remainingMS = sourcePastePointerCooldownRemainingMilliseconds() {
+            markdownEditorLogger.debug(
+                "Pointer static click correction skipped. reason=sourcePasteCooldown, remainingMS=\(remainingMS, privacy: .public)"
+            )
+            return nil
+        }
         let disallowedModifiers = event.modifierFlags.intersection([.shift, .command, .option, .control])
         guard event.clickCount == 1,
               disallowedModifiers.isEmpty,
@@ -202,15 +282,25 @@ extension NativeTextView {
               !shouldDeferPointerStaticClickSelectionCorrection(at: index) else {
             return nil
         }
-        return PointerStaticClickSelectionCorrection(selectionRange: NSRange(location: index, length: 0))
+        return PointerStaticClickSelectionCorrection(
+            selectionRange: NSRange(location: index, length: 0),
+            viewPoint: pointerContentPoint(forWindowPoint: event.locationInWindow)
+        )
     }
 
     private func applyPointerStaticClickSelectionCorrection(
         _ correction: PointerStaticClickSelectionCorrection?,
-        startScreenLocation: NSPoint?
+        startScreenLocation: NSPoint?,
+        mutationRevision: Int
     ) -> Bool {
         guard let correction,
               !hasMarkedText() else {
+            return false
+        }
+        guard pointerMouseDownMutationRevision == mutationRevision else {
+            markdownEditorLogger.debug(
+                "Pointer static click correction skipped. reason=displayMutationDuringMouseDown, target=\(correction.selectionRange.location, privacy: .public), revisionBefore=\(mutationRevision, privacy: .public), revisionAfter=\(self.pointerMouseDownMutationRevision, privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public))"
+            )
             return false
         }
         if let startScreenLocation,
@@ -222,13 +312,41 @@ extension NativeTextView {
               currentRange.location != correction.selectionRange.location else {
             return false
         }
+        if shouldKeepAppKitPointerSelection(currentRange, insteadOf: correction) {
+            return false
+        }
         suppressAutoRevealOnce = true
         suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
         setSelectedRange(correction.selectionRange)
+        refreshInsertionPointAfterPointerSelectionCorrection(
+            from: currentRange,
+            to: correction.selectionRange
+        )
         markdownEditorLogger.debug(
             "Pointer static click selection corrected. from=\(currentRange.location, privacy: .public), to=\(correction.selectionRange.location, privacy: .public)"
         )
         return true
+    }
+
+    private func shouldKeepAppKitPointerSelection(
+        _ currentRange: NSRange,
+        insteadOf correction: PointerStaticClickSelectionCorrection
+    ) -> Bool {
+        let indexDelta = abs(currentRange.location - correction.selectionRange.location)
+        // This correction is only for TextKit's small collapsed-caret off-by-one cases.
+        // Source-reveal geometry can make caret rects and hit indices disagree by whole blocks.
+        let correctionLimit = 2
+        guard indexDelta <= correctionLimit else {
+            markdownEditorLogger.debug(
+                "Pointer static click correction skipped. reason=indexDeltaTooLarge, selected=(\(currentRange.location, privacy: .public), \(currentRange.length, privacy: .public)), target=(\(correction.selectionRange.location, privacy: .public), \(correction.selectionRange.length, privacy: .public)), delta=\(indexDelta, privacy: .public), limit=\(correctionLimit, privacy: .public), click=\(self.formatDebugPoint(correction.viewPoint), privacy: .public)"
+            )
+            markdownEditorUITestLog(
+                "Pointer static click correction skipped. reason=indexDeltaTooLarge, selected=(\(currentRange.location), \(currentRange.length)), target=(\(correction.selectionRange.location), \(correction.selectionRange.length)), delta=\(indexDelta), limit=\(correctionLimit), click=\(formatDebugPoint(correction.viewPoint))"
+            )
+            return true
+        }
+
+        return false
     }
 
     private func shouldDeferPointerStaticClickSelectionCorrection(at index: Int) -> Bool {
@@ -257,7 +375,8 @@ extension NativeTextView {
 
     func restorePointerStaticClickScrollPosition(
         to origin: NSPoint?,
-        startScreenLocation: NSPoint?
+        startScreenLocation: NSPoint?,
+        armMomentumSuppression: Bool = true
     ) {
         guard let origin,
               let startScreenLocation,
@@ -265,11 +384,20 @@ extension NativeTextView {
               pointerMovementSince(startScreenLocation) <= configuration.dragSelection.movementThreshold else {
             return
         }
+        let restoreIssuedAt = Date()
+        if armMomentumSuppression {
+            beginPostClickMomentumScrollSuppression(
+                origin: origin,
+                duration: 0.9,
+                reason: "staticClick"
+            )
+        }
         restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
         for delay in [0, 16, 50, 120] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak scrollView] in
                 guard let self,
                       let scrollView,
+                      !self.didReceiveScrollWheel(since: restoreIssuedAt),
                       self.pointerMovementSince(startScreenLocation) <= self.configuration.dragSelection.movementThreshold else {
                     return
                 }
@@ -280,6 +408,10 @@ extension NativeTextView {
 
     func preservePointerScrollDuringMutation<T>(
         reason: String,
+        anchorBeforeRange: NSRange? = nil,
+        anchorAfterRange: (() -> NSRange?)? = nil,
+        maxAnchorDelta: CGFloat? = nil,
+        flushLayoutAfterRestore: Bool = true,
         _ mutation: () -> T
     ) -> T {
         guard isHandlingPointerMouseDown,
@@ -288,26 +420,107 @@ extension NativeTextView {
         }
 
         let origin = scrollView.contentView.bounds.origin
-        let lockDeadline = Date().addingTimeInterval(0.24)
-        pointerScrollLockOrigin = origin
-        pointerScrollLockUntil = lockDeadline
+        let beforeAnchorRect = anchorBeforeRange.flatMap {
+            viewRect(forCharacterRange: $0, using: layoutBridge)
+        }
+        let initialLockDeadline = Date().addingTimeInterval(0.35)
+        pointerMouseDownMutationRevision &+= 1
+        let initialOrigin = clampedPointerScrollOrigin(origin, in: scrollView)
+        pointerScrollLockOrigin = initialOrigin
+        pointerScrollLockUntil = initialLockDeadline
+        beginPostClickMomentumScrollSuppression(
+            origin: initialOrigin,
+            duration: 1.0,
+            reason: reason
+        )
         suppressAutoRevealOnce = true
-        suppressAutoRevealUntil = lockDeadline
+        suppressAutoRevealUntil = initialLockDeadline
+        markdownEditorLogger.debug(
+            "Pointer mutation scroll lock begin. reason=\(reason, privacy: .public), revision=\(self.pointerMouseDownMutationRevision, privacy: .public), origin=\(self.formatDebugPoint(origin), privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), textLength=\((self.string as NSString).length, privacy: .public)"
+        )
+        markdownEditorLogger.debug(
+            "Pointer layout snapshot. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).beforeMutation", ranges: anchorBeforeRange.map { [("anchorBefore", $0)] } ?? []), privacy: .public)"
+        )
         let result = mutation()
+        let afterAnchorRange = anchorAfterRange?()
+        if afterAnchorRange != nil {
+            markdownEditorLogger.debug(
+                "Pointer layout snapshot. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).afterMutationBeforeAnchorFlush", ranges: afterAnchorRange.map { [("anchorAfter", $0)] } ?? []), privacy: .public)"
+            )
+            flushPointerMutationVisibleLayout(reason: "\(reason).anchorPreflight", in: scrollView)
+            restorePointerStaticClickScrollPosition(to: initialOrigin, in: scrollView)
+        }
+        markdownEditorLogger.debug(
+            "Pointer layout snapshot. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).afterMutationBeforeRestore", ranges: afterAnchorRange.map { [("anchorAfter", $0)] } ?? []), privacy: .public)"
+        )
+        let lockDeadline = Date().addingTimeInterval(0.35)
+        var lockOrigin = initialOrigin
+        let afterAnchorRect = afterAnchorRange.flatMap {
+            viewRect(forCharacterRange: $0, using: layoutBridge)
+        }
+        if let beforeAnchorRect,
+           let afterAnchorRect {
+            let deltaY = afterAnchorRect.minY - beforeAnchorRect.minY
+            let maxPlausibleDelta = maxAnchorDelta ?? max(scrollView.contentView.bounds.height * 0.5, 160)
+            if deltaY.isFinite,
+               abs(deltaY) > 0.5,
+               abs(deltaY) <= maxPlausibleDelta {
+                lockOrigin.y += deltaY
+            }
+            markdownEditorLogger.debug(
+                "Pointer mutation scroll anchor range. reason=\(reason, privacy: .public), beforeRange=(\(anchorBeforeRange?.location ?? NSNotFound, privacy: .public), \(anchorBeforeRange?.length ?? 0, privacy: .public)), afterRange=(\(afterAnchorRange?.location ?? NSNotFound, privacy: .public), \(afterAnchorRange?.length ?? 0, privacy: .public)), beforeRect=\(self.formatDebugRect(beforeAnchorRect), privacy: .public), afterRect=\(self.formatDebugRect(afterAnchorRect), privacy: .public), deltaY=\(deltaY, privacy: .public), maxDelta=\(maxPlausibleDelta, privacy: .public), applied=\(abs(deltaY) > 0.5 && abs(deltaY) <= maxPlausibleDelta, privacy: .public), adjustedOrigin=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
+            )
+        }
+        let unclampedLockOrigin = lockOrigin
+        lockOrigin = clampedPointerScrollOrigin(lockOrigin, in: scrollView)
+        if !isSameScrollOrigin(unclampedLockOrigin, lockOrigin) {
+            markdownEditorLogger.debug(
+                "Pointer mutation scroll origin clamped. reason=\(reason, privacy: .public), before=\(self.formatDebugPoint(unclampedLockOrigin), privacy: .public), after=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
+            )
+        }
+        pointerScrollLockOrigin = lockOrigin
+        pointerScrollLockUntil = lockDeadline
+        beginPostClickMomentumScrollSuppression(
+            origin: lockOrigin,
+            duration: 1.0,
+            reason: reason
+        )
+        suppressAutoRevealUntil = lockDeadline
         let afterMutation = scrollView.contentView.bounds.origin
         markdownEditorLogger.debug(
-            "Pointer mutation scroll anchor. reason=\(reason, privacy: .public), before=\(self.formatDebugPoint(origin), privacy: .public), afterMutation=\(self.formatDebugPoint(afterMutation), privacy: .public)"
+            "Pointer mutation scroll anchor. reason=\(reason, privacy: .public), before=\(self.formatDebugPoint(origin), privacy: .public), target=\(self.formatDebugPoint(lockOrigin), privacy: .public), afterMutation=\(self.formatDebugPoint(afterMutation), privacy: .public)"
         )
-        restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+        restorePointerStaticClickScrollPosition(to: lockOrigin, in: scrollView)
+        if flushLayoutAfterRestore {
+            flushPointerMutationVisibleLayout(reason: reason, in: scrollView)
+            restorePointerStaticClickScrollPosition(to: lockOrigin, in: scrollView)
+        } else {
+            markdownEditorLogger.debug(
+                "Pointer mutation visible layout flush deferred. reason=\(reason, privacy: .public), target=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
+            )
+        }
         for delay in [0, 16, 50, 120, 220] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak scrollView] in
                 guard let self,
-                      let scrollView,
-                      let activeOrigin = self.activePointerScrollLockOrigin,
-                      self.isSameScrollOrigin(activeOrigin, origin) else {
+                      let scrollView else {
                     return
                 }
-                self.restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+                let current = scrollView.contentView.bounds.origin
+                guard let activeOrigin = self.activePointerScrollLockOrigin,
+                      self.isSameScrollOrigin(activeOrigin, lockOrigin) else {
+                    markdownEditorLogger.debug(
+                        "Pointer mutation scroll lock skipped. reason=\(reason, privacy: .public), delayMS=\(delay, privacy: .public), current=\(self.formatDebugPoint(current), privacy: .public), target=\(self.formatDebugPoint(lockOrigin), privacy: .public), activeOrigin=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
+                    )
+                    return
+                }
+                markdownEditorLogger.debug(
+                    "Pointer mutation scroll lock tick. reason=\(reason, privacy: .public), delayMS=\(delay, privacy: .public), current=\(self.formatDebugPoint(current), privacy: .public), target=\(self.formatDebugPoint(lockOrigin), privacy: .public)"
+                )
+                self.restorePointerStaticClickScrollPosition(to: lockOrigin, in: scrollView)
+                if flushLayoutAfterRestore && (delay == 0 || delay == 16) {
+                    self.flushPointerMutationVisibleLayout(reason: "\(reason)-tick-\(delay)", in: scrollView)
+                    self.restorePointerStaticClickScrollPosition(to: lockOrigin, in: scrollView)
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(260)) { [weak self] in
@@ -315,10 +528,180 @@ extension NativeTextView {
                   self.pointerScrollLockUntil == lockDeadline else {
                 return
             }
+            markdownEditorLogger.debug(
+                "Pointer mutation scroll lock end. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(lockOrigin), privacy: .public), current=\(self.enclosingScrollView.map { self.formatDebugPoint($0.contentView.bounds.origin) } ?? "nil", privacy: .public)"
+            )
             self.pointerScrollLockOrigin = nil
             self.pointerScrollLockUntil = nil
         }
         return result
+    }
+
+    func restorePostClickSuppressedBoundsChangeIfNeeded(currentEvent event: NSEvent?) -> Bool {
+        guard let suppressUntil = suppressPostClickMomentumScrollUntil,
+              let origin = suppressPostClickMomentumScrollOrigin,
+              Date() < suppressUntil,
+              let scrollView = enclosingScrollView else {
+            return false
+        }
+
+        if let event, event.type == .scrollWheel {
+            if isExplicitUserScrollDuringPostClickSuppression(event) {
+                clearPostClickMomentumScrollSuppression(reason: "explicitUserScroll")
+                recordUserScrollWheelEvent(event)
+                return false
+            }
+            let shouldSuppress = isProtectedPostClickScrollStart(event) || isPostClickMomentumCandidate(event)
+            if !shouldSuppress && isFreshUserScrollStart(event) {
+                clearPostClickMomentumScrollSuppression(reason: "freshScrollStart")
+                recordUserScrollWheelEvent(event)
+                return false
+            }
+            guard shouldSuppress else {
+                return false
+            }
+        }
+
+        let before = scrollView.contentView.bounds.origin
+        guard abs(before.x - origin.x) > 0.5 || abs(before.y - origin.y) > 0.5 else {
+            return false
+        }
+
+        scrollView.contentView.scroll(to: origin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        suppressPostClickMomentumScrollUntil = Date().addingTimeInterval(0.35)
+        suppressPostClickMomentumScrollOrigin = origin
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.35)
+        markdownEditorLogger.debug(
+            "Post-click momentum bounds restored. before=\(self.formatDebugPoint(before), privacy: .public), restored=\(self.formatDebugPoint(origin), privacy: .public), \(self.debugScrollEventDescription(event), privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public))"
+        )
+        markdownEditorUITestLog(
+            "Post-click momentum bounds restored. before=\(self.formatDebugPoint(before)), restored=\(self.formatDebugPoint(origin)), \(self.debugScrollEventDescription(event)), selected=(\(self.selectedRange().location), \(self.selectedRange().length))"
+        )
+        return true
+    }
+
+    func beginInitialWYSIWYGTopLock(
+        origin: NSPoint,
+        selection: NSRange,
+        duration: TimeInterval = 1.2,
+        reason: String
+    ) {
+        guard let scrollView = enclosingScrollView else { return }
+
+        let startedAt = Date()
+        let deadline = startedAt.addingTimeInterval(duration)
+        initialWYSIWYGTopLockOrigin = origin
+        initialWYSIWYGTopLockSelection = selection
+        initialWYSIWYGTopLockStartedAt = startedAt
+        initialWYSIWYGTopLockUntil = deadline
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = deadline
+        markdownEditorLogger.debug(
+            "Initial WYSIWYG top lock armed. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(origin), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), durationMS=\(duration * 1_000, privacy: .public)"
+        )
+        restoreInitialWYSIWYGTopPosition(to: origin, in: scrollView, reason: "\(reason)-begin", event: nil)
+
+        for delay in [0, 16, 50, 120, 260, 500, 900] where Double(delay) <= duration * 1_000 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak scrollView] in
+                guard let self,
+                      let scrollView,
+                      self.initialWYSIWYGTopLockUntil == deadline else {
+                    return
+                }
+                if self.didReceiveScrollWheel(since: startedAt) {
+                    self.clearInitialWYSIWYGTopLock(reason: "\(reason)-userScroll", expectedDeadline: deadline)
+                    return
+                }
+                guard self.activeInitialWYSIWYGTopLockOrigin != nil else { return }
+                self.restoreInitialWYSIWYGTopPosition(to: origin, in: scrollView, reason: "\(reason)-tick-\(delay)", event: NSApplication.shared.currentEvent)
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int((duration + 0.05) * 1_000))) { [weak self] in
+            self?.clearInitialWYSIWYGTopLock(reason: "\(reason)-deadline", expectedDeadline: deadline)
+        }
+    }
+
+    func restoreInitialWYSIWYGTopBoundsChangeIfNeeded(currentEvent event: NSEvent?) -> Bool {
+        guard let origin = activeInitialWYSIWYGTopLockOrigin,
+              let scrollView = enclosingScrollView else {
+            return false
+        }
+
+        if event?.type == .scrollWheel {
+            clearInitialWYSIWYGTopLock(reason: "scrollWheel", expectedDeadline: nil)
+            return false
+        }
+
+        let before = scrollView.contentView.bounds.origin
+        guard abs(before.x - origin.x) > 0.5 || abs(before.y - origin.y) > 0.5 else {
+            return false
+        }
+
+        restoreInitialWYSIWYGTopPosition(to: origin, in: scrollView, reason: "boundsDidChange", event: event)
+        return true
+    }
+
+    var activeInitialWYSIWYGTopLockSelection: NSRange? {
+        guard activeInitialWYSIWYGTopLockOrigin != nil,
+              let selection = initialWYSIWYGTopLockSelection else {
+            return nil
+        }
+        return selection
+    }
+
+    var activeInitialWYSIWYGTopLockOrigin: NSPoint? {
+        guard let origin = initialWYSIWYGTopLockOrigin,
+              let deadline = initialWYSIWYGTopLockUntil else {
+            return nil
+        }
+        guard Date() < deadline else {
+            clearInitialWYSIWYGTopLock(reason: "expired", expectedDeadline: deadline)
+            return nil
+        }
+        return origin
+    }
+
+    func clearInitialWYSIWYGTopLock(reason: String, expectedDeadline: Date?) {
+        guard initialWYSIWYGTopLockOrigin != nil || initialWYSIWYGTopLockUntil != nil else {
+            return
+        }
+        if let expectedDeadline,
+           initialWYSIWYGTopLockUntil != expectedDeadline {
+            return
+        }
+        markdownEditorLogger.debug(
+            "Initial WYSIWYG top lock cleared. reason=\(reason, privacy: .public), current=\(self.enclosingScrollView.map { self.formatDebugPoint($0.contentView.bounds.origin) } ?? "nil", privacy: .public)"
+        )
+        initialWYSIWYGTopLockOrigin = nil
+        initialWYSIWYGTopLockSelection = nil
+        initialWYSIWYGTopLockStartedAt = nil
+        initialWYSIWYGTopLockUntil = nil
+    }
+
+    private func restoreInitialWYSIWYGTopPosition(
+        to origin: NSPoint,
+        in scrollView: NSScrollView,
+        reason: String,
+        event: NSEvent?
+    ) {
+        let before = scrollView.contentView.bounds.origin
+        guard abs(before.x - origin.x) > 0.5 || abs(before.y - origin.y) > 0.5 else {
+            return
+        }
+        scrollView.contentView.scroll(to: origin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        (scrollView as? ClampedScrollView)?.clampToInsets()
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.35)
+        markdownEditorLogger.debug(
+            "Initial WYSIWYG top restored. reason=\(reason, privacy: .public), before=\(self.formatDebugPoint(before), privacy: .public), restored=\(self.formatDebugPoint(origin), privacy: .public), \(self.debugScrollEventDescription(event), privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public))"
+        )
+        markdownEditorUITestLog(
+            "Initial WYSIWYG top restored. reason=\(reason), before=\(self.formatDebugPoint(before)), restored=\(self.formatDebugPoint(origin)), \(self.debugScrollEventDescription(event)), selected=(\(self.selectedRange().location), \(self.selectedRange().length))"
+        )
     }
 
     func preserveTypingScrollDuringMutation<T>(
@@ -343,6 +726,273 @@ extension NativeTextView {
         return result
     }
 
+    func preservePointerScrollAfterConsumedStaticClick(
+        reason: String,
+        duration: TimeInterval = 0.7
+    ) {
+        guard isHandlingPointerMouseDown,
+              let scrollView = enclosingScrollView else {
+            return
+        }
+
+        let origin = scrollView.contentView.bounds.origin
+        let lockStart = Date()
+        let lockDeadline = lockStart.addingTimeInterval(duration)
+        pointerScrollLockOrigin = origin
+        pointerScrollLockUntil = lockDeadline
+        beginPostClickMomentumScrollSuppression(
+            origin: origin,
+            duration: duration,
+            reason: reason
+        )
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = lockDeadline
+        markdownEditorLogger.debug(
+            "Pointer consumed click scroll lock begin. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(origin), privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), textLength=\((self.string as NSString).length, privacy: .public)"
+        )
+        restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+
+        for delay in [0, 16, 50, 120, 220, 350, 500, 700] where Double(delay) <= duration * 1_000 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak scrollView] in
+                guard let self,
+                      let scrollView else {
+                    return
+                }
+                if self.didReceiveScrollWheel(since: lockStart) {
+                    self.clearPointerScrollLock(
+                        reason: "\(reason)-userScroll",
+                        expectedDeadline: lockDeadline
+                    )
+                    return
+                }
+                let current = scrollView.contentView.bounds.origin
+                guard let activeOrigin = self.activePointerScrollLockOrigin,
+                      self.isSameScrollOrigin(activeOrigin, origin) else {
+                    markdownEditorLogger.debug(
+                        "Pointer consumed click scroll lock skipped. reason=\(reason, privacy: .public), delayMS=\(delay, privacy: .public), current=\(self.formatDebugPoint(current), privacy: .public), target=\(self.formatDebugPoint(origin), privacy: .public), activeOrigin=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
+                    )
+                    return
+                }
+                markdownEditorLogger.debug(
+                    "Pointer consumed click scroll lock tick. reason=\(reason, privacy: .public), delayMS=\(delay, privacy: .public), current=\(self.formatDebugPoint(current), privacy: .public), target=\(self.formatDebugPoint(origin), privacy: .public)"
+                )
+                self.restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int((duration + 0.02) * 1_000))) { [weak self] in
+            self?.clearPointerScrollLock(
+                reason: "\(reason)-deadline",
+                expectedDeadline: lockDeadline
+            )
+        }
+    }
+
+    private func beginPostClickMomentumScrollSuppression(
+        origin: NSPoint,
+        duration: TimeInterval,
+        reason: String
+    ) {
+        let now = Date()
+        let deadline = now.addingTimeInterval(duration)
+        if let existingDeadline = suppressPostClickMomentumScrollUntil,
+           existingDeadline > deadline,
+           let existingOrigin = suppressPostClickMomentumScrollOrigin,
+           isSameScrollOrigin(existingOrigin, origin) {
+            if suppressPostClickMomentumScrollStartedAt == nil {
+                suppressPostClickMomentumScrollStartedAt = now
+            }
+            return
+        }
+        suppressPostClickMomentumScrollOrigin = origin
+        suppressPostClickMomentumScrollUntil = deadline
+        suppressPostClickMomentumScrollStartedAt = now
+        markdownEditorLogger.debug(
+            "Post-click momentum suppression armed. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(origin), privacy: .public), durationMS=\(duration * 1_000, privacy: .public)"
+        )
+    }
+
+    func consumePostClickMomentumScrollIfNeeded(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel,
+              let suppressUntil = suppressPostClickMomentumScrollUntil,
+              let origin = suppressPostClickMomentumScrollOrigin,
+              Date() < suppressUntil,
+              let scrollView = enclosingScrollView else {
+            return false
+        }
+
+        if isExplicitUserScrollDuringPostClickSuppression(event) {
+            clearPostClickMomentumScrollSuppression(reason: "explicitUserScroll")
+            recordUserScrollWheelEvent(event)
+            return false
+        }
+
+        let shouldSuppress = isProtectedPostClickScrollStart(event) || isPostClickMomentumCandidate(event)
+        if !shouldSuppress && isFreshUserScrollStart(event) {
+            clearPostClickMomentumScrollSuppression(reason: "freshScrollStart")
+            recordUserScrollWheelEvent(event)
+            return false
+        }
+
+        guard shouldSuppress else {
+            return false
+        }
+
+        let before = scrollView.contentView.bounds.origin
+        if abs(before.x - origin.x) > 0.5 || abs(before.y - origin.y) > 0.5 {
+            scrollView.contentView.scroll(to: origin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        suppressPostClickMomentumScrollUntil = Date().addingTimeInterval(0.35)
+        suppressPostClickMomentumScrollOrigin = origin
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.35)
+        markdownEditorLogger.debug(
+            "Post-click momentum scroll suppressed. before=\(self.formatDebugPoint(before), privacy: .public), restored=\(self.formatDebugPoint(origin), privacy: .public), \(self.debugScrollEventDescription(event), privacy: .public), selected=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public))"
+        )
+        markdownEditorUITestLog(
+            "Post-click momentum scroll suppressed. before=\(self.formatDebugPoint(before)), restored=\(self.formatDebugPoint(origin)), \(self.debugScrollEventDescription(event)), selected=(\(self.selectedRange().location), \(self.selectedRange().length))"
+        )
+        return true
+    }
+
+    func recordUserScrollWheelEvent(_ event: NSEvent) {
+        lastScrollWheelEventAt = Date()
+        clearInitialWYSIWYGTopLock(reason: "userScroll", expectedDeadline: nil)
+        clearPostClickMomentumScrollSuppression(reason: "userScroll")
+        if pointerScrollLockOrigin != nil {
+            clearPointerScrollLock(reason: "scrollWheel", expectedDeadline: nil)
+        }
+    }
+
+    func pointerScrollLockOriginForClamp(currentEvent: NSEvent?) -> NSPoint? {
+        if currentEvent?.type == .scrollWheel {
+            return nil
+        }
+        return activePointerScrollLockOrigin
+    }
+
+    private func clampedPointerScrollOrigin(_ origin: NSPoint, in scrollView: NSScrollView) -> NSPoint {
+        let minY = -scrollView.contentInsets.top
+        let maxY = max(minY, scrollableContentHeight - scrollView.contentView.bounds.height)
+        var clamped = origin
+        clamped.y = min(max(origin.y, minY), maxY)
+        return clamped
+    }
+
+    private func flushPointerMutationVisibleLayout(reason: String, in scrollView: NSScrollView) {
+        let start = CFAbsoluteTimeGetCurrent()
+        let before = scrollView.contentView.bounds.origin
+        markdownEditorLogger.debug(
+            "Pointer layout flush step. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).flush.before"), privacy: .public)"
+        )
+        layoutSubtreeIfNeeded()
+        textLayoutManager?.textViewportLayoutController.layoutViewport()
+        markdownEditorLogger.debug(
+            "Pointer layout flush step. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).flush.afterViewport"), privacy: .public)"
+        )
+        ensureVisibleLayout()
+        markdownEditorLogger.debug(
+            "Pointer layout flush step. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).flush.afterEnsureVisible"), privacy: .public)"
+        )
+        setNeedsDisplay(visibleRect)
+        displayIfNeeded()
+        scrollView.contentView.setNeedsDisplay(scrollView.contentView.bounds)
+        scrollView.contentView.displayIfNeeded()
+        layoutSubtreeIfNeeded()
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+        let after = scrollView.contentView.bounds.origin
+        markdownEditorLogger.debug(
+            "Pointer mutation visible layout flushed. reason=\(reason, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), before=\(self.formatDebugPoint(before), privacy: .public), after=\(self.formatDebugPoint(after), privacy: .public), visible=\(self.formatDebugRect(self.visibleRect), privacy: .public), textLength=\((self.string as NSString).length, privacy: .public)"
+        )
+        markdownEditorLogger.debug(
+            "Pointer layout flush step. \(self.pointerLayoutDebugSnapshot(reason: "\(reason).flush.afterDisplay"), privacy: .public)"
+        )
+    }
+
+    func pointerLayoutDebugSnapshot(reason: String, ranges: [(String, NSRange)] = []) -> String {
+        let nsText = string as NSString
+        let textLength = nsText.length
+        let scrollView = enclosingScrollView
+        let clipBounds = scrollView?.contentView.bounds ?? .zero
+        let selected = selectedRange()
+        let visible = visibleRect
+        let textContainerSize = textContainer?.size ?? .zero
+        let visibleRange = layoutBridge?.visibleCharacterRange(in: visible)
+        let topProbe = pointerVisibleProbeIndex(fraction: 0.05, in: visible)
+        let midProbe = pointerVisibleProbeIndex(fraction: 0.50, in: visible)
+        let bottomProbe = pointerVisibleProbeIndex(fraction: 0.95, in: visible)
+        let rangeSummaries = ([("selection", selected)] + ranges).map {
+            pointerRangeGeometryDebugSummary(name: $0.0, range: $0.1, scrollOrigin: clipBounds.origin)
+        }.joined(separator: ";")
+
+        return "reason=\(reason), scroll=\(formatDebugPoint(clipBounds.origin)), clip=\(formatDebugRect(clipBounds)), visible=\(formatDebugRect(visible)), frame=\(formatDebugRect(frame)), bounds=\(formatDebugRect(bounds)), containerOrigin=\(formatDebugPoint(textContainerOrigin)), containerInset=\(formatDebugSize(textContainerInset)), containerSize=\(formatDebugSize(textContainerSize)), scrollableHeight=\(formatDebugNumber(scrollableContentHeight)), baseHeight=\(formatDebugNumber(baseContentHeight)), overscroll=\(formatDebugNumber(activeBottomOverscroll)), visibleRange=\(formatDebugRange(visibleRange)), probes=(top:\(topProbe), mid:\(midProbe), bottom:\(bottomProbe)), selected=(\(selected.location), \(selected.length)), textLength=\(textLength), ranges=[\(rangeSummaries)]"
+    }
+
+    private func pointerVisibleProbeIndex(fraction: CGFloat, in visible: CGRect) -> Int {
+        guard let layoutBridge else { return NSNotFound }
+        let clampedFraction = min(max(fraction, 0), 1)
+        let viewPoint = CGPoint(
+            x: visible.midX,
+            y: visible.minY + visible.height * clampedFraction
+        )
+        let contentPoint = CGPoint(
+            x: viewPoint.x - textContainerOrigin.x,
+            y: viewPoint.y - textContainerOrigin.y
+        )
+        return layoutBridge.characterIndex(at: contentPoint) ?? NSNotFound
+    }
+
+    private func pointerRangeGeometryDebugSummary(
+        name: String,
+        range: NSRange,
+        scrollOrigin: CGPoint
+    ) -> String {
+        guard range.location != NSNotFound else {
+            return "\(name)=range=(NSNotFound,\(range.length))"
+        }
+        let queryRange = pointerGeometryQueryRange(for: range)
+        let contentRect = queryRange.flatMap { layoutBridge?.contentRect(for: $0) }
+        let documentRect = contentRect.map {
+            CGRect(
+                x: $0.origin.x + textContainerOrigin.x,
+                y: $0.origin.y + textContainerOrigin.y,
+                width: $0.width,
+                height: $0.height
+            )
+        }
+        let viewportRect = documentRect.map {
+            CGRect(
+                x: $0.origin.x - scrollOrigin.x,
+                y: $0.origin.y - scrollOrigin.y,
+                width: $0.width,
+                height: $0.height
+            )
+        }
+        let helperRect = queryRange.flatMap { viewRect(forCharacterRange: $0, using: layoutBridge) }
+        return "\(name)=range=(\(range.location),\(range.length)),query=\(formatDebugRange(queryRange)),content=\(contentRect.map(formatDebugRect) ?? "nil"),document=\(documentRect.map(formatDebugRect) ?? "nil"),viewport=\(viewportRect.map(formatDebugRect) ?? "nil"),helper=\(helperRect.map(formatDebugRect) ?? "nil")"
+    }
+
+    private func pointerGeometryQueryRange(for range: NSRange) -> NSRange? {
+        let textLength = (string as NSString).length
+        guard textLength > 0 else { return nil }
+        let location = min(max(range.location, 0), textLength - 1)
+        let length = range.length > 0 ? min(range.length, textLength - location) : 1
+        guard length > 0 else { return nil }
+        return NSRange(location: location, length: length)
+    }
+
+    func debugScrollEventDescription(_ event: NSEvent?) -> String {
+        guard let event else {
+            return "event=nil"
+        }
+        let base = "event=\(event.type), eventRaw=\(event.type.rawValue)"
+        guard event.type == .scrollWheel else {
+            return "\(base), scrollDetails=unavailable"
+        }
+        return "\(base), phase=\(debugPhaseDescription(event.phase)), momentumPhase=\(debugPhaseDescription(event.momentumPhase)), precise=\(event.hasPreciseScrollingDeltas), delta=\(formatDebugPoint(CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY))), inverted=\(event.isDirectionInvertedFromDevice)"
+    }
+
     var activePointerScrollLockOrigin: NSPoint? {
         guard let origin = pointerScrollLockOrigin,
               let deadline = pointerScrollLockUntil else {
@@ -356,6 +1006,100 @@ extension NativeTextView {
         return origin
     }
 
+    private func didReceiveScrollWheel(since date: Date) -> Bool {
+        guard let lastScrollWheelEventAt else { return false }
+        return lastScrollWheelEventAt >= date
+    }
+
+    private func isFreshUserScrollStart(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel,
+              event.momentumPhase.isEmpty else {
+            return false
+        }
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+            return true
+        }
+        return !event.hasPreciseScrollingDeltas
+    }
+
+    private func isExplicitUserScrollDuringPostClickSuppression(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel,
+              event.momentumPhase.isEmpty else {
+            return false
+        }
+        let deltaMagnitude = scrollDeltaMagnitude(event)
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+            return deltaMagnitude > 2.0
+        }
+        return deltaMagnitude >= 8.0
+    }
+
+    private func isProtectedPostClickScrollStart(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel,
+              event.hasPreciseScrollingDeltas,
+              event.momentumPhase.isEmpty,
+              event.phase.contains(.began) || event.phase.contains(.mayBegin),
+              let startedAt = suppressPostClickMomentumScrollStartedAt else {
+            return false
+        }
+        let deltaMagnitude = scrollDeltaMagnitude(event)
+        guard deltaMagnitude <= 2.0 else {
+            return false
+        }
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let recentlyScrolledBeforeClick = lastScrollWheelEventAt.map { startedAt.timeIntervalSince($0) <= 1.0 } ?? false
+        return elapsed <= (recentlyScrolledBeforeClick ? 0.9 : 0.35)
+    }
+
+    private func isPostClickMomentumCandidate(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel else {
+            return false
+        }
+        if !event.momentumPhase.isEmpty {
+            return true
+        }
+        guard scrollDeltaMagnitude(event) <= 4.0 else {
+            return false
+        }
+        if event.hasPreciseScrollingDeltas,
+           !event.phase.contains(.began),
+           !event.phase.contains(.mayBegin) {
+            return true
+        }
+        return false
+    }
+
+    private func scrollDeltaMagnitude(_ event: NSEvent) -> CGFloat {
+        max(abs(event.scrollingDeltaX), abs(event.scrollingDeltaY))
+    }
+
+    private func clearPostClickMomentumScrollSuppression(reason: String) {
+        guard suppressPostClickMomentumScrollOrigin != nil || suppressPostClickMomentumScrollUntil != nil else {
+            return
+        }
+        markdownEditorLogger.debug(
+            "Post-click momentum suppression cleared. reason=\(reason, privacy: .public), current=\(self.enclosingScrollView.map { self.formatDebugPoint($0.contentView.bounds.origin) } ?? "nil", privacy: .public)"
+        )
+        suppressPostClickMomentumScrollOrigin = nil
+        suppressPostClickMomentumScrollUntil = nil
+        suppressPostClickMomentumScrollStartedAt = nil
+    }
+
+    private func clearPointerScrollLock(reason: String, expectedDeadline: Date?) {
+        guard pointerScrollLockOrigin != nil || pointerScrollLockUntil != nil else {
+            return
+        }
+        if let expectedDeadline,
+           pointerScrollLockUntil != expectedDeadline {
+            return
+        }
+        markdownEditorLogger.debug(
+            "Pointer scroll lock cleared. reason=\(reason, privacy: .public), current=\(self.enclosingScrollView.map { self.formatDebugPoint($0.contentView.bounds.origin) } ?? "nil", privacy: .public)"
+        )
+        pointerScrollLockOrigin = nil
+        pointerScrollLockUntil = nil
+    }
+
     private func pointerMovementSince(_ startScreenLocation: NSPoint) -> CGFloat {
         let current = NSEvent.mouseLocation
         return max(abs(current.x - startScreenLocation.x), abs(current.y - startScreenLocation.y))
@@ -363,6 +1107,20 @@ extension NativeTextView {
 
     private func isSameScrollOrigin(_ lhs: NSPoint, _ rhs: NSPoint) -> Bool {
         abs(lhs.x - rhs.x) <= 0.5 && abs(lhs.y - rhs.y) <= 0.5
+    }
+
+    private func debugPhaseDescription(_ phase: NSEvent.Phase) -> String {
+        guard !phase.isEmpty else {
+            return "none"
+        }
+        var parts: [String] = []
+        if phase.contains(.began) { parts.append("began") }
+        if phase.contains(.stationary) { parts.append("stationary") }
+        if phase.contains(.changed) { parts.append("changed") }
+        if phase.contains(.ended) { parts.append("ended") }
+        if phase.contains(.cancelled) { parts.append("cancelled") }
+        if phase.contains(.mayBegin) { parts.append("mayBegin") }
+        return parts.isEmpty ? "\(phase.rawValue)" : parts.joined(separator: "|")
     }
 
     private func restorePointerStaticClickScrollPosition(to origin: NSPoint, in scrollView: NSScrollView) {
@@ -380,12 +1138,14 @@ extension NativeTextView {
     private func publishPointerClickDebug(_ snapshot: String, outcome: String) {
         guard configuration.services.bus.renderedElementBoxesDidChange != nil else {
             markdownEditorLogger.debug("\(snapshot, privacy: .public) outcome=\(outcome, privacy: .public)")
+            markdownEditorUITestLog("\(snapshot) outcome=\(outcome)")
             return
         }
         let afterSelection = selectedRange()
         let activationDetail = lastPointerActivationDetail.map { " activation=\($0)" } ?? ""
         let debug = "\(snapshot) outcome=\(outcome)\(activationDetail) afterSelection=\(afterSelection.location),\(afterSelection.length)"
         markdownEditorLogger.debug("\(debug, privacy: .public)")
+        markdownEditorUITestLog(debug)
         print("[MarkdownPointerClick] \(debug)")
         NotificationCenter.default.post(
             name: Notification.Name("MarkdownEngineAppKitPointerClickDebug"),
@@ -394,12 +1154,37 @@ extension NativeTextView {
         )
     }
 
-    private func formatDebugPoint(_ point: CGPoint) -> String {
+    func formatDebugPoint(_ point: CGPoint) -> String {
         "\(formatDebugNumber(point.x)),\(formatDebugNumber(point.y))"
     }
 
-    private func formatDebugNumber(_ value: CGFloat) -> String {
-        String(format: "%.1f", Double(value))
+    func formatDebugRect(_ rect: CGRect) -> String {
+        "\(formatDebugNumber(rect.origin.x)),\(formatDebugNumber(rect.origin.y)),\(formatDebugNumber(rect.width)),\(formatDebugNumber(rect.height))"
+    }
+
+    func formatDebugSize(_ size: CGSize) -> String {
+        "\(formatDebugNumber(size.width)),\(formatDebugNumber(size.height))"
+    }
+
+    func formatDebugRange(_ range: NSRange?) -> String {
+        guard let range else { return "nil" }
+        return "\(range.location),\(range.length)"
+    }
+
+    func formatDebugNumber(_ value: CGFloat) -> String {
+        if value.isNaN {
+            return "nan"
+        }
+        if !value.isFinite {
+            return value > 0 ? "inf" : "-inf"
+        }
+        if abs(value) >= CGFloat.greatestFiniteMagnitude / 2 {
+            return "greatest"
+        }
+        if abs(value) >= 1_000_000 {
+            return String(format: "%.1e", Double(value))
+        }
+        return String(format: "%.1f", Double(value))
     }
 
     func performDragBoostTick() {

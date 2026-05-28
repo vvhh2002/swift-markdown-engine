@@ -183,12 +183,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.font = font
         textView.baseFont = font
         textView.allowsUndo = true
-        textView.isAutomaticSpellingCorrectionEnabled = true
-        textView.isContinuousSpellCheckingEnabled = true
-        textView.isGrammarCheckingEnabled = true
-        textView.isAutomaticQuoteSubstitutionEnabled = true
-        textView.isAutomaticDataDetectionEnabled = true
-        textView.isAutomaticDashSubstitutionEnabled = false
+        configureAutomaticTextChecking(textView, editingMode: configuration.editingMode)
         textView.onPasteImage = onPasteImage
         textView.onFileDrop = onFileDrop
         textView.registerForDraggedTypes([.fileURL])
@@ -224,9 +219,28 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             textLayoutManager.textViewportLayoutController.layoutViewport()
         }
 
+        let initialScrollBefore = scrollView.contentView.bounds.origin
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
         scrollView.clampToInsets()
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        let initialScrollAfter = scrollView.contentView.bounds.origin
+        if abs(initialScrollBefore.x - initialScrollAfter.x) > 0.5
+            || abs(initialScrollBefore.y - initialScrollAfter.y) > 0.5 {
+            markdownEditorLogger.debug(
+                "Scroll command. reason=makeNSView.initialTop, before=(\(initialScrollBefore.x, privacy: .public), \(initialScrollBefore.y, privacy: .public)), after=(\(initialScrollAfter.x, privacy: .public), \(initialScrollAfter.y, privacy: .public)), textLength=\((initialState.storage as NSString).length, privacy: .public)"
+            )
+        }
+        if configuration.editingMode == .wysiwyg {
+            context.coordinator.isProgrammaticEdit = true
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            context.coordinator.isProgrammaticEdit = false
+            context.coordinator.selectionEntryOrigin = .programmatic
+            textView.beginInitialWYSIWYGTopLock(
+                origin: initialScrollAfter,
+                selection: NSRange(location: 0, length: 0),
+                reason: "makeNSView.initialWYSIWYG"
+            )
+        }
 
         context.coordinator.textView = textView
         context.coordinator.displayState = initialState
@@ -240,16 +254,41 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.recalcOverscroll(for: scrollView)
         scrollView.contentView.postsBoundsChangedNotifications = true
         var lastObservedViewportWidth = scrollView.contentView.bounds.width
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: nil) { _ in
+        var lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+        let coordinator = context.coordinator
+        coordinator.scrollViewObserverTokens.forEach(NotificationCenter.default.removeObserver(_:))
+        coordinator.scrollViewObserverTokens.removeAll(keepingCapacity: true)
+        let frameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: scrollView.contentView,
+            queue: nil
+        ) { [weak scrollView, weak textView, weak coordinator] _ in
+            guard let scrollView, let textView, let coordinator else { return }
+            let diagnosticsActive = textView.isSourcePasteDiagnosticsActive
+            let observerStart = CFAbsoluteTimeGetCurrent()
+            if diagnosticsActive {
+                textView.markSourcePasteDiagnostics("clipFrameDidChange.begin")
+            }
+            defer {
+                let totalMS = (CFAbsoluteTimeGetCurrent() - observerStart) * 1_000
+                if diagnosticsActive || totalMS > 20 {
+                    markdownEditorLogger.debug(
+                        "Source paste clip frame observer. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), viewportWidth=\(scrollView.contentView.bounds.width, privacy: .public), textFrame=(\(textView.frame.size.width, privacy: .public), \(textView.frame.size.height, privacy: .public))"
+                    )
+                    if diagnosticsActive {
+                        textView.markSourcePasteDiagnostics("clipFrameDidChange.end")
+                    }
+                }
+            }
             // Refresh code-block overlays only on real viewport width changes, not on TextKit height-only echoes during typing.
             let newWidth = scrollView.contentView.bounds.width
             if abs(newWidth - lastObservedViewportWidth) > 0.5 {
                 lastObservedViewportWidth = newWidth
                 configureTextLayout(textView, in: scrollView, configuration: textView.configuration)
                 textView.invalidateLineNumberRuler()
-                context.coordinator.didEnsureLayoutForCurrentDocument = false
-                context.coordinator.updateCodeBlockSelection(textView: textView)
-                context.coordinator.updateTableSelection(textView: textView)
+                coordinator.didEnsureLayoutForCurrentDocument = false
+                coordinator.updateCodeBlockSelection(textView: textView)
+                coordinator.updateTableSelection(textView: textView)
             }
             // Only react with overscroll recalc when the viewport itself resizes
             // (window resize). Without this guard, TextKit-induced textView frame
@@ -260,22 +299,98 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             scrollView.clampToInsets()
             textView.invalidateLineNumberRuler()
         }
-        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil) { _ in
+        coordinator.scrollViewObserverTokens.append(frameObserver)
+        let boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: nil
+        ) { [weak scrollView, weak textView, weak coordinator] _ in
+            guard let scrollView, let textView, let coordinator else { return }
+            let diagnosticsActive = textView.isSourcePasteDiagnosticsActive
+            let observerStart = CFAbsoluteTimeGetCurrent()
+            let previousOrigin = lastObservedScrollOrigin
+            let currentOrigin = scrollView.contentView.bounds.origin
+            let scrollDeltaX = currentOrigin.x - previousOrigin.x
+            let scrollDeltaY = currentOrigin.y - previousOrigin.y
+            if abs(scrollDeltaX) > 0.5 || abs(scrollDeltaY) > 0.5 {
+                if textView.restoreInitialWYSIWYGTopBoundsChangeIfNeeded(currentEvent: NSApplication.shared.currentEvent) {
+                    lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+                    return
+                }
+                if textView.restorePostClickSuppressedBoundsChangeIfNeeded(currentEvent: NSApplication.shared.currentEvent) {
+                    lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+                    return
+                }
+                let selectedRange = textView.selectedRange()
+                let scrollEventDebug = textView.debugScrollEventDescription(NSApplication.shared.currentEvent)
+                markdownEditorLogger.debug(
+                    "Scroll bounds changed. from=(\(previousOrigin.x, privacy: .public), \(previousOrigin.y, privacy: .public)), to=(\(currentOrigin.x, privacy: .public), \(currentOrigin.y, privacy: .public)), delta=(\(scrollDeltaX, privacy: .public), \(scrollDeltaY, privacy: .public)), \(scrollEventDebug, privacy: .public), selected=(\(selectedRange.location, privacy: .public), \(selectedRange.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public), activeTokens=\(coordinator.activeTokenIndices.count, privacy: .public), windowKey=\((textView.window?.isKeyWindow ?? false), privacy: .public), firstResponderIsTextView=\((textView.window?.firstResponder === textView), privacy: .public)"
+                )
+                markdownEditorUITestLog(
+                    "Scroll bounds changed. from=(\(previousOrigin.x), \(previousOrigin.y)), to=(\(currentOrigin.x), \(currentOrigin.y)), delta=(\(scrollDeltaX), \(scrollDeltaY)), \(scrollEventDebug), selected=(\(selectedRange.location), \(selectedRange.length)), textLength=\((textView.string as NSString).length), activeTokens=\(coordinator.activeTokenIndices.count), windowKey=\(textView.window?.isKeyWindow ?? false), firstResponderIsTextView=\(textView.window?.firstResponder === textView)"
+                )
+                lastObservedScrollOrigin = currentOrigin
+            }
+            if diagnosticsActive {
+                textView.markSourcePasteDiagnostics("clipBoundsDidChange.begin")
+            }
+            defer {
+                let totalMS = (CFAbsoluteTimeGetCurrent() - observerStart) * 1_000
+                if diagnosticsActive || totalMS > 20 {
+                    markdownEditorLogger.debug(
+                        "Source paste clip bounds observer. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), bounds=(\(scrollView.contentView.bounds.origin.x, privacy: .public), \(scrollView.contentView.bounds.origin.y, privacy: .public), \(scrollView.contentView.bounds.size.width, privacy: .public), \(scrollView.contentView.bounds.size.height, privacy: .public))"
+                    )
+                    if diagnosticsActive {
+                        textView.markSourcePasteDiagnostics("clipBoundsDidChange.end")
+                    }
+                }
+            }
             textView.ensureVisibleLayout()
+            if textView.activePointerScrollLockOrigin != nil {
+                markdownEditorLogger.debug(
+                    "Scroll bounds observer pointer layout after ensure. \(textView.pointerLayoutDebugSnapshot(reason: "boundsObserver.afterEnsureVisible"), privacy: .public)"
+                )
+            }
             textView.invalidateLineNumberRuler()
-            if context.coordinator.isWritingToolsActive {
-                context.coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
+            if coordinator.isWritingToolsActive {
+                coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
             }
             scrollView.clampToInsets()
-            context.coordinator.refreshActiveLinkCaretRect()
-            context.coordinator.updateCodeBlockSelection(textView: textView)
-            context.coordinator.updateTableSelection(textView: textView)
+            if textView.activePointerScrollLockOrigin != nil {
+                markdownEditorLogger.debug(
+                    "Scroll bounds observer pointer layout after clamp. \(textView.pointerLayoutDebugSnapshot(reason: "boundsObserver.afterClamp"), privacy: .public)"
+                )
+            }
+            coordinator.refreshActiveLinkCaretRect()
+            coordinator.updateCodeBlockSelection(textView: textView)
+            coordinator.updateTableSelection(textView: textView)
         }
+        coordinator.scrollViewObserverTokens.append(boundsObserver)
         return scrollView
     }
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let textView = nsView.documentView as? NSTextView else { return }
+        let updateStart = CFAbsoluteTimeGetCurrent()
+        let diagnosticsTextView = textView as? NativeTextView
+        let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
+        if diagnosticsActive {
+            diagnosticsTextView?.markSourcePasteDiagnostics("swiftUI.updateNSView.begin")
+            markdownEditorLogger.debug(
+                "Source paste updateNSView begin. documentIdChanged=\((context.coordinator.documentId != documentId), privacy: .public), textLength=\((text as NSString).length, privacy: .public), textViewLength=\((textView.string as NSString).length, privacy: .public), lastSyncedLength=\((context.coordinator.lastSyncedText as NSString).length, privacy: .public)"
+            )
+        }
+        defer {
+            let totalMS = (CFAbsoluteTimeGetCurrent() - updateStart) * 1_000
+            if diagnosticsActive || totalMS > 20 {
+                markdownEditorLogger.debug(
+                    "Source paste updateNSView end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), textLength=\((text as NSString).length, privacy: .public), textViewLength=\((textView.string as NSString).length, privacy: .public), lastSyncedLength=\((context.coordinator.lastSyncedText as NSString).length, privacy: .public)"
+                )
+                if diagnosticsActive {
+                    diagnosticsTextView?.markSourcePasteDiagnostics("swiftUI.updateNSView.end")
+                }
+            }
+        }
 
         let isNodeSwitch = context.coordinator.documentId != documentId
         let wtActive: Bool = {
@@ -340,10 +455,29 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }()
         context.coordinator.configuration = configuration
         (nsView.documentView as? NativeTextView)?.configuration = configuration
+        configureAutomaticTextChecking(textView, editingMode: configuration.editingMode)
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.insertionPointColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
         let fontChanged = (context.coordinator.fontName != fontName) || (context.coordinator.fontSize != fontSize)
+        if let pendingSourcePasteText = context.coordinator.pendingSourcePasteBindingText,
+           configuration.editingMode == .source,
+           !isNodeSwitch,
+           !fontChanged,
+           !editingModeChanged,
+           text != pendingSourcePasteText,
+           context.coordinator.lastSyncedText == pendingSourcePasteText {
+            let expectedDisplay = context.coordinator.displayState?.display ?? pendingSourcePasteText
+            if textView.string == expectedDisplay {
+                if diagnosticsActive {
+                    diagnosticsTextView?.markSourcePasteDiagnostics("swiftUI.updateNSView.skipStaleBinding")
+                    markdownEditorLogger.debug(
+                        "Source paste updateNSView skipped stale binding. bindingLength=\((text as NSString).length, privacy: .public), pendingLength=\((pendingSourcePasteText as NSString).length, privacy: .public), textViewLength=\((textView.string as NSString).length, privacy: .public)"
+                    )
+                }
+                return
+            }
+        }
         if let pendingInlineReplacement {
             if pendingInlineReplacement.documentId == documentId,
                context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
@@ -384,8 +518,15 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.resetImageEmbedState()
             // Reset scroll to top of content so the previous file's scrollY
             // doesn't leak into a (potentially shorter) new file.
+            let before = nsView.contentView.bounds.origin
             nsView.contentView.scroll(to: NSPoint(x: 0, y: -nsView.contentInsets.top))
             nsView.reflectScrolledClipView(nsView.contentView)
+            let after = nsView.contentView.bounds.origin
+            if abs(before.x - after.x) > 0.5 || abs(before.y - after.y) > 0.5 {
+                markdownEditorLogger.debug(
+                    "Scroll command. reason=updateNSView.nodeSwitchTop, before=(\(before.x, privacy: .public), \(before.y, privacy: .public)), after=(\(after.x, privacy: .public), \(after.y, privacy: .public)), documentId=\(documentId, privacy: .public), textLength=\((text as NSString).length, privacy: .public)"
+                )
+            }
             (nsView as? ClampedScrollView)?.clampToInsets()
         }
 
@@ -401,11 +542,64 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // reads the current values from the View struct.
         context.coordinator.fontName = fontName
         context.coordinator.fontSize = fontSize
+        let shouldResetInitialSelectionToTop = (isNodeSwitch || !context.coordinator.didInitialFormatting)
+            && configuration.editingMode == .wysiwyg
+            && sourceSelectionToRestore == nil
+            && !shouldCenterExternalAppend
+        if shouldResetInitialSelectionToTop {
+            context.coordinator.displayState = nil
+            if let nativeTextView = textView as? NativeTextView {
+                let topOrigin = NSPoint(x: 0, y: -nsView.contentInsets.top)
+                nsView.contentView.scroll(to: topOrigin)
+                nsView.reflectScrolledClipView(nsView.contentView)
+                (nsView as? ClampedScrollView)?.clampToInsets()
+                nativeTextView.suppressAutoRevealOnce = true
+                nativeTextView.suppressAutoRevealUntil = Date().addingTimeInterval(0.35)
+                nativeTextView.beginInitialWYSIWYGTopLock(
+                    origin: nsView.contentView.bounds.origin,
+                    selection: NSRange(location: 0, length: 0),
+                    reason: "updateNSView.initialWYSIWYG"
+                )
+            }
+            context.coordinator.isProgrammaticEdit = true
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            context.coordinator.isProgrammaticEdit = false
+            context.coordinator.selectionEntryOrigin = .programmatic
+            context.coordinator.previousCaretLocation = 0
+            context.coordinator.activeTokenIndices = []
+            context.coordinator.previousActiveTokenIndices = []
+            markdownEditorLogger.debug(
+                "Initial WYSIWYG selection reset before rebuild. documentId=\(documentId, privacy: .public), isNodeSwitch=\(isNodeSwitch, privacy: .public), textLength=\((text as NSString).length, privacy: .public)"
+            )
+        }
         context.coordinator.rebuildTextStorageAndStyle(
             textView,
             from: text,
             invalidateLayout: isNodeSwitch
         )
+        if shouldResetInitialSelectionToTop,
+           let displayState = context.coordinator.displayState {
+            let topSelection = NSRange(location: 0, length: 0)
+            context.coordinator.isProgrammaticEdit = true
+            textView.setSelectedRange(topSelection)
+            context.coordinator.isProgrammaticEdit = false
+            context.coordinator.selectionEntryOrigin = .programmatic
+            context.coordinator.previousCaretLocation = 0
+            context.coordinator.activeTokenIndices = []
+            context.coordinator.previousActiveTokenIndices = []
+            context.coordinator.syncEditorSession(
+                storageText: displayState.storage,
+                displayState: displayState,
+                displaySelection: topSelection
+            )
+            if let nativeTextView = textView as? NativeTextView {
+                nativeTextView.beginInitialWYSIWYGTopLock(
+                    origin: nsView.contentView.bounds.origin,
+                    selection: topSelection,
+                    reason: "updateNSView.initialWYSIWYGPostRebuild"
+                )
+            }
+        }
         if let sourceSelectionToRestore,
            let displayState = context.coordinator.displayState {
             let displaySelection = displayState.displayRange(forStorageRange: sourceSelectionToRestore)
@@ -494,6 +688,19 @@ private func tableActionName(for command: MarkdownTableEditCommand) -> String {
     case .alignColumnNone, .alignColumnLeft, .alignColumnCenter, .alignColumnRight:
         return "Set Table Column Alignment"
     }
+}
+
+private func configureAutomaticTextChecking(
+    _ textView: NSTextView,
+    editingMode: MarkdownEditingMode
+) {
+    let enabled = editingMode == .wysiwyg
+    textView.isAutomaticSpellingCorrectionEnabled = enabled
+    textView.isContinuousSpellCheckingEnabled = enabled
+    textView.isGrammarCheckingEnabled = enabled
+    textView.isAutomaticQuoteSubstitutionEnabled = enabled
+    textView.isAutomaticDataDetectionEnabled = enabled
+    textView.isAutomaticDashSubstitutionEnabled = false
 }
 
 private func configureTextLayout(

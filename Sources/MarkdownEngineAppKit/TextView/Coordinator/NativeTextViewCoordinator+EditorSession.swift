@@ -208,6 +208,418 @@ extension NativeTextViewCoordinator {
     }
 
     @discardableResult
+    func applySourcePasteFastPathEdit(
+        textView: NSTextView,
+        affectedDisplayRange: NSRange,
+        replacement: String,
+        context: NativeTextView.SourcePasteFastPathContext
+    ) -> Bool {
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.fastPath.begin")
+        guard configuration.editingMode == .source,
+              textView.undoManager?.isUndoing != true,
+              textView.undoManager?.isRedoing != true else {
+            (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.fastPath.rejected.modeOrUndo")
+            return false
+        }
+        let sourceSnapshotStart = CFAbsoluteTimeGetCurrent()
+        let sourceText = styleSourceText(for: textView.string)
+        let sourceSnapshotMS = (CFAbsoluteTimeGetCurrent() - sourceSnapshotStart) * 1_000
+        guard editorSession.state.sourceText == sourceText else {
+            (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.fastPath.rejected.staleSession")
+            markdownEditorLogger.debug(
+                "Source paste fast path rejected. reason=staleSession, sourceSnapshotMS=\(sourceSnapshotMS, privacy: .public), textViewLength=\((textView.string as NSString).length, privacy: .public), sessionLength=\((self.editorSession.state.sourceText as NSString).length, privacy: .public)"
+            )
+            return false
+        }
+
+        let replacementLength = (replacement as NSString).length
+        let edit = MarkdownTextEdit(
+            range: affectedDisplayRange,
+            replacement: replacement,
+            selectedRange: NSRange(location: affectedDisplayRange.location + replacementLength, length: 0)
+        )
+        let sessionStart = CFAbsoluteTimeGetCurrent()
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.session.apply.begin")
+        let result = editorSession.applySourceFastPathTextEdit(edit, source: .paste)
+        guard result.didChangeDocument || result.didChangeSelection else { return false }
+        let sessionMS = (CFAbsoluteTimeGetCurrent() - sessionStart) * 1_000
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.session.apply.end")
+
+        let nextState = result.state
+        let nextDisplay = nextState.displayState.display
+        let displayLength = (nextDisplay as NSString).length
+        let selection = clampedEditorRange(nextState.selection.displayRange, length: displayLength)
+        let insertedRange = NSRange(
+            location: min(affectedDisplayRange.location, displayLength),
+            length: min(replacementLength, max(0, displayLength - min(affectedDisplayRange.location, displayLength)))
+        )
+        let isLargeSourcePaste = context.replacementLength >= 8_000 || context.lineBreakCount >= 200
+        let shouldDeferLargeSourcePasteUI = isLargeSourcePaste && textView.enclosingScrollView != nil
+        if shouldDeferLargeSourcePasteUI, let nativeTextView = textView as? NativeTextView {
+            nativeTextView.deferSourcePasteFrameRecalc(duration: 1.5)
+        }
+
+        let applyResult = {
+            let applyStart = CFAbsoluteTimeGetCurrent()
+            self.isProgrammaticEdit = true
+            defer { self.isProgrammaticEdit = false }
+            (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.ui.apply.begin")
+
+            self.displayState = nextState.displayState
+            self.lastSyncedText = nextState.sourceText
+            if shouldDeferLargeSourcePasteUI {
+                self.scheduleDeferredSourcePasteBindingPublish(
+                    sourceText: nextState.sourceText,
+                    expectedDisplayText: nextDisplay,
+                    textView: textView,
+                    delay: 1.0
+                )
+            } else {
+                self.pendingSourcePasteBindingText = nil
+                self.text = nextState.sourceText
+            }
+            self.activeTokenIndices = []
+            self.previousActiveTokenIndices = []
+
+            let displayTextStart = CFAbsoluteTimeGetCurrent()
+            AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
+            let displayTextMS = (CFAbsoluteTimeGetCurrent() - displayTextStart) * 1_000
+            let selectionStart = CFAbsoluteTimeGetCurrent()
+            textView.setSelectedRange(selection)
+            let selectionMS = (CFAbsoluteTimeGetCurrent() - selectionStart) * 1_000
+            let displayApplyMS = (CFAbsoluteTimeGetCurrent() - applyStart) * 1_000
+            let attrsStart = CFAbsoluteTimeGetCurrent()
+            self.applyBaseSourceAttributes(to: textView, range: insertedRange)
+            let attrsMS = (CFAbsoluteTimeGetCurrent() - attrsStart) * 1_000
+            let rulerStart = CFAbsoluteTimeGetCurrent()
+            (textView as? NativeTextView)?.invalidateLineNumberRuler()
+            let rulerMS = (CFAbsoluteTimeGetCurrent() - rulerStart) * 1_000
+            markdownEditorLogger.debug(
+                "Source paste fast path UI applied. displayMS=\(displayApplyMS, privacy: .public), applyDisplayTextMS=\(displayTextMS, privacy: .public), selectionMS=\(selectionMS, privacy: .public), attrsMS=\(attrsMS, privacy: .public), rulerInvalidateMS=\(rulerMS, privacy: .public), insertedRange=(\(insertedRange.location, privacy: .public), \(insertedRange.length, privacy: .public))"
+            )
+            (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.ui.apply.end")
+        }
+
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.preserveTypingScrollDuringMutation(
+                reason: "sourcePasteFastPath",
+                applyResult
+            )
+        } else {
+            applyResult()
+        }
+
+        if let nativeTextView = textView as? NativeTextView,
+           let scrollView = textView.enclosingScrollView {
+            nativeTextView.markSourcePasteDiagnostics("coordinator.postUI.overscroll.begin")
+            let recalcStart = CFAbsoluteTimeGetCurrent()
+            nativeTextView.recalcOverscroll(for: scrollView, debugTag: "sourcePasteFastPath")
+            let recalcMS = (CFAbsoluteTimeGetCurrent() - recalcStart) * 1_000
+            let clampStart = CFAbsoluteTimeGetCurrent()
+            (scrollView as? ClampedScrollView)?.clampToInsets()
+            let clampMS = (CFAbsoluteTimeGetCurrent() - clampStart) * 1_000
+            let revealRange = NSRange(location: selection.location, length: 0)
+            nativeTextView.suppressPointerStaticClickCorrectionUntil = Date().addingTimeInterval(30.0)
+            sourcePasteSelectionFastPathUntil = Date().addingTimeInterval(30.0)
+            markdownEditorLogger.debug(
+                "Source paste caret reveal skipped. reason=largeSourcePaste, selection=(\(revealRange.location, privacy: .public), \(revealRange.length, privacy: .public)), replacementLength=\(context.replacementLength, privacy: .public), lineBreaks=\(context.lineBreakCount, privacy: .public), recalcMS=\(recalcMS, privacy: .public), clampMS=\(clampMS, privacy: .public), scrollY=\(scrollView.contentView.bounds.origin.y, privacy: .public)"
+            )
+            nativeTextView.markSourcePasteDiagnostics("coordinator.postUI.overscroll.end")
+            DispatchQueue.main.async { [weak nativeTextView] in
+                guard let nativeTextView,
+                      (nativeTextView.string as NSString).length == displayLength else {
+                    return
+                }
+                let currentSelection = nativeTextView.selectedRange()
+                guard currentSelection.length > 0,
+                      currentSelection.location <= affectedDisplayRange.location,
+                      currentSelection.length >= insertedRange.length else {
+                    return
+                }
+                nativeTextView.setSelectedRange(revealRange)
+                markdownEditorLogger.debug(
+                    "Source paste selection reasserted. from=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public)), to=(\(revealRange.location, privacy: .public), \(revealRange.length, privacy: .public))"
+                )
+            }
+            if shouldDeferLargeSourcePasteUI {
+                scheduleDeferredSourcePasteFrameFlush(
+                    textView: textView,
+                    expectedDisplayLength: displayLength,
+                    delay: 1.5
+                )
+            }
+        }
+        let undoStart = CFAbsoluteTimeGetCurrent()
+        textView.undoManager?.removeAllActions()
+        let undoMS = (CFAbsoluteTimeGetCurrent() - undoStart) * 1_000
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.scheduleDeferred.begin")
+        scheduleDeferredSourcePasteRefresh(
+            textView: textView,
+            sourceText: nextState.sourceText,
+            displaySelection: selection
+        )
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("coordinator.scheduleDeferred.end")
+        let totalMS = (CFAbsoluteTimeGetCurrent() - totalStart) * 1_000
+        markdownEditorLogger.debug(
+            "Source paste fast path applied. totalMS=\(totalMS, privacy: .public), sourceSnapshotMS=\(sourceSnapshotMS, privacy: .public), sessionMS=\(sessionMS, privacy: .public), undoMS=\(undoMS, privacy: .public), replacementLength=\(context.replacementLength, privacy: .public), lineBreaks=\(context.lineBreakCount, privacy: .public), documentLength=\((nextState.sourceText as NSString).length, privacy: .public)"
+        )
+        return true
+    }
+
+    private func scheduleDeferredSourcePasteBindingPublish(
+        sourceText: String,
+        expectedDisplayText: String,
+        textView: NSTextView,
+        delay: TimeInterval
+    ) {
+        pendingSourcePasteBindingGeneration += 1
+        let generation = pendingSourcePasteBindingGeneration
+        pendingSourcePasteBindingText = sourceText
+        let sourceLength = (sourceText as NSString).length
+        let displayLength = (expectedDisplayText as NSString).length
+        (textView as? NativeTextView)?.markSourcePasteDiagnostics("source.binding.publish.scheduled")
+        markdownEditorLogger.debug(
+            "Source paste binding publish scheduled. delayMS=\(delay * 1_000, privacy: .public), generation=\(generation, privacy: .public), sourceLength=\(sourceLength, privacy: .public), displayLength=\(displayLength, privacy: .public)"
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay * 1_000))) { [weak self, weak textView] in
+            guard let self else { return }
+            guard self.pendingSourcePasteBindingGeneration == generation,
+                  self.pendingSourcePasteBindingText == sourceText else {
+                return
+            }
+            let nativeTextView = textView as? NativeTextView
+            nativeTextView?.markSourcePasteDiagnostics("source.binding.publish.begin")
+            guard let textView,
+                  textView.string == expectedDisplayText else {
+                self.pendingSourcePasteBindingText = nil
+                markdownEditorLogger.debug(
+                    "Source paste binding publish skipped. reason=textViewChanged, generation=\(generation, privacy: .public), expectedDisplayLength=\(displayLength, privacy: .public), actualDisplayLength=\(((textView?.string ?? "") as NSString).length, privacy: .public)"
+                )
+                nativeTextView?.stopSourcePasteDiagnostics(reason: "bindingPublishSkipped")
+                return
+            }
+            let publishStart = CFAbsoluteTimeGetCurrent()
+            self.text = sourceText
+            self.pendingSourcePasteBindingText = nil
+            let publishMS = (CFAbsoluteTimeGetCurrent() - publishStart) * 1_000
+            markdownEditorLogger.debug(
+                "Source paste binding publish applied. generation=\(generation, privacy: .public), publishMS=\(publishMS, privacy: .public), sourceLength=\(sourceLength, privacy: .public), displayLength=\(displayLength, privacy: .public)"
+            )
+            nativeTextView?.markSourcePasteDiagnostics("source.binding.publish.end")
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(700)) { [weak nativeTextView] in
+                nativeTextView?.stopSourcePasteDiagnostics(reason: "bindingPublished")
+            }
+        }
+    }
+
+    private func scheduleDeferredSourcePasteFrameFlush(
+        textView: NSTextView,
+        expectedDisplayLength: Int,
+        delay: TimeInterval
+    ) {
+        guard let nativeTextView = textView as? NativeTextView,
+              let scrollView = textView.enclosingScrollView else {
+            return
+        }
+        nativeTextView.markSourcePasteDiagnostics("source.frame.flush.scheduled")
+        markdownEditorLogger.debug(
+            "Source paste frame flush scheduled. delayMS=\(delay * 1_000, privacy: .public), expectedDisplayLength=\(expectedDisplayLength, privacy: .public)"
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay * 1_000))) { [weak nativeTextView, weak scrollView] in
+            guard let nativeTextView,
+                  let scrollView,
+                  (nativeTextView.string as NSString).length == expectedDisplayLength else {
+                return
+            }
+            nativeTextView.markSourcePasteDiagnostics("source.frame.flush.begin")
+            let flushStart = CFAbsoluteTimeGetCurrent()
+            nativeTextView.flushDeferredSourcePasteFrameRecalc(
+                for: scrollView,
+                debugTag: "sourcePasteDeferredFrame"
+            )
+            let clampStart = CFAbsoluteTimeGetCurrent()
+            (scrollView as? ClampedScrollView)?.clampToInsets()
+            markdownEditorLogger.debug(
+                "Source paste frame flush applied. totalMS=\((CFAbsoluteTimeGetCurrent() - flushStart) * 1_000, privacy: .public), clampMS=\((CFAbsoluteTimeGetCurrent() - clampStart) * 1_000, privacy: .public), displayLength=\(expectedDisplayLength, privacy: .public), frame=(\(nativeTextView.frame.size.width, privacy: .public), \(nativeTextView.frame.size.height, privacy: .public))"
+            )
+            nativeTextView.markSourcePasteDiagnostics("source.frame.flush.end")
+        }
+    }
+
+    private func applyBaseSourceAttributes(to textView: NSTextView, range: NSRange) {
+        guard range.location != NSNotFound,
+              range.length > 0,
+              let textStorage = textView.textStorage else {
+            return
+        }
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        let targetRange = NSIntersectionRange(range, fullRange)
+        guard targetRange.length > 0 else { return }
+        let (baseFont, paragraphStyle) = TextStylingService.makeBaseFontAndStyle(
+            fontName: fontName,
+            fontSize: fontSize,
+            layoutBridge: layoutBridge,
+            configuration: configuration
+        )
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: configuration.theme.bodyText,
+            .paragraphStyle: paragraphStyle
+        ]
+        AppKitRenderAdapter.apply(
+            styledRanges: [],
+            to: textStorage,
+            targetRanges: [targetRange],
+            baseAttributes: baseAttributes,
+            layoutBridge: layoutBridge
+        )
+        textView.typingAttributes = TextStylingService.makeBaseTypingAttributes(
+            font: baseFont,
+            paragraphStyle: paragraphStyle,
+            theme: configuration.theme
+        )
+    }
+
+    private func scheduleDeferredSourcePasteRefresh(
+        textView: NSTextView,
+        sourceText: String,
+        displaySelection: NSRange
+    ) {
+        sourcePasteDeferredRefreshGeneration += 1
+        let generation = sourcePasteDeferredRefreshGeneration
+        let coreConfiguration = configuration.coreConfiguration
+        let targetDocumentId = documentId ?? editorSession.state.documentId
+        sourcePasteDeferredRefreshWorkItem?.cancel()
+        let documentLength = (sourceText as NSString).length
+        let lineBreaks = sourceText.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) }
+        let delay: TimeInterval
+        if documentLength >= 100_000 || lineBreaks >= 1_500 {
+            delay = 0.75
+        } else if documentLength >= 50_000 || lineBreaks >= 750 {
+            delay = 0.25
+        } else {
+            delay = 0.05
+        }
+        let scheduledAt = CFAbsoluteTimeGetCurrent()
+        let sourcePasteProbe = (textView as? NativeTextView)?.sourcePasteMainThreadProbe
+        sourcePasteProbe?.mark("deferred.scheduled")
+        let workItem = DispatchWorkItem(qos: .utility) { [weak self] in
+            guard let self,
+                  self.sourcePasteDeferredRefreshGeneration == generation else {
+                return
+            }
+            sourcePasteProbe?.mark("deferred.parse.started")
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            let waitMS = (startedAt - scheduledAt) * 1_000
+            let deadlineLagMS = max(0, waitMS - delay * 1_000)
+            markdownEditorLogger.debug(
+                "Source paste deferred parse started. waitMS=\(waitMS, privacy: .public), deadlineLagMS=\(deadlineLagMS, privacy: .public), generation=\(generation, privacy: .public), documentLength=\(documentLength, privacy: .public), lineBreaks=\(lineBreaks, privacy: .public)"
+            )
+            let parseStart = CFAbsoluteTimeGetCurrent()
+            let snapshot = MarkdownDisplayService.makeSourceDisplaySnapshot(
+                from: sourceText,
+                configuration: coreConfiguration
+            )
+            let parsedSnapshot = MarkdownDocumentQuery.snapshot(for: snapshot.parsedDocument)
+            let backtickCount = sourceText.components(separatedBy: "```").count - 1
+            let parseMS = (CFAbsoluteTimeGetCurrent() - parseStart) * 1_000
+            let mainDispatchAt = CFAbsoluteTimeGetCurrent()
+            sourcePasteProbe?.mark("deferred.parse.finished")
+            markdownEditorLogger.debug(
+                "Source paste deferred parse finished. parseMS=\(parseMS, privacy: .public), generation=\(generation, privacy: .public), tokenCount=\(parsedSnapshot.tokens.count, privacy: .public)"
+            )
+            sourcePasteProbe?.mark("deferred.apply.scheduled")
+            markdownEditorLogger.debug(
+                "Source paste deferred parse apply scheduled. scheduler=mainRunLoopCommonModes, generation=\(generation, privacy: .public)"
+            )
+            RunLoop.main.perform(inModes: [.common]) { [weak self, weak textView] in
+                let mainStart = CFAbsoluteTimeGetCurrent()
+                let mainWaitMS = (mainStart - mainDispatchAt) * 1_000
+                sourcePasteProbe?.mark("deferred.apply.begin")
+                guard let self,
+                      let textView,
+                      self.sourcePasteDeferredRefreshGeneration == generation,
+                      self.configuration.editingMode == .source,
+                      textView.string == sourceText else {
+                    return
+                }
+                let parsedDocument = parsedSnapshot.document
+                let sourceSelection = self.storageSelectionRange(forDisplaySelection: textView.selectedRange())
+                let activeTokens: Set<Int> = []
+                let refreshedDisplayState = snapshot.displayState.withActiveTokenIndices(activeTokens)
+                self.editorSession.replacePrecomputedExternalState(
+                    documentId: targetDocumentId,
+                    text: sourceText,
+                    parsedDocument: parsedDocument,
+                    displayState: refreshedDisplayState,
+                    selectedStorageRange: sourceSelection,
+                    activeTokenIndices: activeTokens
+                )
+                self.activeTokenIndices = activeTokens
+                self.previousActiveTokenIndices = activeTokens
+                self.previousBacktickCount = backtickCount
+                self.updateAutocorrectSettings(
+                    textView,
+                    caretLocation: sourceSelection.location,
+                    codeTokens: parsedSnapshot.codeTokens,
+                    latexTokens: parsedSnapshot.latexTokens,
+                    allTokens: parsedSnapshot.tokens
+                )
+                self.updateCodeBlockSelection(textView: textView, tokens: parsedSnapshot.tokens)
+                (textView as? NativeTextView)?.suppressPointerStaticClickCorrectionUntil = nil
+                let mainMS = (CFAbsoluteTimeGetCurrent() - mainStart) * 1_000
+                let elapsedMS = (CFAbsoluteTimeGetCurrent() - scheduledAt) * 1_000
+                let codeBlockCount = parsedSnapshot.codeTokens.filter { $0.kind == .codeBlock }.count
+                markdownEditorLogger.debug(
+                    "Source paste deferred parse applied. scheduler=mainRunLoopCommonModes, elapsedMS=\(elapsedMS, privacy: .public), waitMS=\(waitMS, privacy: .public), deadlineLagMS=\(deadlineLagMS, privacy: .public), parseMS=\(parseMS, privacy: .public), mainWaitMS=\(mainWaitMS, privacy: .public), mainMS=\(mainMS, privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), tokenCount=\(parsedSnapshot.tokens.count, privacy: .public), codeBlocks=\(codeBlockCount, privacy: .public)"
+                )
+                sourcePasteProbe?.mark("deferred.apply.end")
+                if self.pendingSourcePasteBindingText == nil {
+                    (textView as? NativeTextView)?.stopSourcePasteDiagnostics(reason: "deferredParseApplied")
+                } else {
+                    sourcePasteProbe?.mark("deferred.apply.end.pendingBinding")
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        sourcePasteDeferredRefreshWorkItem = workItem
+        markdownEditorLogger.debug(
+            "Source paste deferred parse scheduled. delayMS=\(delay * 1_000, privacy: .public), generation=\(generation, privacy: .public), documentLength=\(documentLength, privacy: .public), lineBreaks=\(lineBreaks, privacy: .public)"
+        )
+        for probeMS in [100, 500, 1_000, 5_000, 15_000] {
+            let timer = Timer(timeInterval: Double(probeMS) / 1_000, repeats: false) { [weak self] _ in
+                guard let self,
+                      self.sourcePasteDeferredRefreshGeneration == generation else {
+                    return
+                }
+                let elapsedMS = (CFAbsoluteTimeGetCurrent() - scheduledAt) * 1_000
+                let lagMS = elapsedMS - Double(probeMS)
+                guard lagMS > 100 else { return }
+                markdownEditorLogger.debug(
+                    "Source paste main runloop probe delayed. targetMS=\(probeMS, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), lagMS=\(lagMS, privacy: .public), generation=\(generation, privacy: .public)"
+                )
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        for probeMS in [100, 500, 1_000, 5_000, 15_000] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(probeMS)) { [weak self] in
+                guard let self,
+                      self.sourcePasteDeferredRefreshGeneration == generation else {
+                    return
+                }
+                let elapsedMS = (CFAbsoluteTimeGetCurrent() - scheduledAt) * 1_000
+                let lagMS = elapsedMS - Double(probeMS)
+                guard lagMS > 100 else { return }
+                markdownEditorLogger.debug(
+                    "Source paste main queue probe delayed. targetMS=\(probeMS, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), lagMS=\(lagMS, privacy: .public), generation=\(generation, privacy: .public)"
+                )
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    @discardableResult
     func applyEditorSessionResult(
         _ result: EditorTransactionResult,
         to textView: NSTextView,

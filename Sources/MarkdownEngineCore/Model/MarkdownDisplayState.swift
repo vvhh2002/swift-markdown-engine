@@ -63,6 +63,16 @@ public enum MarkdownRangeEdge: Sendable, Equatable {
     case end
 }
 
+public struct MarkdownSourceDisplaySnapshot: Sendable, Equatable {
+    public let parsedDocument: MarkdownParsedDocument
+    public let displayState: MarkdownDisplayState
+
+    public init(parsedDocument: MarkdownParsedDocument, displayState: MarkdownDisplayState) {
+        self.parsedDocument = parsedDocument
+        self.displayState = displayState
+    }
+}
+
 /// The editable text shown to a user, plus enough mapping information to turn
 /// edits in display coordinates back into Markdown storage coordinates.
 public struct MarkdownDisplayState: Sendable, Equatable {
@@ -102,6 +112,20 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         MarkdownDocumentOutline(model: documentModel, displayState: self)
     }
 
+    public func withActiveTokenIndices(_ nextActiveTokenIndices: Set<Int>) -> MarkdownDisplayState {
+        MarkdownDisplayState(
+            mode: mode,
+            storage: storage,
+            display: display,
+            segments: segments,
+            wikiLinkMetadata: wikiLinkMetadata,
+            activeTokenIndices: nextActiveTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
+            documentModel: documentModel
+        )
+    }
+
     public func storageLocation(forDisplayLocation location: Int, edge: MarkdownRangeEdge) -> Int {
         let displayLength = (display as NSString).length
         let clamped = max(0, min(location, displayLength))
@@ -124,17 +148,27 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                 return segment.storageRange.location
             }
 
-            if clamped >= displayStart && clamped <= displayEnd {
+            if clamped == displayStart {
+                switch segment.kind {
+                case .text:
+                    return segment.storageRange.location
+                case .atom, .sourcePreview:
+                    return edge == .start ? segment.storageRange.location : NSMaxRange(segment.storageRange)
+                }
+            }
+
+            if clamped > displayStart && clamped < displayEnd {
                 switch segment.kind {
                 case .text:
                     let offset = clamped - displayStart
                     return segment.storageRange.location + min(offset, segment.storageRange.length)
                 case .atom, .sourcePreview:
-                    if clamped == displayStart {
-                        return edge == .start ? segment.storageRange.location : NSMaxRange(segment.storageRange)
-                    }
                     return NSMaxRange(segment.storageRange)
                 }
+            }
+
+            if clamped == displayEnd, edge == .end {
+                return NSMaxRange(segment.storageRange)
             }
         }
 
@@ -142,6 +176,10 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     }
 
     public func storageRange(forDisplayRange displayRange: NSRange) -> NSRange {
+        if displayRange.length == 0 {
+            let location = storageLocation(forDisplayLocation: displayRange.location, edge: .start)
+            return NSRange(location: location, length: 0)
+        }
         if displayRange.length > 0,
            let contained = storageRangeForDisplayRangeContainedInSingleSegment(displayRange) {
             return contained
@@ -149,6 +187,14 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         let start = storageLocation(forDisplayLocation: displayRange.location, edge: .start)
         let end = storageLocation(forDisplayLocation: NSMaxRange(displayRange), edge: .end)
         return NSRange(location: min(start, end), length: abs(end - start))
+    }
+
+    fileprivate func storageEditRange(forDisplayRange displayRange: NSRange) -> NSRange {
+        if displayRange.length == 0 {
+            let location = storageLocation(forDisplayLocation: displayRange.location, edge: .end)
+            return NSRange(location: location, length: 0)
+        }
+        return storageRange(forDisplayRange: displayRange)
     }
 
     private func storageRangeForDisplayRangeContainedInSingleSegment(_ displayRange: NSRange) -> NSRange? {
@@ -192,17 +238,27 @@ public struct MarkdownDisplayState: Sendable, Equatable {
                 return segment.displayRange.location
             }
 
-            if clamped >= storageStart && clamped <= storageEnd {
+            if clamped == storageStart {
+                switch segment.kind {
+                case .text:
+                    return segment.displayRange.location
+                case .atom, .sourcePreview:
+                    return edge == .start ? segment.displayRange.location : NSMaxRange(segment.displayRange)
+                }
+            }
+
+            if clamped > storageStart && clamped < storageEnd {
                 switch segment.kind {
                 case .text:
                     let offset = clamped - storageStart
                     return segment.displayRange.location + min(offset, segment.displayRange.length)
                 case .atom, .sourcePreview:
-                    if clamped == storageStart {
-                        return edge == .start ? segment.displayRange.location : NSMaxRange(segment.displayRange)
-                    }
                     return NSMaxRange(segment.displayRange)
                 }
+            }
+
+            if clamped == storageEnd, edge == .end {
+                return NSMaxRange(segment.displayRange)
             }
         }
 
@@ -210,6 +266,10 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     }
 
     public func displayRange(forStorageRange storageRange: NSRange) -> NSRange {
+        if storageRange.length == 0 {
+            let location = displayLocation(forStorageLocation: storageRange.location, edge: .start)
+            return NSRange(location: location, length: 0)
+        }
         let start = displayLocation(forStorageLocation: storageRange.location, edge: .start)
         let end = displayLocation(forStorageLocation: NSMaxRange(storageRange), edge: .end)
         return NSRange(location: min(start, end), length: abs(end - start))
@@ -986,6 +1046,58 @@ public enum MarkdownDisplayService {
         )
     }
 
+    public static func makeSourceIdentityState(from storageText: String) -> MarkdownDisplayState {
+        let documentModel = MarkdownDocumentModel.sourceIdentityPlaceholder(from: storageText)
+        let fullRange = NSRange(location: 0, length: (storageText as NSString).length)
+        let segments = fullRange.length > 0 ? [
+            MarkdownDisplaySegment(
+                displayRange: fullRange,
+                storageRange: fullRange,
+                kind: .text,
+                blockID: MarkdownBlockID(fullRange)
+            )
+        ] : []
+        return MarkdownDisplayState(
+            mode: .source,
+            storage: storageText,
+            display: storageText,
+            segments: segments,
+            documentModel: documentModel
+        )
+    }
+
+    public static func makeSourceDisplayState(
+        from parsedDocument: MarkdownParsedDocument,
+        activeTokenIndices: Set<Int> = []
+    ) -> MarkdownDisplayState {
+        buildDisplayState(
+            storageText: parsedDocument.text,
+            mode: .source,
+            markup: parsedDocument.markup,
+            activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: [],
+            sourcePreviewSuppressedTokenIndices: [],
+            configuration: .default,
+            documentModel: parsedDocument.model,
+            emojiResolver: nil,
+            documentURL: nil
+        )
+    }
+
+    public static func makeSourceDisplaySnapshot(
+        from sourceText: String,
+        configuration: MarkdownCoreConfiguration = .default
+    ) -> MarkdownSourceDisplaySnapshot {
+        let parsedDocument = MarkdownParsedDocument.parse(
+            sourceText,
+            configuration: configuration
+        )
+        return MarkdownSourceDisplaySnapshot(
+            parsedDocument: parsedDocument,
+            displayState: makeSourceDisplayState(from: parsedDocument)
+        )
+    }
+
     public static func makeStorageState(
         from editedDisplayText: String,
         previousState: MarkdownDisplayState,
@@ -1022,7 +1134,7 @@ public enum MarkdownDisplayService {
             replacingDisplayRange: displayEditRange,
             previousState: previousState
         )
-        let storageEditRange = previousState.storageRange(forDisplayRange: displayEditRange)
+        let storageEditRange = previousState.storageEditRange(forDisplayRange: displayEditRange)
         let storage = previousState.storage as NSString
         let newStorage = storage.replacingCharacters(in: storageEditRange, with: replacement)
         return makeDisplayState(
@@ -1055,7 +1167,19 @@ public enum MarkdownDisplayService {
             if displayReplacement == checkedTaskCharacter { return "[x]" }
             if displayReplacement == uncheckedTaskCharacter { return "[ ]" }
             return displayReplacement
-        case .text, .atom, .sourcePreview:
+        case .atom:
+            guard displayReplacement.contains(objectReplacementCharacter) else {
+                return displayReplacement
+            }
+            let storage = previousState.storage as NSString
+            guard isValid(segment.storageRange, in: storage) else {
+                return displayReplacement.replacingOccurrences(of: objectReplacementCharacter, with: "")
+            }
+            return displayReplacement.replacingOccurrences(
+                of: objectReplacementCharacter,
+                with: storage.substring(with: segment.storageRange)
+            )
+        case .text, .sourcePreview:
             return displayReplacement
         }
     }

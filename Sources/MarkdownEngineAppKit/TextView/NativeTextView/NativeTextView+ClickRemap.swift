@@ -51,6 +51,13 @@ extension NativeTextView {
         let fragStart = tcs.offset(from: tcs.documentRange.location, to: chosenFragment.rangeInElement.location)
         guard fragStart != NSNotFound else { return false }
         let docLen = (string as NSString).length
+        let targetSelection = NSRange(location: min(max(fragStart + clampedInFrag, 0), docLen), length: 0)
+        markdownEditorLogger.debug(
+            "Paragraph spacing click remap. click=\(self.formatDebugPoint(click), privacy: .public), fragmentFrame=\(self.formatDebugPoint(fragFrame.origin), privacy: .public), fragmentRange=(\(fragment.rangeInElement.debugDescription, privacy: .public)), lastLineMaxY=\(self.formatDebugNumber(lastLineMaxY), privacy: .public), nextTopY=\(self.formatDebugNumber(nextTopY), privacy: .public), useLower=\(useLower, privacy: .public), lineStart=\(lineStart, privacy: .public), charIdx=\(charIdx, privacy: .public), fragStart=\(fragStart, privacy: .public), selection=(\(targetSelection.location, privacy: .public), \(targetSelection.length, privacy: .public)), textLength=\(docLen, privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "Paragraph spacing click remap. click=\(self.formatDebugPoint(click)), fragmentFrame=\(self.formatDebugPoint(fragFrame.origin)), fragmentRange=(\(fragment.rangeInElement.debugDescription)), lastLineMaxY=\(self.formatDebugNumber(lastLineMaxY)), nextTopY=\(self.formatDebugNumber(nextTopY)), useLower=\(useLower), lineStart=\(lineStart), charIdx=\(charIdx), fragStart=\(fragStart), selection=(\(targetSelection.location), \(targetSelection.length)), textLength=\(docLen)"
+        )
         let clickScrollOrigin = pointerStaticClickScrollOrigin(for: event)
         let clickStartScreenLocation = clickScrollOrigin.map { _ in NSEvent.mouseLocation }
         if clickScrollOrigin != nil {
@@ -64,7 +71,7 @@ extension NativeTextView {
             )
         }
         window?.makeFirstResponder(self)
-        setSelectedRange(NSRange(location: min(max(fragStart + clampedInFrag, 0), docLen), length: 0))
+        setSelectedRange(targetSelection)
         return true
     }
 }

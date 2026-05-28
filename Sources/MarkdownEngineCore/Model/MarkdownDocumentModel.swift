@@ -413,6 +413,31 @@ public struct MarkdownDocumentModel: Sendable, Equatable {
             })
         )
     }
+
+    public static func sourceIdentityPlaceholder(from source: String) -> MarkdownDocumentModel {
+        let sourceMap = MarkdownSourceMap(text: source)
+        let fullRange = NSRange(location: 0, length: (source as NSString).length)
+        let sourceRange = sourceMap.sourceRange(for: fullRange)
+        let rootID = MarkdownBlockID(fullRange)
+        let root = BlockNode(
+            id: rootID,
+            kind: .document,
+            range: fullRange,
+            sourceRange: sourceRange
+        )
+        return MarkdownDocumentModel(
+            source: source,
+            root: root,
+            sourceMap: sourceMap,
+            sourceMapping: SourceMapping(entries: [
+                SourceMapping.Entry(
+                    blockID: rootID,
+                    kind: .document,
+                    sourceRange: sourceRange
+                )
+            ])
+        )
+    }
 }
 
 private struct MarkdownDocumentModelBuilder {

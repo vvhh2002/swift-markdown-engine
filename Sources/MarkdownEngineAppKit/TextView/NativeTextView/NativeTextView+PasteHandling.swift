@@ -11,6 +11,10 @@ import MarkdownEngineCore
 import UniformTypeIdentifiers
 
 extension NativeTextView {
+    private static let sourcePasteFastPathUTF16Threshold = 4_096
+    private static let sourcePasteFastPathLineThreshold = 80
+    private static let wysiwygPasteSelectionFastPathUTF16Threshold = 4_096
+    private static let wysiwygPasteSelectionFastPathLineThreshold = 80
     private static let markdownPasteboardTypes = MarkdownPasteRules.markdownPasteboardTypeIdentifiers
         .map { NSPasteboard.PasteboardType($0) }
     private static let htmlPasteboardTypes: [NSPasteboard.PasteboardType] = [
@@ -45,9 +49,32 @@ extension NativeTextView {
             return
         }
 
-        if insertMarkdownContent(from: NSPasteboard.general, mode: .automatic) { return }
+        let pasteStart = CFAbsoluteTimeGetCurrent()
+        let sourceMode = configuration.editingMode == .source
+        if sourceMode {
+            markdownEditorLogger.debug(
+                "Source paste command begin. selection=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), textLength=\(self.currentTextLength(), privacy: .public)"
+            )
+        }
+        if insertMarkdownContent(from: NSPasteboard.general, mode: .automatic) {
+            if sourceMode {
+                markSourcePasteDiagnostics("paste.override.end.handled")
+                markdownEditorLogger.debug(
+                    "Source paste command end. handled=true, totalMS=\(self.elapsedMilliseconds(since: pasteStart), privacy: .public), selection=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), textLength=\(self.currentTextLength(), privacy: .public)"
+                )
+            }
+            return
+        }
 
+        if sourceMode {
+            markSourcePasteDiagnostics("paste.override.fallbackPlainText")
+        }
         pasteAsPlainText(sender)
+        if sourceMode {
+            markdownEditorLogger.debug(
+                "Source paste command end. handled=false, totalMS=\(self.elapsedMilliseconds(since: pasteStart), privacy: .public), selection=(\(self.selectedRange().location, privacy: .public), \(self.selectedRange().length, privacy: .public)), textLength=\(self.currentTextLength(), privacy: .public)"
+            )
+        }
     }
 
     @objc func copyAsMarkdown(_ sender: Any?) {
@@ -160,7 +187,11 @@ extension NativeTextView {
             markdownEditorLogger.debug(
                 "WYSIWYG paste using markdown-looking plain string. length=\((pasted as NSString).length, privacy: .public)"
             )
-            return insertMarkdownText(pasted)
+            let didInsert = insertMarkdownText(pasted)
+            if didInsert {
+                armWYSIWYGPasteSelectionFastPathIfNeeded(for: pasted)
+            }
+            return didInsert
         }
 
         if let html = htmlString(from: pasteboard) {
@@ -169,6 +200,7 @@ extension NativeTextView {
             )
             let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
             if insertMarkdownText(markdown) {
+                armWYSIWYGPasteSelectionFastPathIfNeeded(for: markdown)
                 return true
             }
         }
@@ -176,55 +208,139 @@ extension NativeTextView {
         if let rtf = rtfData(from: pasteboard),
            let markdown = MarkdownPasteRules.markdownText(fromRTF: rtf),
            insertMarkdownText(markdown) {
+            armWYSIWYGPasteSelectionFastPathIfNeeded(for: markdown)
             return true
         }
 
         if let markdown = explicitMarkdownString(from: pasteboard) {
-            return insertMarkdownText(markdown)
+            let didInsert = insertMarkdownText(markdown)
+            if didInsert {
+                armWYSIWYGPasteSelectionFastPathIfNeeded(for: markdown)
+            }
+            return didInsert
         }
 
         if let pasted = pasteboard.string(forType: .string) {
-            return insertMarkdownText(pasted)
+            let didInsert = insertMarkdownText(pasted)
+            if didInsert {
+                armWYSIWYGPasteSelectionFastPathIfNeeded(for: pasted)
+            }
+            return didInsert
         }
 
         if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
-            return insertMarkdownText(fileText)
+            let didInsert = insertMarkdownText(fileText)
+            if didInsert {
+                armWYSIWYGPasteSelectionFastPathIfNeeded(for: fileText)
+            }
+            return didInsert
         }
 
         return false
     }
 
     private func insertSourceContent(from pasteboard: NSPasteboard) -> Bool {
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        let selection = selectedRange()
+        let plainString = pasteboard.string(forType: .string)
+        markSourcePasteDiagnostics("source.inspect")
+        markdownEditorLogger.debug(
+            "Source paste inspect. types=\(self.pasteboardTypeSummary(pasteboard), privacy: .public), plainLength=\(self.utf16Length(plainString), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"
+        )
+
+        let imageStart = CFAbsoluteTimeGetCurrent()
         if let imageEmbed = onPasteImage?(pasteboard), !imageEmbed.isEmpty {
             insertBlockEmbed(imageEmbed)
+            markdownEditorLogger.debug(
+                "Source paste branch=image. imageProbeMS=\(self.elapsedMilliseconds(since: imageStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), embedLength=\((imageEmbed as NSString).length, privacy: .public)"
+            )
             return true
         }
+        let imageProbeMS = elapsedMilliseconds(since: imageStart)
 
+        let explicitStart = CFAbsoluteTimeGetCurrent()
         if let markdown = explicitMarkdownString(from: pasteboard) {
-            return insertMarkdownText(markdown)
+            let lookupMS = elapsedMilliseconds(since: explicitStart)
+            let insertStart = CFAbsoluteTimeGetCurrent()
+            let didInsert = insertMarkdownText(markdown)
+            markdownEditorLogger.debug(
+                "Source paste branch=explicitMarkdown. imageProbeMS=\(imageProbeMS, privacy: .public), lookupMS=\(lookupMS, privacy: .public), insertMS=\(self.elapsedMilliseconds(since: insertStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), markdownLength=\((markdown as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(markdown), privacy: .public), inserted=\(didInsert, privacy: .public)"
+            )
+            return didInsert
+        }
+        let explicitLookupMS = elapsedMilliseconds(since: explicitStart)
+
+        if let pasted = plainString {
+            let looksStart = CFAbsoluteTimeGetCurrent()
+            let looksMarkdown = MarkdownPasteRules.looksLikeMarkdownSource(pasted)
+            let looksMS = elapsedMilliseconds(since: looksStart)
+            if looksMarkdown {
+                let insertStart = CFAbsoluteTimeGetCurrent()
+                markSourcePasteDiagnostics("source.branch.plainMarkdownString.insert.begin")
+                let didInsert = insertMarkdownText(pasted)
+                markSourcePasteDiagnostics("source.branch.plainMarkdownString.insert.end")
+                markdownEditorLogger.debug(
+                    "Source paste branch=plainMarkdownString. imageProbeMS=\(imageProbeMS, privacy: .public), explicitLookupMS=\(explicitLookupMS, privacy: .public), looksMS=\(looksMS, privacy: .public), insertMS=\(self.elapsedMilliseconds(since: insertStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), plainLength=\((pasted as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(pasted), privacy: .public), inserted=\(didInsert, privacy: .public)"
+                )
+                return didInsert
+            }
+            markdownEditorLogger.debug(
+                "Source paste plain string not markdown-looking. looksMS=\(looksMS, privacy: .public), plainLength=\((pasted as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(pasted), privacy: .public)"
+            )
         }
 
-        if let pasted = pasteboard.string(forType: .string) {
-            return insertMarkdownText(pasted)
-        }
-
-        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
-            return insertMarkdownText(fileText)
-        }
-
+        let htmlStart = CFAbsoluteTimeGetCurrent()
         if let html = htmlString(from: pasteboard) {
+            let htmlReadMS = elapsedMilliseconds(since: htmlStart)
+            let convertStart = CFAbsoluteTimeGetCurrent()
             let markdown = MarkdownPasteRules.markdownText(fromHTML: html)
-            if insertMarkdownText(markdown) {
+            let convertMS = elapsedMilliseconds(since: convertStart)
+            let insertStart = CFAbsoluteTimeGetCurrent()
+            let didInsert = insertMarkdownText(markdown)
+            markdownEditorLogger.debug(
+                "Source paste branch=htmlConverted. htmlReadMS=\(htmlReadMS, privacy: .public), convertMS=\(convertMS, privacy: .public), insertMS=\(self.elapsedMilliseconds(since: insertStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), htmlLength=\((html as NSString).length, privacy: .public), markdownLength=\((markdown as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(markdown), privacy: .public), inserted=\(didInsert, privacy: .public)"
+            )
+            if didInsert {
                 return true
             }
         }
+        let htmlProbeMS = elapsedMilliseconds(since: htmlStart)
 
+        let rtfStart = CFAbsoluteTimeGetCurrent()
         if let rtf = rtfData(from: pasteboard),
            let markdown = MarkdownPasteRules.markdownText(fromRTF: rtf),
            insertMarkdownText(markdown) {
+            markdownEditorLogger.debug(
+                "Source paste branch=rtfConverted. htmlProbeMS=\(htmlProbeMS, privacy: .public), rtfMS=\(self.elapsedMilliseconds(since: rtfStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), rtfBytes=\(rtf.count, privacy: .public), markdownLength=\((markdown as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(markdown), privacy: .public)"
+            )
             return true
         }
+        let rtfProbeMS = elapsedMilliseconds(since: rtfStart)
 
+        let fileStart = CFAbsoluteTimeGetCurrent()
+        if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
+            let fileReadMS = elapsedMilliseconds(since: fileStart)
+            let insertStart = CFAbsoluteTimeGetCurrent()
+            let didInsert = insertMarkdownText(fileText)
+            markdownEditorLogger.debug(
+                "Source paste branch=fileText. fileReadMS=\(fileReadMS, privacy: .public), insertMS=\(self.elapsedMilliseconds(since: insertStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), fileTextLength=\((fileText as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(fileText), privacy: .public), inserted=\(didInsert, privacy: .public)"
+            )
+            return didInsert
+        }
+        let fileProbeMS = elapsedMilliseconds(since: fileStart)
+
+        if let pasted = plainString {
+            let insertStart = CFAbsoluteTimeGetCurrent()
+            let didInsert = insertMarkdownText(pasted)
+            markdownEditorLogger.debug(
+                "Source paste branch=plainStringFallback. rtfProbeMS=\(rtfProbeMS, privacy: .public), fileProbeMS=\(fileProbeMS, privacy: .public), insertMS=\(self.elapsedMilliseconds(since: insertStart), privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public), plainLength=\((pasted as NSString).length, privacy: .public), lineBreaks=\(self.lineBreakCount(pasted), privacy: .public), inserted=\(didInsert, privacy: .public)"
+            )
+            return didInsert
+        }
+
+        markdownEditorLogger.debug(
+            "Source paste branch=none. imageProbeMS=\(imageProbeMS, privacy: .public), explicitLookupMS=\(explicitLookupMS, privacy: .public), htmlProbeMS=\(htmlProbeMS, privacy: .public), rtfProbeMS=\(rtfProbeMS, privacy: .public), fileProbeMS=\(fileProbeMS, privacy: .public), totalMS=\(self.elapsedMilliseconds(since: totalStart), privacy: .public)"
+        )
         return false
     }
 
@@ -289,8 +405,86 @@ extension NativeTextView {
     private func insertMarkdownText(_ text: String) -> Bool {
         let sanitized = MarkdownPasteRules.sanitizedText(text)
         guard !sanitized.isEmpty else { return false }
+        if shouldUseSourcePasteFastPath(for: sanitized) {
+            let replacementRange = selectedRange()
+            let context = SourcePasteFastPathContext(
+                replacementRange: replacementRange,
+                replacementLength: (sanitized as NSString).length,
+                lineBreakCount: sanitized.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) }
+            )
+            beginSourcePasteDiagnostics(
+                replacementLength: context.replacementLength,
+                lineBreakCount: context.lineBreakCount,
+                replacementRange: replacementRange
+            )
+            markSourcePasteDiagnostics("fastPath.armed")
+            markdownEditorLogger.debug(
+                "Source paste fast path armed. replacement=(\(replacementRange.location, privacy: .public), \(replacementRange.length, privacy: .public)), replacementLength=\(context.replacementLength, privacy: .public), lineBreaks=\(context.lineBreakCount, privacy: .public)"
+            )
+            let directStart = CFAbsoluteTimeGetCurrent()
+            markSourcePasteDiagnostics("fastPath.direct.begin")
+            if let coordinator = delegate as? NativeTextViewCoordinator,
+               coordinator.applySourcePasteFastPathEdit(
+                    textView: self,
+                    affectedDisplayRange: replacementRange,
+                    replacement: sanitized,
+                    context: context
+               ) {
+                markSourcePasteDiagnostics("fastPath.direct.end")
+                markdownEditorLogger.debug(
+                    "Source paste fast path direct applied. totalMS=\(self.elapsedMilliseconds(since: directStart), privacy: .public), replacementLength=\(context.replacementLength, privacy: .public), lineBreaks=\(context.lineBreakCount, privacy: .public)"
+                )
+                return true
+            }
+            markSourcePasteDiagnostics("fastPath.insertTextFallback.begin")
+            markdownEditorLogger.debug(
+                "Source paste fast path direct unavailable; falling back to insertText"
+            )
+            pendingSourcePasteFastPath = context
+            insertText(sanitized, replacementRange: replacementRange)
+            if pendingSourcePasteFastPath?.replacementRange == replacementRange {
+                pendingSourcePasteFastPath = nil
+            }
+            markSourcePasteDiagnostics("fastPath.insertTextFallback.end")
+            return true
+        }
+        let treatsAsMarkdownSourcePaste = configuration.editingMode == .wysiwyg
+            && MarkdownPasteRules.looksLikeMarkdownSource(sanitized)
+        if treatsAsMarkdownSourcePaste {
+            isApplyingWYSIWYGMarkdownSourcePaste = true
+        }
+        defer {
+            if treatsAsMarkdownSourcePaste {
+                isApplyingWYSIWYGMarkdownSourcePaste = false
+            }
+        }
         insertText(sanitized, replacementRange: selectedRange())
         return true
+    }
+
+    private func shouldUseSourcePasteFastPath(for text: String) -> Bool {
+        guard configuration.editingMode == .source else { return false }
+        let length = (text as NSString).length
+        if length >= Self.sourcePasteFastPathUTF16Threshold { return true }
+        return text.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) } >= Self.sourcePasteFastPathLineThreshold
+    }
+
+    private func armWYSIWYGPasteSelectionFastPathIfNeeded(for text: String) {
+        guard configuration.editingMode == .wysiwyg else { return }
+        let sanitized = MarkdownPasteRules.sanitizedText(text)
+        let length = (sanitized as NSString).length
+        let lineBreakCount = sanitized.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) }
+        guard length >= Self.wysiwygPasteSelectionFastPathUTF16Threshold
+                || lineBreakCount >= Self.wysiwygPasteSelectionFastPathLineThreshold else {
+            return
+        }
+
+        suppressPointerStaticClickCorrectionUntil = Date().addingTimeInterval(30.0)
+        (delegate as? NativeTextViewCoordinator)?.armWYSIWYGPasteSelectionFastPath(
+            textView: self,
+            replacementLength: length,
+            lineBreakCount: lineBreakCount
+        )
     }
 
     private func insertBlockEmbed(_ embed: String) {
@@ -388,6 +582,29 @@ extension NativeTextView {
             }
         }
         return nil
+    }
+
+    private func pasteboardTypeSummary(_ pasteboard: NSPasteboard) -> String {
+        let typeNames = pasteboard.types?.map(\.rawValue) ?? []
+        guard !typeNames.isEmpty else { return "none" }
+        let shown = typeNames.prefix(12).joined(separator: "|")
+        if typeNames.count > 12 {
+            return "\(shown)|+\(typeNames.count - 12)"
+        }
+        return shown
+    }
+
+    private func utf16Length(_ text: String?) -> Int {
+        guard let text else { return -1 }
+        return (text as NSString).length
+    }
+
+    private func lineBreakCount(_ text: String) -> Int {
+        text.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) }
+    }
+
+    private func elapsedMilliseconds(since start: CFAbsoluteTime) -> Double {
+        (CFAbsoluteTimeGetCurrent() - start) * 1_000
     }
 
     private func htmlString(from pasteboard: NSPasteboard) -> String? {

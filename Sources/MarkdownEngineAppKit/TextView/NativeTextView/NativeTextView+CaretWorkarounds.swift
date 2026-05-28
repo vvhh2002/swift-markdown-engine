@@ -49,6 +49,81 @@ extension NativeTextView {
         }
     }
 
+    func refreshInsertionPointAfterPointerSelectionCorrection(
+        from previousSelection: NSRange,
+        to correctedSelection: NSRange
+    ) {
+        guard correctedSelection.length == 0 else { return }
+
+        let documentLength = currentTextLength()
+        for location in [previousSelection.location, correctedSelection.location] {
+            guard let refreshRange = caretRefreshRange(near: location, documentLength: documentLength) else {
+                continue
+            }
+            layoutBridge?.ensureLayout(for: refreshRange)
+            layoutBridge?.invalidateDisplay(forCharacterRange: refreshRange)
+        }
+
+        updateInsertionPointStateAndRestartTimer(true)
+        applyBlockImageCaretPolicy()
+        fixPhantomTrailingCaret()
+
+        let indicator = subviews.first { type(of: $0) == NSTextInsertionIndicator.self }
+        let indicatorFrame = indicator.map { formatDebugRect($0.frame) } ?? "nil"
+        let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
+        let windowKey = window?.isKeyWindow ?? false
+        let firstResponderIsTextView = window?.firstResponder === self
+        markdownEditorLogger.debug(
+            "Pointer static click caret refreshed. from=(\(previousSelection.location, privacy: .public), \(previousSelection.length, privacy: .public)), to=(\(correctedSelection.location, privacy: .public), \(correctedSelection.length, privacy: .public)), indicator=\(indicatorFrame, privacy: .public), hidden=\(indicator?.isHidden ?? false, privacy: .public), scroll=\(self.formatDebugPoint(scrollOffset), privacy: .public), visible=\(self.formatDebugRect(self.visibleRect), privacy: .public), windowKey=\(windowKey, privacy: .public), firstResponderIsTextView=\(firstResponderIsTextView, privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "Pointer static click caret refreshed. from=(\(previousSelection.location), \(previousSelection.length)), to=(\(correctedSelection.location), \(correctedSelection.length)), indicator=\(indicatorFrame), hidden=\(indicator?.isHidden ?? false), scroll=\(formatDebugPoint(scrollOffset)), visible=\(formatDebugRect(visibleRect)), windowKey=\(windowKey), firstResponderIsTextView=\(firstResponderIsTextView)"
+        )
+    }
+
+    func insertionPointRect(forCollapsedSelection selection: NSRange) -> CGRect? {
+        guard selection.length == 0,
+              let textLayoutManager,
+              let textContentStorage = textLayoutManager.textContentManager as? NSTextContentStorage else {
+            return nil
+        }
+
+        let documentLength = currentTextLength()
+        let location = min(max(0, selection.location), documentLength)
+        if let refreshRange = caretRefreshRange(near: location, documentLength: documentLength) {
+            layoutBridge?.ensureLayout(for: refreshRange)
+        } else {
+            textLayoutManager.textViewportLayoutController.layoutViewport()
+        }
+
+        guard let documentLocation = textContentStorage.location(
+            textContentStorage.documentRange.location,
+            offsetBy: location
+        ) else {
+            return nil
+        }
+
+        var layoutRect: CGRect?
+        textLayoutManager.enumerateTextSegments(
+            in: NSTextRange(location: documentLocation),
+            type: .standard,
+            options: [.rangeNotRequired]
+        ) { _, frame, _, _ in
+            layoutRect = frame
+            return false
+        }
+        return layoutRect
+    }
+
+    private func caretRefreshRange(near location: Int, documentLength: Int) -> NSRange? {
+        guard documentLength > 0 else { return nil }
+        let clampedLocation = min(max(0, location), documentLength)
+        if clampedLocation < documentLength {
+            return NSRange(location: clampedLocation, length: 1)
+        }
+        return NSRange(location: documentLength - 1, length: 1)
+    }
+
     /// After collapsed→visible, the indicator frame stays at image height; snap it to the layout manager's actual caret rect.
     func resizeIndicatorToLayoutCaret(_ indicator: NSView) {
         guard let tlm = textLayoutManager,

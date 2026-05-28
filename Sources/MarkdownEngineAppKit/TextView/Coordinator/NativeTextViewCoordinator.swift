@@ -17,6 +17,15 @@ let markdownEditorLogger = Logger(
     category: "EditorState"
 )
 
+func markdownEditorUITestLog(_ message: @autoclosure () -> String) {
+    guard ProcessInfo.processInfo.environment["INCHNOTE_UI_TESTING"] == "1",
+          let data = (message() + "\n").data(using: .utf8) else {
+        return
+    }
+
+    FileHandle.standardError.write(data)
+}
+
 /// `NSTextViewDelegate` that bridges ``NativeTextViewWrapper`` and the
 /// underlying `NSTextView`.
 ///
@@ -32,13 +41,16 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var fontSize: CGFloat
     var configuration: MarkdownEditorConfiguration = .default {
         didSet {
-            subscribeToBusNotifications(replacing: oldValue.services.bus)
+            if oldValue.services.bus.nativeTextViewObserverNames != configuration.services.bus.nativeTextViewObserverNames {
+                subscribeToBusNotifications(replacing: oldValue.services.bus)
+            }
             subscribeToAppearanceNotification()
             subscribeToImageNotification()
             subscribeToDiagramNotification()
         }
     }
     private var busObservers: [NSObjectProtocol] = []
+    var scrollViewObserverTokens: [NSObjectProtocol] = []
     private var registeredAppearanceObserverName: Notification.Name?
     private var registeredImageObserverName: Notification.Name?
     private var registeredDiagramObserverName: Notification.Name?
@@ -103,6 +115,15 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
     var selectionEntryOrigin: SelectionEntryOrigin = .programmatic
+    var sourcePasteDeferredRefreshGeneration = 0
+    var sourcePasteDeferredRefreshWorkItem: DispatchWorkItem?
+    var pendingSourcePasteBindingText: String?
+    var pendingSourcePasteBindingGeneration = 0
+    var sourcePasteSelectionFastPathUntil: Date?
+    var sourcePasteSelectionFastPathGeneration = 0
+    var wysiwygPasteSelectionFastPathUntil: Date?
+    var wysiwygPasteImmediateSelectionFastPathUntil: Date?
+    var wysiwygPasteSelectionFastPathGeneration = 0
 
     var cachedCodeBlockTokens: [(index: Int, token: MarkdownToken)] = []
     var editorSession = EditorSession(text: "")
@@ -366,6 +387,32 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         invalidateSelectionDerivedWork()
         NotificationCenter.default.removeObserver(self)
         busObservers.forEach(NotificationCenter.default.removeObserver(_:))
+        scrollViewObserverTokens.forEach(NotificationCenter.default.removeObserver(_:))
+    }
+}
+
+private extension MarkdownEditorBus {
+    var nativeTextViewObserverNames: [Notification.Name?] {
+        [
+            applyBoldRequest,
+            applyItalicRequest,
+            applyInlineCodeRequest,
+            applyCodeBlockRequest,
+            applyLinkRequest,
+            applyWikiLinkRequest,
+            applyHeadingRequest,
+            applyListRequest,
+            applyTaskCheckboxToggleRequest,
+            applyTableEditRequest,
+            insertTextRequest,
+            setSelectionRequest,
+            revealRangeRequest,
+            simulateMarkedTextRequest,
+            findScrollToRange,
+            findClearHighlights,
+            highlightRangesRequest,
+            clearRangeHighlightsRequest
+        ]
     }
 }
 

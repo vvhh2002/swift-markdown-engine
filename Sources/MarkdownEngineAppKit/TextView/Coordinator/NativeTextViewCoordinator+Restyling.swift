@@ -582,7 +582,9 @@ extension NativeTextViewCoordinator {
         sourceSelection: NSRange,
         parsed: ParsedDocument,
         activeTokenIndices: Set<Int>,
-        entryOrigin: SelectionEntryOrigin? = nil
+        entryOrigin: SelectionEntryOrigin? = nil,
+        sourceRevealAnchorRange: NSRange? = nil,
+        flushPointerLayoutAfterRestore: Bool = true
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg else { return false }
         let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
@@ -627,9 +629,16 @@ extension NativeTextViewCoordinator {
             location: min(displaySelection.location, displayLength),
             length: min(displaySelection.length, max(0, displayLength - min(displaySelection.location, displayLength)))
         )
+        let currentDisplaySelection = displayState?.displayRange(forStorageRange: adjustedSourceSelection)
         markdownEditorLogger.debug(
             "WYSIWYG source block refresh applying. visibleTokens=\(sourceVisibleTokens.count, privacy: .public), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), adjustedSourceSelection=(\(adjustedSourceSelection.location, privacy: .public), \(adjustedSourceSelection.length, privacy: .public)), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), safeSelection=(\(safeSelection.location, privacy: .public), \(safeSelection.length, privacy: .public)), displayLength=\(displayLength, privacy: .public), containsFence=\(containsFence, privacy: .public)"
         )
+        if let nativeTextView = textView as? NativeTextView {
+            let beforeRanges = currentDisplaySelection.map { [("currentDisplaySelection", $0)] } ?? []
+            markdownEditorLogger.debug(
+                "WYSIWYG source block refresh layout before apply. \(nativeTextView.pointerLayoutDebugSnapshot(reason: "sourceBlockRefresh.beforeApply", ranges: beforeRanges), privacy: .public)"
+            )
+        }
 
         let applyRefresh = {
             self.isProgrammaticEdit = true
@@ -639,11 +648,30 @@ extension NativeTextViewCoordinator {
             AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
             (textView as? NativeTextView)?.suppressAutoRevealOnce = true
             textView.setSelectedRange(safeSelection)
+            if let nativeTextView = textView as? NativeTextView {
+                markdownEditorLogger.debug(
+                    "WYSIWYG source block refresh layout after apply. \(nativeTextView.pointerLayoutDebugSnapshot(reason: "sourceBlockRefresh.afterApply", ranges: [("safeSelection", safeSelection)]), privacy: .public)"
+                )
+            }
             self.isProgrammaticEdit = false
         }
         if let nativeTextView = textView as? NativeTextView {
+            let anchorBeforeRange = sourceRevealAnchorRange.flatMap {
+                self.displayState?.mergedDisplayRange(intersectingStorageRange: $0)
+            }
+            let maxAnchorDelta = sourceRevealAnchorRange == nil
+                ? nil
+                : max(textView.visibleRect.height * 3, 2_400)
             nativeTextView.preservePointerScrollDuringMutation(
                 reason: "sourceBlockRefresh",
+                anchorBeforeRange: anchorBeforeRange,
+                anchorAfterRange: {
+                    sourceRevealAnchorRange.flatMap {
+                        nextState.mergedDisplayRange(intersectingStorageRange: $0)
+                    }
+                },
+                maxAnchorDelta: maxAnchorDelta,
+                flushLayoutAfterRestore: flushPointerLayoutAfterRestore,
                 applyRefresh
             )
         } else {
@@ -859,6 +887,8 @@ extension NativeTextViewCoordinator {
         sourceSelection requestedSourceSelection: NSRange? = nil,
         in textView: NSTextView
     ) -> Bool {
+        let activationStart = CFAbsoluteTimeGetCurrent()
+        let initialScroll = textView.enclosingScrollView?.contentView.bounds.origin
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {
@@ -896,8 +926,18 @@ extension NativeTextViewCoordinator {
             markup: parsed.markup,
             entryOrigin: .explicitCommand
         )
+        let sourceRevealNodeSummary = sourceRevealNode.map { node -> String in
+            let token = node.tokenIndex.map(String.init) ?? "nil"
+            let contentRange = node.contentRange.map { "\($0.location),\($0.length)" } ?? "nil"
+            let nodeDisplayRange = currentState.mergedDisplayRange(intersectingStorageRange: node.range)
+                .map { "\($0.location),\($0.length)" } ?? "nil"
+            return "kind=\(node.kind), token=\(token), range=\(node.range.location),\(node.range.length), content=\(contentRange), display=\(nodeDisplayRange)"
+        } ?? "nil"
         markdownEditorLogger.debug(
-            "Activate WYSIWYG source block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public)"
+            "Activate WYSIWYG source block requested. displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), activeTokens=\(nextActiveTokens.count, privacy: .public), visibleTokens=\(sourceVisibleTokens.count, privacy: .public), currentVisibleTokens=\(currentState.activeTokenIndices.count, privacy: .public), initialScrollY=\(initialScroll?.y ?? .nan, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public)"
+        )
+        markdownEditorLogger.debug(
+            "Activate WYSIWYG source block target. node=\(sourceRevealNodeSummary, privacy: .public), layout=\((textView as? NativeTextView)?.pointerLayoutDebugSnapshot(reason: "sourceBlockActivation.request", ranges: [("clickDisplayRange", displayRange)]) ?? "nativeTextView=nil", privacy: .public)"
         )
         guard !sourceVisibleTokens.isEmpty,
               currentState.activeTokenIndices != sourceVisibleTokens else {
@@ -906,18 +946,34 @@ extension NativeTextViewCoordinator {
         }
 
         activeTokenIndices = nextActiveTokens
+        let refreshStart = CFAbsoluteTimeGetCurrent()
         guard refreshWYSIWYGDisplayStateForActiveSourceBlocks(
             textView,
             sourceText: sourceText,
             sourceSelection: sourceSelection,
             parsed: parsed,
             activeTokenIndices: nextActiveTokens,
-            entryOrigin: .explicitCommand
+            entryOrigin: .explicitCommand,
+            sourceRevealAnchorRange: sourceRevealNode?.range,
+            flushPointerLayoutAfterRestore: false
         ) else {
+            markdownEditorLogger.debug(
+                "Activate WYSIWYG source block refresh skipped. elapsedMS=\((CFAbsoluteTimeGetCurrent() - activationStart) * 1_000, privacy: .public), scrollY=\(textView.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public)"
+            )
             return false
+        }
+        markdownEditorLogger.debug(
+            "Activate WYSIWYG source block refresh done. refreshMS=\((CFAbsoluteTimeGetCurrent() - refreshStart) * 1_000, privacy: .public), selected=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public)), scrollY=\(textView.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public)"
+        )
+        if let nativeTextView = textView as? NativeTextView {
+            markdownEditorLogger.debug(
+                "Activate WYSIWYG source block layout after refresh. \(nativeTextView.pointerLayoutDebugSnapshot(reason: "sourceBlockActivation.afterRefresh", ranges: [("selectedAfterRefresh", textView.selectedRange())]), privacy: .public)"
+            )
         }
 
         let finishActivation = {
+            let finishStart = CFAbsoluteTimeGetCurrent()
+            let beforeFinishScroll = textView.enclosingScrollView?.contentView.bounds.origin
             textView.window?.makeFirstResponder(textView)
             self.restyleTextView(
                 textView,
@@ -928,14 +984,37 @@ extension NativeTextViewCoordinator {
             self.previousActiveTokenIndices = self.activeTokenIndices
             self.previousCaretLocation = textView.selectedRange().location
             self.updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+            markdownEditorLogger.debug(
+                "Activate WYSIWYG source block finish done. finishMS=\((CFAbsoluteTimeGetCurrent() - finishStart) * 1_000, privacy: .public), beforeScrollY=\(beforeFinishScroll?.y ?? .nan, privacy: .public), afterScrollY=\(textView.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public), selected=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public))"
+            )
+            if let nativeTextView = textView as? NativeTextView {
+                markdownEditorLogger.debug(
+                    "Activate WYSIWYG source block layout after finish. \(nativeTextView.pointerLayoutDebugSnapshot(reason: "sourceBlockActivation.afterFinish", ranges: [("selectedAfterFinish", textView.selectedRange())]), privacy: .public)"
+                )
+            }
         }
         if let nativeTextView = textView as? NativeTextView {
+            let activationAnchorDisplayRange = sourceRevealNode
+                .flatMap { self.displayState?.mergedDisplayRange(intersectingStorageRange: $0.range) }
+                ?? textView.selectedRange()
+            let maxAnchorDelta = max(textView.visibleRect.height * 3, 2_400)
             nativeTextView.preservePointerScrollDuringMutation(
                 reason: "sourceBlockActivationRestyle",
+                anchorBeforeRange: activationAnchorDisplayRange,
+                anchorAfterRange: { activationAnchorDisplayRange },
+                maxAnchorDelta: maxAnchorDelta,
                 finishActivation
             )
         } else {
             finishActivation()
+        }
+        markdownEditorLogger.debug(
+            "Activate WYSIWYG source block complete. totalMS=\((CFAbsoluteTimeGetCurrent() - activationStart) * 1_000, privacy: .public), initialScrollY=\(initialScroll?.y ?? .nan, privacy: .public), finalScrollY=\(textView.enclosingScrollView?.contentView.bounds.origin.y ?? .nan, privacy: .public)"
+        )
+        if let nativeTextView = textView as? NativeTextView {
+            markdownEditorLogger.debug(
+                "Activate WYSIWYG source block layout complete. \(nativeTextView.pointerLayoutDebugSnapshot(reason: "sourceBlockActivation.complete", ranges: [("selectedComplete", textView.selectedRange())]), privacy: .public)"
+            )
         }
         return true
     }

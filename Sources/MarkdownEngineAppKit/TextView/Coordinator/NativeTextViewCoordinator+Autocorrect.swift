@@ -21,18 +21,45 @@ extension NativeTextViewCoordinator {
         latexTokens: [MarkdownToken]? = nil,
         allTokens: [MarkdownToken]? = nil
     ) {
+        if configuration.editingMode == .source {
+            let hadAutomaticChecking = textView.isAutomaticSpellingCorrectionEnabled
+                || textView.isContinuousSpellCheckingEnabled
+                || textView.isGrammarCheckingEnabled
+                || textView.isAutomaticQuoteSubstitutionEnabled
+                || textView.isAutomaticDataDetectionEnabled
+            textView.isAutomaticSpellingCorrectionEnabled = false
+            textView.isContinuousSpellCheckingEnabled = false
+            textView.isGrammarCheckingEnabled = false
+            textView.isAutomaticQuoteSubstitutionEnabled = false
+            textView.isAutomaticDataDetectionEnabled = false
+            textView.isAutomaticDashSubstitutionEnabled = false
+            cachedSpellingDisabled = true
+            if hadAutomaticChecking {
+                markdownEditorLogger.debug("Source mode automatic text checking disabled")
+            }
+            return
+        }
+
         // Prefer precomputed tokens to avoid the expensive textView.string bridge on long docs.
+        let fallbackParsed: ParsedDocument? = (codeTokens == nil || latexTokens == nil || allTokens == nil)
+            ? parsedDocument(for: textView.string)
+            : nil
+
         let inCode: Bool
         if let codeTokens = codeTokens {
             inCode = MarkdownDetection.isInsideCodeBlock(location: caretLocation, codeTokens: codeTokens)
         } else {
-            inCode = MarkdownDetection.isInsideCodeBlock(location: caretLocation, in: textView.string)
+            inCode = fallbackParsed.map {
+                MarkdownDetection.isInsideCodeBlock(location: caretLocation, markup: $0.markup)
+            } ?? false
         }
         let inLatex: Bool
         if let latexTokens = latexTokens {
             inLatex = MarkdownDetection.isInsideLatex(location: caretLocation, latexTokens: latexTokens)
         } else {
-            inLatex = MarkdownDetection.isInsideLatex(location: caretLocation, in: textView.string)
+            inLatex = fallbackParsed.map {
+                MarkdownDetection.isInsideLatex(location: caretLocation, markup: $0.markup)
+            } ?? false
         }
         let inSpellcheckSuppressedToken: Bool
         if let allTokens = allTokens {
@@ -41,19 +68,29 @@ extension NativeTextViewCoordinator {
                     && NSLocationInRange(caretLocation, token.range)
             }
         } else {
-            inSpellcheckSuppressedToken = isInsideSpellcheckSuppressedToken(location: caretLocation, in: textView.string)
+            inSpellcheckSuppressedToken = (fallbackParsed?.tokens ?? []).contains { token in
+                (token.kind == .wikiLink || token.kind == .link || token.kind == .image || token.kind == .imageEmbed)
+                    && NSLocationInRange(caretLocation, token.range)
+            }
         }
         let shouldDisableSpelling = inCode || inLatex || inSpellcheckSuppressedToken
 
-        if cachedSpellingDisabled == shouldDisableSpelling {
+        let desiredAutomaticCheckingEnabled = !shouldDisableSpelling
+        if cachedSpellingDisabled == shouldDisableSpelling,
+           textView.isAutomaticSpellingCorrectionEnabled == desiredAutomaticCheckingEnabled,
+           textView.isContinuousSpellCheckingEnabled == desiredAutomaticCheckingEnabled,
+           textView.isGrammarCheckingEnabled == desiredAutomaticCheckingEnabled,
+           textView.isAutomaticQuoteSubstitutionEnabled == desiredAutomaticCheckingEnabled,
+           textView.isAutomaticDataDetectionEnabled == desiredAutomaticCheckingEnabled {
             return
         }
         cachedSpellingDisabled = shouldDisableSpelling
 
-        textView.isAutomaticSpellingCorrectionEnabled = !shouldDisableSpelling
-        textView.isContinuousSpellCheckingEnabled = !shouldDisableSpelling
-        textView.isGrammarCheckingEnabled = !shouldDisableSpelling
-        textView.isAutomaticQuoteSubstitutionEnabled = !shouldDisableSpelling
+        textView.isAutomaticSpellingCorrectionEnabled = desiredAutomaticCheckingEnabled
+        textView.isContinuousSpellCheckingEnabled = desiredAutomaticCheckingEnabled
+        textView.isGrammarCheckingEnabled = desiredAutomaticCheckingEnabled
+        textView.isAutomaticQuoteSubstitutionEnabled = desiredAutomaticCheckingEnabled
+        textView.isAutomaticDataDetectionEnabled = desiredAutomaticCheckingEnabled
         textView.isAutomaticDashSubstitutionEnabled = false
     }
 

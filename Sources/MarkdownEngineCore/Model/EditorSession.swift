@@ -514,10 +514,13 @@ public enum EditorCommandPlanner {
 }
 
 public struct EditorSession: Sendable {
+    public static let defaultHistoryLimit = 100
+
     public private(set) var state: EditorState
     public private(set) var history: [EditorTransaction]
     public private(set) var redoHistory: [EditorTransaction]
     public var configuration: MarkdownCoreConfiguration
+    public let historyLimit: Int
     private var parsedDocumentMemo: ParsedDocumentMemo?
 
     private struct ParsedDocumentMemo: Sendable, Equatable {
@@ -543,6 +546,27 @@ public struct EditorSession: Sendable {
         )
     }
 
+    private mutating func appendUndoTransaction(_ transaction: EditorTransaction) {
+        let limit = historyLimit
+        guard limit > 0 else { return }
+        history.append(transaction)
+        Self.trimHistory(&history, limit: limit)
+    }
+
+    private mutating func appendRedoTransaction(_ transaction: EditorTransaction) {
+        let limit = historyLimit
+        guard limit > 0 else { return }
+        redoHistory.append(transaction)
+        Self.trimHistory(&redoHistory, limit: limit)
+    }
+
+    private static func trimHistory(_ transactions: inout [EditorTransaction], limit: Int) {
+        let overflow = transactions.count - limit
+        if overflow > 0 {
+            transactions.removeFirst(overflow)
+        }
+    }
+
     public var selectionContext: EditorSelectionContext {
         EditorSelectionContext.make(
             selection: state.selection,
@@ -556,9 +580,11 @@ public struct EditorSession: Sendable {
         documentId: String = "default",
         text: String,
         configuration: MarkdownCoreConfiguration = .default,
-        selectedRange: NSRange = NSRange(location: 0, length: 0)
+        selectedRange: NSRange = NSRange(location: 0, length: 0),
+        historyLimit: Int = Self.defaultHistoryLimit
     ) {
         self.configuration = configuration
+        self.historyLimit = max(0, historyLimit)
         self.history = []
         self.redoHistory = []
         self.state = Self.makeState(
@@ -638,6 +664,38 @@ public struct EditorSession: Sendable {
         parsedDocumentMemo = ParsedDocumentMemo(
             text: state.sourceText,
             syntaxExtensions: self.configuration.syntaxExtensions,
+            document: state.parsedDocument
+        )
+        return state
+    }
+
+    @discardableResult
+    public mutating func replacePrecomputedExternalState(
+        documentId: String? = nil,
+        text: String,
+        parsedDocument: MarkdownParsedDocument,
+        displayState: MarkdownDisplayState,
+        selectedStorageRange: NSRange? = nil,
+        activeTokenIndices: Set<Int>? = nil,
+        composition: EditorCompositionState? = nil
+    ) -> EditorState {
+        let nextDocumentId = documentId ?? state.documentId
+        let selectionRange = selectedStorageRange ?? state.selection.storageRange
+        let safeSelection = clamped(selectionRange, inLength: (text as NSString).length)
+        let selection = EditorSelection.storage(safeSelection, displayState: displayState)
+        state = EditorState(
+            documentId: nextDocumentId,
+            sourceText: text,
+            parsedDocument: parsedDocument,
+            displayState: displayState,
+            selection: selection,
+            activeTokenIndices: activeTokenIndices ?? displayState.activeTokenIndices,
+            composition: composition,
+            revision: state.revision
+        )
+        parsedDocumentMemo = ParsedDocumentMemo(
+            text: state.sourceText,
+            syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
         return state
@@ -746,7 +804,7 @@ public struct EditorSession: Sendable {
                 renderPatch: patch
             )
             if source != .composition {
-                history.append(transaction)
+                appendUndoTransaction(transaction)
                 redoHistory.removeAll()
             }
             return EditorTransactionResult(
@@ -845,6 +903,18 @@ public struct EditorSession: Sendable {
         dispatch(.redo(source: source))
     }
 
+    @discardableResult
+    public mutating func applySourceFastPathTextEdit(
+        _ edit: MarkdownTextEdit,
+        source: EditorCommandSource = .paste
+    ) -> EditorTransactionResult {
+        applyFastPath(
+            Self.operations(for: edit, in: state.sourceText),
+            command: .applyTextEdit(edit, source: source),
+            source: source
+        )
+    }
+
     private mutating func apply(
         _ operations: [EditorOperation],
         command: EditorCommand,
@@ -911,7 +981,94 @@ public struct EditorSession: Sendable {
             renderPatch: patch
         )
         if source != .composition {
-            history.append(transaction)
+            appendUndoTransaction(transaction)
+            redoHistory.removeAll()
+        }
+        return EditorTransactionResult(
+            state: state,
+            transaction: transaction,
+            renderPatch: patch,
+            didChangeDocument: before.sourceText != state.sourceText,
+            didChangeSelection: before.selection != state.selection,
+            didChangeComposition: before.composition != state.composition
+        )
+    }
+
+    private mutating func applyFastPath(
+        _ operations: [EditorOperation],
+        command: EditorCommand,
+        source: EditorCommandSource
+    ) -> EditorTransactionResult {
+        let before = state
+        guard !operations.isEmpty else {
+            let patch = Self.renderPatch(before: before, after: before, operations: [])
+            return EditorTransactionResult(
+                state: before,
+                transaction: nil,
+                renderPatch: patch,
+                didChangeDocument: false,
+                didChangeSelection: false,
+                didChangeComposition: false
+            )
+        }
+
+        var nextSource = before.sourceText
+        var inverseOperationsInApplicationOrder: [EditorOperation] = []
+        var previousSelection = before.selection.storageRange
+        for operation in operations {
+            guard let inverse = operation.inverse(
+                in: nextSource,
+                previousSelection: previousSelection
+            ),
+                  let operationResult = operation.applied(to: nextSource) else {
+                let patch = Self.renderPatch(before: before, after: before, operations: [])
+                return EditorTransactionResult(
+                    state: before,
+                    transaction: nil,
+                    renderPatch: patch,
+                    didChangeDocument: false,
+                    didChangeSelection: false,
+                    didChangeComposition: false
+                )
+            }
+            inverseOperationsInApplicationOrder.append(inverse)
+            nextSource = operationResult
+            previousSelection = operation.selectedRange
+        }
+
+        let displayState = MarkdownDisplayService.makeSourceIdentityState(from: nextSource)
+        let parsedDocument = MarkdownParsedDocument.sourceIdentityPlaceholder(
+            nextSource,
+            syntaxExtensions: configuration.syntaxExtensions,
+            model: displayState.documentModel
+        )
+        state = EditorState(
+            documentId: before.documentId,
+            sourceText: nextSource,
+            parsedDocument: parsedDocument,
+            displayState: displayState,
+            selection: .storage(operations.last?.selectedRange ?? before.selection.storageRange, displayState: displayState),
+            activeTokenIndices: [],
+            composition: nil,
+            revision: before.revision + 1
+        )
+        parsedDocumentMemo = ParsedDocumentMemo(
+            text: state.sourceText,
+            syntaxExtensions: configuration.syntaxExtensions,
+            document: state.parsedDocument
+        )
+        let patch = Self.renderPatch(before: before, after: state, operations: operations)
+        let inverseOperations = Array(inverseOperationsInApplicationOrder.reversed())
+        let transaction = EditorTransaction(
+            command: command,
+            operations: operations,
+            inverseOperations: inverseOperations,
+            before: before,
+            after: state,
+            renderPatch: patch
+        )
+        if source != .composition {
+            appendUndoTransaction(transaction)
             redoHistory.removeAll()
         }
         return EditorTransactionResult(
@@ -1016,7 +1173,7 @@ public struct EditorSession: Sendable {
             to: before,
             configuration: configuration
         ) else {
-            history.append(original)
+            appendUndoTransaction(original)
             return Self.noChangeResult(state: before)
         }
         state = after
@@ -1025,7 +1182,7 @@ public struct EditorSession: Sendable {
             syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
-        redoHistory.append(original)
+        appendRedoTransaction(original)
         let patch = Self.renderPatch(before: before, after: after, operations: original.inverseOperations)
         let transaction = EditorTransaction(
             command: command,
@@ -1055,7 +1212,7 @@ public struct EditorSession: Sendable {
             to: before,
             configuration: configuration
         ) else {
-            redoHistory.append(original)
+            appendRedoTransaction(original)
             return Self.noChangeResult(state: before)
         }
         state = after
@@ -1064,7 +1221,7 @@ public struct EditorSession: Sendable {
             syntaxExtensions: configuration.syntaxExtensions,
             document: state.parsedDocument
         )
-        history.append(original)
+        appendUndoTransaction(original)
         let patch = Self.renderPatch(before: before, after: after, operations: original.operations)
         let transaction = EditorTransaction(
             command: command,

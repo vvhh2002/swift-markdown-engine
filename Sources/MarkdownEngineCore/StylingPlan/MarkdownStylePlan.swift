@@ -934,6 +934,9 @@ public enum MarkdownStylePlanner {
         let text = document.text
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
+        guard configuration.editingMode != .source else {
+            return []
+        }
         let codeNodes = document.markup.descendants(includingSelf: true)
             .filter { $0.kind.suppressesInlineStyling }
         let performanceDecision = MarkdownStylingPerformanceRules.decision(

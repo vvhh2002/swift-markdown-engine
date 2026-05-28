@@ -14,6 +14,11 @@ final class ClampedScrollView: NSScrollView {
     private var scrollYBeforeLiveResize: CGFloat?
 
     override func scrollWheel(with event: NSEvent) {
+        if let nativeTextView = documentView as? NativeTextView,
+           nativeTextView.consumePostClickMomentumScrollIfNeeded(event) {
+            return
+        }
+        (documentView as? NativeTextView)?.recordUserScrollWheelEvent(event)
         super.scrollWheel(with: event)
         clampToInsets()
     }
@@ -26,8 +31,15 @@ final class ClampedScrollView: NSScrollView {
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         if let y = scrollYBeforeLiveResize {
+            let before = contentView.bounds.origin
             contentView.scroll(to: NSPoint(x: contentView.bounds.origin.x, y: y))
             reflectScrolledClipView(contentView)
+            let after = contentView.bounds.origin
+            if abs(before.x - after.x) > 0.5 || abs(before.y - after.y) > 0.5 {
+                markdownEditorLogger.debug(
+                    "Scroll live resize restore. before=(\(before.x, privacy: .public), \(before.y, privacy: .public)), after=(\(after.x, privacy: .public), \(after.y, privacy: .public)), targetY=\(y, privacy: .public)"
+                )
+            }
             clampToInsets()
         }
         scrollYBeforeLiveResize = nil
@@ -36,11 +48,16 @@ final class ClampedScrollView: NSScrollView {
     func clampToInsets() {
         guard let doc = documentView else { return }
         if let nativeTextView = doc as? NativeTextView,
-           let lockedOrigin = nativeTextView.activePointerScrollLockOrigin {
+           let lockedOrigin = nativeTextView.pointerScrollLockOriginForClamp(
+            currentEvent: NSApplication.shared.currentEvent
+           ) {
             let current = contentView.bounds.origin
             if abs(current.x - lockedOrigin.x) > 0.5 || abs(current.y - lockedOrigin.y) > 0.5 {
                 contentView.scroll(to: lockedOrigin)
                 reflectScrolledClipView(contentView)
+                markdownEditorLogger.debug(
+                    "Scroll clamp applied. reason=pointerLock, before=(\(current.x, privacy: .public), \(current.y, privacy: .public)), after=(\(lockedOrigin.x, privacy: .public), \(lockedOrigin.y, privacy: .public)), textLength=\(nativeTextView.currentTextLength(), privacy: .public)"
+                )
             }
             return
         }
@@ -54,6 +71,10 @@ final class ClampedScrollView: NSScrollView {
         if clampedY != b.origin.y {
             contentView.scroll(to: NSPoint(x: b.origin.x, y: clampedY))
             reflectScrolledClipView(contentView)
+            let viewportHeight = contentView.bounds.height
+            markdownEditorLogger.debug(
+                "Scroll clamp applied. reason=insets, before=(\(b.origin.x, privacy: .public), \(b.origin.y, privacy: .public)), after=(\(b.origin.x, privacy: .public), \(clampedY, privacy: .public)), minY=\(minY, privacy: .public), maxY=\(maxY, privacy: .public), realHeight=\(realHeight, privacy: .public), viewportHeight=\(viewportHeight, privacy: .public)"
+            )
         }
     }
 }

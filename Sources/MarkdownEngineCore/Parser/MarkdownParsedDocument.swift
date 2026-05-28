@@ -94,6 +94,13 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         _ text: String,
         syntaxExtensions: MarkdownSyntaxExtensionOptions = .default
     ) -> MarkdownParsedDocument {
+        if let document = MarkdownParsedDocumentMemo.document(
+            for: text,
+            syntaxExtensions: syntaxExtensions
+        ) {
+            return document
+        }
+
         let markup = MarkdownMarkupParser.parse(text, syntaxExtensions: syntaxExtensions)
         let document = MarkdownParsedDocument(
             text: text,
@@ -147,6 +154,28 @@ public struct MarkdownParsedDocument: Sendable, Equatable {
         configuration: MarkdownCoreConfiguration
     ) -> MarkdownParsedDocument {
         parse(text, tokens: precomputedTokens, syntaxExtensions: configuration.syntaxExtensions)
+    }
+
+    public static func sourceIdentityPlaceholder(
+        _ text: String,
+        syntaxExtensions: MarkdownSyntaxExtensionOptions = .default,
+        model: MarkdownDocumentModel? = nil
+    ) -> MarkdownParsedDocument {
+        let documentModel = model ?? MarkdownDocumentModel.sourceIdentityPlaceholder(from: text)
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        let sourceRange = documentModel.sourceMap.sourceRange(for: fullRange)
+        let markup = MarkdownMarkupNode(
+            kind: .document,
+            range: fullRange,
+            sourceRange: sourceRange
+        )
+        return MarkdownParsedDocument(
+            text: text,
+            syntaxExtensions: syntaxExtensions,
+            tokens: [],
+            markup: markup,
+            model: documentModel
+        )
     }
 
     public func activeNodeIDs(forTokenIndices tokenIndices: Set<Int>) -> Set<MarkdownMarkupNodeID> {

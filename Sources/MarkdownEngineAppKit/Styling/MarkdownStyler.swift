@@ -204,6 +204,10 @@ enum MarkdownStyler {
             configuration: configuration
         )
 
+        guard configuration.editingMode != .source else {
+            return []
+        }
+
         var result: [StyledRange] = []
         let semanticPlan = renderPlan.styledRanges
         result += MarkdownStyleApplierAppKit.attributes(
