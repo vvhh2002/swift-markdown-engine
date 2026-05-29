@@ -57,13 +57,16 @@ extension NativeTextViewCoordinator {
                 }
             }
         }
-        if (tv as? NativeTextView)?.isApplyingMarkedText == true {
+        if let nativeTextView = tv as? NativeTextView,
+           nativeTextView.isApplyingMarkedText
+            || nativeTextView.markedTextOriginalDisplayRange != nil
+            || nativeTextView.hasMarkedText() {
             let rawSelection = tv.selectedRange()
             let fullLength = (tv.string as NSString).length
             previousCaretLocation = min(rawSelection.location, fullLength)
             pendingPreEditActiveTokenIndices = nil
             pendingEditedRange = nil
-            (tv as? NativeTextView)?.invalidateLineNumberRuler()
+            nativeTextView.invalidateLineNumberRuler()
             return
         }
         if isProgrammaticEdit {
@@ -106,6 +109,7 @@ extension NativeTextViewCoordinator {
         let fullLength = (tv.string as NSString).length
         invalidateSelectionDerivedWork()
         guard !tv.hasMarkedText() else { return }
+        inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
         let safeLocation = min(rawSelRange.location, fullLength)
         let safeSelRange = NSRange(location: safeLocation, length: 0)
         previousCaretLocation = safeSelRange.location
@@ -323,6 +327,16 @@ extension NativeTextViewCoordinator {
         let diagnosticsTextView = tv as? NativeTextView
         let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
         let diagnosticsStart = CFAbsoluteTimeGetCurrent()
+        var selectionPhaseStart = diagnosticsStart
+        var selectionPhaseTimings: [String] = []
+        func markSelectionPhase(_ name: String) {
+            let now = CFAbsoluteTimeGetCurrent()
+            let elapsedMS = (now - selectionPhaseStart) * 1_000
+            if elapsedMS > 5 {
+                selectionPhaseTimings.append("\(name)=\(String(format: "%.1f", elapsedMS))")
+            }
+            selectionPhaseStart = now
+        }
         if diagnosticsActive {
             diagnosticsTextView?.markSourcePasteDiagnostics("selectionDidChange.begin")
         }
@@ -331,8 +345,11 @@ extension NativeTextViewCoordinator {
             if diagnosticsActive || totalMS > 20 {
                 let selRange = tv.selectedRange()
                 let currentEventType = NSApplication.shared.currentEvent?.type
+                let phaseSummary = selectionPhaseTimings.isEmpty
+                    ? "none"
+                    : selectionPhaseTimings.joined(separator: ",")
                 markdownEditorLogger.debug(
-                    "Source paste selectionDidChange end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public))"
+                    "Source paste selectionDidChange end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), phases=\(phaseSummary, privacy: .public)"
                 )
                 if diagnosticsActive {
                     diagnosticsTextView?.markSourcePasteDiagnostics("selectionDidChange.end")
@@ -387,11 +404,22 @@ extension NativeTextViewCoordinator {
         } else if currentEventType == .leftMouseDown || currentEventType == .leftMouseUp {
             selectionEntryOrigin = .pointer
         }
+        if shouldDeferInputSelectionWork(eventType: currentEventType) {
+            previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
+            let remainingMS = max(0, inputSelectionSettleDeadline?.timeIntervalSinceNow ?? 0) * 1_000
+            markdownEditorLogger.debug(
+                "Input selection work deferred. event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public), entryOrigin=\(String(describing: self.selectionEntryOrigin), privacy: .public), remainingMS=\(remainingMS, privacy: .public), pendingEdit=\((self.pendingEditedRange != nil), privacy: .public), eventChars=\(self.inputSelectionEventCharacterSummary(), privacy: .public), selection=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), textLength=\((tv.string as NSString).length, privacy: .public)"
+            )
+            scheduleInputSettledSelectionWork(textView: tv)
+            markSelectionPhase("deferInput")
+            return
+        }
         logWYSIWYGSelectionMappingDebug(
             textView: tv,
             selection: selRange,
             eventType: currentEventType
         )
+        markSelectionPhase("mapping")
         if handleWYSIWYGNonInteractiveSelectionIfNeeded(
             textView: tv,
             selection: selRange,
@@ -450,11 +478,13 @@ extension NativeTextViewCoordinator {
         ) {
             return
         }
+        markSelectionPhase("fastPath")
 
         let sourceText = styleSourceText(for: tv.string)
         let sourceNSString = sourceText as NSString
         let sourceSelectionRange = storageSelectionRange(forDisplaySelection: selRange)
         let parsed = parsedDocument(for: sourceText)
+        markSelectionPhase("parse")
         if activateTableSourceRevealForKeyboardSelectionIfNeeded(
             textView: tv,
             sourceSelection: sourceSelectionRange,
@@ -493,6 +523,7 @@ extension NativeTextViewCoordinator {
             latexTokens: latexTokens,
             allTokens: tokens
         )
+        markSelectionPhase("activeTokens")
         if refreshWYSIWYGDisplayStateForActiveSourceBlocks(
             tv,
             sourceText: sourceText,
@@ -528,6 +559,7 @@ extension NativeTextViewCoordinator {
                 refreshCodeBlockSelections: true
             )
             publishRenderedElementBoxesDebug(from: tv, reason: "selection")
+            markSelectionPhase("sourceBlockRefresh")
             return
         }
         let caretLoc = selRange.location
@@ -571,6 +603,7 @@ extension NativeTextViewCoordinator {
                 previousActiveTokenIndices: previousActiveTokenIndices
             ))
         }
+        markSelectionPhase("paragraphs")
 
         let shouldSkipSelectionRestyle = pendingEditedRange != nil
         let tokensChanged = activeTokenIndices != prevActive
@@ -584,6 +617,7 @@ extension NativeTextViewCoordinator {
                 document: parsed.document
             )
         }
+        markSelectionPhase("restyle")
 
         if configuration.editingMode == .wysiwyg {
             self.previousActiveTokenIndices = self.activeTokenIndices
@@ -604,6 +638,7 @@ extension NativeTextViewCoordinator {
             )
             updateTableSelection(textView: tv)
             publishRenderedElementBoxesDebug(from: tv, reason: "selection")
+            markSelectionPhase("derived")
             return
         }
 
@@ -649,6 +684,7 @@ extension NativeTextViewCoordinator {
         )
         updateTableSelection(textView: tv)
         publishRenderedElementBoxesDebug(from: tv, reason: "selection")
+        markSelectionPhase("derived")
     }
 
     private func sourcePasteSelectionFastPathRemainingMilliseconds(now: Date = Date()) -> Double? {
@@ -937,6 +973,154 @@ extension NativeTextViewCoordinator {
     func selectionEventRawValue(_ eventType: NSEvent.EventType?) -> Int {
         guard let eventType else { return -1 }
         return Int(eventType.rawValue)
+    }
+
+    private func shouldDeferInputSelectionWork(eventType: NSEvent.EventType?) -> Bool {
+        let isKeyboardEvent = eventType == .keyDown || eventType == .keyUp
+        let isKeyboardOrigin = selectionEntryOrigin == .keyboard
+        guard isKeyboardEvent || isKeyboardOrigin else { return false }
+
+        let hasPendingEdit = pendingEditedRange != nil
+        let hasRecentInput: Bool
+        if let deadline = inputSelectionSettleDeadline,
+           deadline.timeIntervalSinceNow > 0 {
+            hasRecentInput = true
+        } else {
+            inputSelectionSettleDeadline = nil
+            hasRecentInput = false
+        }
+        guard hasPendingEdit || hasRecentInput else { return false }
+
+        guard let event = NSApplication.shared.currentEvent else {
+            return true
+        }
+        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) {
+            return false
+        }
+        guard isKeyboardEvent, let characters = inputSelectionEventCharacters(event) else {
+            return true
+        }
+        guard !characters.isEmpty else { return true }
+        let isFunctionKey = characters.unicodeScalars.allSatisfy { scalar in
+            scalar.value >= 0xF700 && scalar.value <= 0xF8FF
+        }
+        guard !isFunctionKey else { return false }
+
+        return true
+    }
+
+    private func inputSelectionEventCharacters(_ event: NSEvent) -> String? {
+        guard event.type == .keyDown || event.type == .keyUp else { return nil }
+        return event.charactersIgnoringModifiers ?? event.characters
+    }
+
+    private func inputSelectionEventCharacterSummary() -> String {
+        guard let event = NSApplication.shared.currentEvent else { return "nil" }
+        guard let characters = inputSelectionEventCharacters(event) else {
+            return "nonKey:\(Int(event.type.rawValue))"
+        }
+        guard !characters.isEmpty else { return "empty" }
+        return characters.unicodeScalars
+            .map { String(format: "%04X", $0.value) }
+            .joined(separator: ",")
+    }
+
+    private func scheduleInputSettledSelectionWork(textView: NSTextView) {
+        inputSettledSelectionGeneration += 1
+        let generation = inputSettledSelectionGeneration
+        inputSettledSelectionWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  generation == self.inputSettledSelectionGeneration,
+                  !self.isProgrammaticEdit,
+                  !textView.hasMarkedText() else {
+                return
+            }
+            self.inputSelectionSettleDeadline = nil
+            self.applyInputSettledSelectionWork(textView: textView)
+        }
+
+        inputSettledSelectionWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(280), execute: workItem)
+    }
+
+    private func applyInputSettledSelectionWork(textView: NSTextView) {
+        let start = CFAbsoluteTimeGetCurrent()
+        let displaySelection = textView.selectedRange()
+        let sourceText = styleSourceText(for: textView.string)
+        let sourceNSString = sourceText as NSString
+        let sourceSelectionRange = storageSelectionRange(forDisplaySelection: displaySelection)
+        let parsed = parsedDocument(for: sourceText)
+
+        activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceSelectionRange,
+            markup: parsed.markup,
+            in: sourceNSString
+        )
+        if configuration.editingMode == .wysiwyg {
+            removeWYSIWYGAtomActiveTokens(from: &activeTokenIndices, markup: parsed.markup)
+            restoreWYSIWYGSourceRevealActiveTokens(
+                from: &activeTokenIndices,
+                displaySelection: displaySelection,
+                markup: parsed.markup
+            )
+        } else {
+            filterImageEmbedActiveTokens(
+                parsed: parsed,
+                text: textView.string as NSString,
+                selectionLocation: displaySelection.location
+            )
+        }
+
+        updateAutocorrectSettings(
+            textView,
+            caretLocation: sourceSelectionRange.location,
+            codeTokens: parsed.codeTokens,
+            latexTokens: parsed.latexTokens,
+            allTokens: parsed.tokens
+        )
+        let refreshedDisplayState = refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            textView,
+            sourceText: sourceText,
+            sourceSelection: sourceSelectionRange,
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices
+        )
+        if refreshedDisplayState {
+            restyleTextView(
+                textView,
+                paragraphCandidates: [NSRange(location: 0, length: (textView.string as NSString).length)],
+                tokens: parsed.tokens,
+                document: parsed.document
+            )
+            updateCodeBlockSelection(textView: textView, tokens: parsed.tokens)
+        }
+        let finalDisplaySelection = textView.selectedRange()
+        previousActiveTokenIndices = activeTokenIndices
+        previousCaretLocation = finalDisplaySelection.location
+        scheduleSelectionDerivedWork(
+            textView: textView,
+            sourceText: sourceText,
+            displayState: displayState,
+            selection: currentEditorSelectionForDerivedWork(
+                textView: textView,
+                sourceSelection: sourceSelectionRange
+            ),
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices,
+            includeInlineSelection: configuration.editingMode != .wysiwyg,
+            imageEmbedPreviewIsAllowed: false,
+            refreshCodeBlockSelections: true
+        )
+        publishRenderedElementBoxesDebug(from: textView, reason: "inputSettledSelection")
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+        if elapsedMS > 20 {
+            markdownEditorLogger.debug(
+                "Input settled selection work applied. elapsedMS=\(elapsedMS, privacy: .public), displaySelection=(\(finalDisplaySelection.location, privacy: .public), \(finalDisplaySelection.length, privacy: .public)), sourceSelection=(\(sourceSelectionRange.location, privacy: .public), \(sourceSelectionRange.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public), refreshedDisplayState=\(refreshedDisplayState, privacy: .public)"
+            )
+        }
     }
 
     private func isInteractiveSelectionEvent(_ eventType: NSEvent.EventType?) -> Bool {
@@ -1255,6 +1439,7 @@ extension NativeTextViewCoordinator {
             return false
         }
         pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
+        inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
         if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
             pendingPreEditActiveTokenIndices = nil
             return true

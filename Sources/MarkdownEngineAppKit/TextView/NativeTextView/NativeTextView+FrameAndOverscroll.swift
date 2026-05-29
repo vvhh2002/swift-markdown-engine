@@ -326,9 +326,7 @@ extension NativeTextView {
         policy: MarkdownCaretRevealPolicy,
         reason: String
     ) {
-        DispatchQueue.main.async { [weak self] in
-            self?.revealSelectionInVisibleRect(policy: policy, reason: reason)
-        }
+        scheduleCoalescedCaretReveal(range: nil, policy: policy, reason: reason)
     }
 
     func scheduleRevealCharacterRangeInVisibleRect(
@@ -336,9 +334,7 @@ extension NativeTextView {
         policy: MarkdownCaretRevealPolicy,
         reason: String
     ) {
-        DispatchQueue.main.async { [weak self] in
-            self?.revealCharacterRangeInVisibleRect(range, policy: policy, reason: reason)
-        }
+        scheduleCoalescedCaretReveal(range: range, policy: policy, reason: reason)
     }
 
     func scheduleMinimalRevealSelectionInVisibleRect(reason: String) {
@@ -370,6 +366,75 @@ extension NativeTextView {
     @discardableResult
     func centerSelectionInVisibleRect(reason: String) -> Bool {
         revealSelectionInVisibleRect(policy: .center, reason: reason)
+    }
+
+    private func scheduleCoalescedCaretReveal(
+        range: NSRange?,
+        policy: MarkdownCaretRevealPolicy,
+        reason: String
+    ) {
+        if let pendingPolicy = pendingCaretRevealPolicy {
+            pendingCaretRevealPolicy = strongerCaretRevealPolicy(pendingPolicy, policy)
+            pendingCaretRevealCoalescedCount += 1
+        } else {
+            pendingCaretRevealPolicy = policy
+            pendingCaretRevealCoalescedCount = 0
+        }
+        pendingCaretRevealRange = range
+        pendingCaretRevealReason = reason
+
+        pendingCaretRevealWorkItem?.cancel()
+        pendingCaretRevealGeneration += 1
+        let generation = pendingCaretRevealGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self,
+                  generation == self.pendingCaretRevealGeneration else {
+                return
+            }
+            let pendingPolicy = self.pendingCaretRevealPolicy ?? policy
+            let pendingRange = self.pendingCaretRevealRange
+            let pendingReason = self.pendingCaretRevealReason ?? reason
+            let coalescedCount = self.pendingCaretRevealCoalescedCount
+            self.pendingCaretRevealWorkItem = nil
+            self.pendingCaretRevealPolicy = nil
+            self.pendingCaretRevealRange = nil
+            self.pendingCaretRevealReason = nil
+            self.pendingCaretRevealCoalescedCount = 0
+
+            if coalescedCount >= 2 {
+                markdownEditorLogger.debug(
+                    "Caret reveal coalesced. count=\(coalescedCount, privacy: .public), reason=\(pendingReason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: pendingPolicy), privacy: .public), range=\(pendingRange.map { "\($0.location),\($0.length)" } ?? "selection", privacy: .public)"
+                )
+            }
+
+            if let pendingRange {
+                self.revealCharacterRangeInVisibleRect(pendingRange, policy: pendingPolicy, reason: pendingReason)
+            } else {
+                self.revealSelectionInVisibleRect(policy: pendingPolicy, reason: pendingReason)
+            }
+        }
+        pendingCaretRevealWorkItem = workItem
+        DispatchQueue.main.async(execute: workItem)
+    }
+
+    private func strongerCaretRevealPolicy(
+        _ lhs: MarkdownCaretRevealPolicy,
+        _ rhs: MarkdownCaretRevealPolicy
+    ) -> MarkdownCaretRevealPolicy {
+        caretRevealPolicyRank(rhs) > caretRevealPolicyRank(lhs) ? rhs : lhs
+    }
+
+    private func caretRevealPolicyRank(_ policy: MarkdownCaretRevealPolicy) -> Int {
+        switch policy {
+        case .none:
+            return 0
+        case .minimal:
+            return 1
+        case .centerIfFarAway:
+            return 2
+        case .center:
+            return 3
+        }
     }
 
     @discardableResult
@@ -442,9 +507,11 @@ extension NativeTextView {
                 scrollY: currentY,
                 visibleHeight: visibleHeight
             )
-            markdownEditorLogger.debug(
-                "Caret reveal already satisfied. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
-            )
+            if !isTypingRevealReason(reason) {
+                markdownEditorLogger.debug(
+                    "Caret reveal already satisfied. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+                )
+            }
             return false
         }
 
@@ -478,9 +545,11 @@ extension NativeTextView {
                 scrollY: currentY,
                 visibleHeight: visibleHeight
             )
-            markdownEditorLogger.debug(
-                "Caret reveal target already reached. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
-            )
+            if !isTypingRevealReason(reason) {
+                markdownEditorLogger.debug(
+                    "Caret reveal target already reached. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), caretMidY=\(caretRect.midY, privacy: .public), visibleY=\(currentY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+                )
+            }
             return false
         }
 

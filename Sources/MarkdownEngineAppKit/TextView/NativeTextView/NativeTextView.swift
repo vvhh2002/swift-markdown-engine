@@ -50,6 +50,12 @@ final class NativeTextView: NSTextView {
     var initialWYSIWYGTopLockUntil: Date?
     var suppressTypingRevealUntil: Date?
     var typingRevealScrollOrigin: NSPoint?
+    var pendingCaretRevealWorkItem: DispatchWorkItem?
+    var pendingCaretRevealPolicy: MarkdownCaretRevealPolicy?
+    var pendingCaretRevealReason: String?
+    var pendingCaretRevealRange: NSRange?
+    var pendingCaretRevealCoalescedCount = 0
+    var pendingCaretRevealGeneration = 0
     var isApplyingMarkedText: Bool = false
     var markedTextOriginalDisplayRange: NSRange?
     var pendingSourcePasteFastPath: SourcePasteFastPathContext?

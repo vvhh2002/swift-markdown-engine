@@ -115,6 +115,9 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
     var selectionEntryOrigin: SelectionEntryOrigin = .programmatic
+    var inputSelectionSettleDeadline: Date?
+    var inputSettledSelectionGeneration = 0
+    var inputSettledSelectionWorkItem: DispatchWorkItem?
     var sourcePasteDeferredRefreshGeneration = 0
     var sourcePasteDeferredRefreshWorkItem: DispatchWorkItem?
     var pendingSourcePasteBindingText: String?
