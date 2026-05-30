@@ -154,19 +154,25 @@ final class NativeTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .keyboard
+        let coordinator = delegate as? NativeTextViewCoordinator
+        coordinator?.selectionEntryOrigin = .keyboard
         if isPlainDeleteBackwardKey(event),
-           let coordinator = delegate as? NativeTextViewCoordinator,
-           coordinator.textView(self, doCommandBy: #selector(NSResponder.deleteBackward(_:))) {
-            return
+           let coordinator {
+            coordinator.flushPendingPlainTypingBatch(reason: "deleteBackwardKey", textView: self)
+            if coordinator.textView(self, doCommandBy: #selector(NSResponder.deleteBackward(_:))) {
+                return
+            }
         }
         if isPlainReturnKey(event),
-           let coordinator = delegate as? NativeTextViewCoordinator,
-           coordinator.handleNewlineCommand(in: self) {
-            return
+           let coordinator {
+            coordinator.flushPendingPlainTypingBatch(reason: "newlineKey", textView: self)
+            if coordinator.handleNewlineCommand(in: self) {
+                return
+            }
         }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "a" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "selectAllKey", textView: self)
             selectAll(nil)
             return
         }
@@ -175,43 +181,56 @@ final class NativeTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let coordinator = delegate as? NativeTextViewCoordinator
         if modifiers == .command,
            event.charactersIgnoringModifiers?.lowercased() == "v" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "pasteShortcut", textView: self)
             paste(nil)
             return true
         }
         if modifiers == [.command, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "v" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "plainPasteShortcut", textView: self)
             pasteAsPlainText(nil)
             return true
         }
         if modifiers == [.command, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "c" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "copyMarkdownShortcut", textView: self)
             copyAsMarkdown(nil)
             return true
         }
         if modifiers == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "z",
-           performCoreUndo?() == true {
-            return true
+           event.charactersIgnoringModifiers?.lowercased() == "z" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "undoShortcut", textView: self)
+            if performCoreUndo?() == true {
+                return true
+            }
         }
         if modifiers == [.command, .shift],
-           event.charactersIgnoringModifiers?.lowercased() == "z",
-           performCoreRedo?() == true {
-            return true
+           event.charactersIgnoringModifiers?.lowercased() == "z" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "redoShortcut", textView: self)
+            if performCoreRedo?() == true {
+                return true
+            }
         }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "a" {
+            coordinator?.flushPendingPlainTypingBatch(reason: "selectAllShortcut", textView: self)
             selectAll(nil)
             return true
         }
-        if isTableRowInsertionShortcut(event),
-           performTableEdit?(.insertRowBelow) == true {
-            return true
+        if isTableRowInsertionShortcut(event) {
+            coordinator?.flushPendingPlainTypingBatch(reason: "tableInsertShortcut", textView: self)
+            if performTableEdit?(.insertRowBelow) == true {
+                return true
+            }
         }
-        if isTableRowDeletionShortcut(event),
-           performTableEdit?(.deleteRow) == true {
-            return true
+        if isTableRowDeletionShortcut(event) {
+            coordinator?.flushPendingPlainTypingBatch(reason: "tableDeleteShortcut", textView: self)
+            if performTableEdit?(.deleteRow) == true {
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }

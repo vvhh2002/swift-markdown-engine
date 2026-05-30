@@ -1,12 +1,13 @@
 输入的 此次速度应该还可以 this time  de. speed
- yingg gai hai ke yici ci shu dudeshu ru测试 的 输入。还是很慢的反应太暗 abcdefghijkm  fsa j; fas ja;  fan yin tai andeheng manhai shisu rudeche si大大 ganjue sutu 测试输入 jklaf  $%^&*(fdjas fja; )shu ruche siyoutishen da dfa 测试 还是要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 啊不对  adb. ere p*%$#%^*(( ))  aljfs asdlfj lkasjflksadj kla b dadfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
+ yingg gai hai ke短发 	的风沙d f fdsa fasfdsaf sdafadfdsafsadffdfjdjied cjiefda %^&*()+_)(*&^%$#@! fdsaj klzhong中文还可以了 但英文 english is too slow
+yin wendanzhong wen hai ke adfas. fdjska  *testst* fdsajkfd a $dsfa $  'dfa. af'`fdas  `yi le)dd f sad fa yici ci shu dudeshu ru测试 的 输入。还是很慢的反应太暗 abcdefghijkm  fsa j; fas ja;  fan yin tai andeheng manhai shisu rudeche si大大 ganjue sutu 测试输入 jklaf  zh中文输入入短发开始不卡了！bu ka lekai sd fas ru ruong wen$%^&*(fdjas fja; )shu ruche siyoutishen da dfa 测试 还是 要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 啊不对  adb. ere p*%%^*(( ))  aljfs asdlfj lkasjflksadj kla b dadfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
 
 ## Overview
 
-**Markdown** is cr测试 中文输入 还是有点慢  let look english  pi test
+**Markdown** is cr测试 中文输入 # 短发d fa# 还是有点慢  let look english  pi test
   fdsa. fdsa j j lj;  l测试 asbdienc we need  车手 还是很慢呀
 english  also is too slow yahai si hen mancje socheck some runttime 
-使用中会输入并不会更快输入 测试 che sisu ru bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更改黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入
+使用中会输入并不会更快输入 测试 che sisu ru bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更she zi ezhong wen黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入 感觉越来越慢 abd dfas manyue lai yuegan jue
 yinwen english input slow
 红海玩儿hon hai w erkai s zhong wen su ru guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is ussuut fds aa jbi a ;aljf ;ajiq klf. kuasuzailai中文输入哈zhogn wen su ru haing [GitHub Flavored Markdown][GFM].
 
@@ -22,7 +23,7 @@ Press `Shift` + `Return` to create a single line break. Most other markdown pars
 
 ### Headings
 
-Headings use 1-6 hash (`#`) characters at the start of the line, corresponding to heading levels 1-6. For example:
+Headings use 1-6 hash (`#`) characters at the st slow. more and more art of the line, corresponding to heading levels 1-6. For example:
 
 ``` markdown
 # This is an H1
@@ -121,7 +122,7 @@ $$
 $$
 
 
-In the markdown source file, the math block is a *LaTeX* expression wrapped by a pair of ‘$$’ marks:
+In the markdown source file, the math b总还是可以可以的 也需要仔细输入zi xi su ruye xu yke yi dedee yi总hai silock is a *LaTeX* expression wrapped by a pair of ‘$$’ marks:
 
 ``` markdown
 $$
@@ -148,7 +149,7 @@ In markdown source code, they look like:
 ``` markdown
 | First Header  | Second Header |
 | ------------- | ------------- |
-| Content Cell  | Content Cell  |
+| Content Cell  | Content Cell2  |
 | Content Cell  | Content Cell  |
 ```
 

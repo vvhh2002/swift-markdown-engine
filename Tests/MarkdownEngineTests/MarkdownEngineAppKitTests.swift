@@ -2468,6 +2468,407 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPlainWysiwygShouldChangeUsesPlainTypingFastPath() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+        let baseRevision = coordinator.editorSession.state.revision
+
+        let shouldProceed = coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        )
+
+        #expect(!shouldProceed)
+        #expect(textView.string == "Hello xworld")
+        #expect(storageText == "Hello xworld")
+        #expect(coordinator.lastSyncedText == "Hello world")
+        #expect(coordinator.editorSession.state.sourceText == "Hello world")
+        #expect(coordinator.editorSession.state.revision == baseRevision)
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == "x")
+        #expect(coordinator.pendingPlainTypingFlushWorkItem != nil)
+
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathFlushUpdatesEditorSession() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        ))
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
+
+        #expect(storageText == "Hello xworld")
+        #expect(textView.string == "Hello xworld")
+        #expect(coordinator.editorSession.state.sourceText == "Hello xworld")
+        #expect(coordinator.displayState?.storage == "Hello xworld")
+        #expect(coordinator.lastSyncedText == "Hello xworld")
+        #expect(coordinator.editorSession.canUndo)
+        #expect(coordinator.typingCodeBlockSelectionRefreshWorkItem != nil)
+        #expect(coordinator.typingSemanticRefreshWorkItem != nil)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathAllowsDistantSourcePreview() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let previewRequest = MarkdownSourcePreviewRequest(
+            id: "preview",
+            kind: .htmlBlock,
+            sourceRange: NSRange(location: 11, length: 0),
+            accessibilityLabel: "Preview"
+        )
+        let state = MarkdownDisplayState(
+            mode: .wysiwyg,
+            storage: storageText,
+            display: "Hello worldP",
+            segments: [
+                MarkdownDisplaySegment(
+                    displayRange: NSRange(location: 0, length: 11),
+                    storageRange: NSRange(location: 0, length: 11),
+                    kind: .text
+                ),
+                MarkdownDisplaySegment(
+                    displayRange: NSRange(location: 11, length: 1),
+                    storageRange: NSRange(location: 11, length: 0),
+                    kind: .sourcePreview(previewRequest)
+                )
+            ]
+        )
+        #expect(state.containsSourcePreviews)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        ))
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(storageText == "Hello xworld")
+        #expect(textView.string == "Hello xworldP")
+        #expect(coordinator.editorSession.state.sourceText == "Hello world")
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathDropsStaleFlushWithoutSessionMutation() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        ))
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+
+        let externalText = "External update"
+        let externalState = MarkdownDisplayService.makeDisplayState(
+            from: externalText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.syncEditorSession(
+            storageText: externalText,
+            displayState: externalState,
+            displaySelection: NSRange(location: 0, length: 0)
+        )
+
+        #expect(!coordinator.flushPendingPlainTypingBatch(reason: "testStale", textView: textView))
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+        #expect(coordinator.editorSession.state.sourceText == externalText)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathCoalescesContinuousInput() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        for character in ["a", "b", "c"] {
+            #expect(!coordinator.textView(
+                textView,
+                shouldChangeTextIn: textView.selectedRange(),
+                replacementString: character
+            ))
+        }
+
+        #expect(textView.string == "Hello abcworld")
+        #expect(storageText == "Hello abcworld")
+        #expect(coordinator.editorSession.state.sourceText == "Hello world")
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == "abc")
+        #expect(coordinator.pendingPlainTypingBatch?.coalescedEdit().replacement == "abc")
+
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
+        #expect(coordinator.editorSession.state.sourceText == "Hello abcworld")
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+    }
+
+    @MainActor
+    @Test func appKitStructuralWysiwygTypingFlushesPendingFastPathBeforeFallback() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "a"
+        ))
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "*"
+        ))
+
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+        #expect(storageText == "Hello a*world")
+        #expect(textView.string == "Hello a*world")
+        #expect(coordinator.editorSession.state.sourceText == "Hello a*world")
+    }
+
+    @MainActor
+    @Test func appKitPendingPlainTypingStyleSourceTextUsesCurrentBatchSource() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        ))
+
+        #expect(coordinator.styleSourceText(for: textView.string) == "Hello xworld")
+        #expect(coordinator.storageSelectionRange(forDisplaySelection: textView.selectedRange()).location == ("Hello x" as NSString).length)
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
+    }
+
+    @MainActor
+    @Test func appKitTypingIdleCodeBlockOverlaySkipsWhenAlreadyEmpty() {
+        var storageText = "No code blocks"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        var callbackCount = 0
+        coordinator.onCodeBlockSelectionChange = { _ in callbackCount += 1 }
+        coordinator.lastPublishedCodeBlockSelectionsEmpty = true
+
+        let textView = NativeTextView()
+        textView.string = storageText
+        coordinator.updateCodeBlockSelection(textView: textView, reason: "typingIdle")
+
+        #expect(callbackCount == 0)
+        #expect(coordinator.lastPublishedCodeBlockSelectionsEmpty)
+    }
+
+    @MainActor
     @Test func appKitDeferredInitialWysiwygStyleChunksStayHardCapped() {
         var storageText = ""
         var isWikiLinkActive = false

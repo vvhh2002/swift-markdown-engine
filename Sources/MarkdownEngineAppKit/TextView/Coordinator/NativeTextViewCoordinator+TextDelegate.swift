@@ -1917,6 +1917,19 @@ extension NativeTextViewCoordinator {
         }
     }
 
+    func shouldRunTypingRules(
+        replacement: String,
+        affectedRange: NSRange
+    ) -> Bool {
+        let replacementLength = (replacement as NSString).length
+        guard replacementLength == 1,
+              affectedRange.length == 0,
+              !containsTypingSemanticStructureCharacter(replacement) else {
+            return true
+        }
+        return false
+    }
+
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if isProgrammaticEdit { return true }
         if isWritingToolsActive { return true }
@@ -1977,6 +1990,7 @@ extension NativeTextViewCoordinator {
         pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
         inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
         if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
+            flushPendingPlainTypingBatch(reason: "undoRedo", textView: textView)
             pendingPreEditActiveTokenIndices = nil
             inputOutcome = "undoRedoAllow"
             return true
@@ -1989,6 +2003,17 @@ extension NativeTextViewCoordinator {
             return false
         }
         if configuration.editingMode == .wysiwyg {
+            if tryApplyPlainTypingFastPath(
+                textView: textView,
+                affectedDisplayRange: affectedCharRange,
+                replacement: replacementString ?? "",
+                inputTraceID: inputTraceID
+            ) {
+                inputOutcome = "plainTypingFastPath"
+                markInputPhase("plainTypingFastPath")
+                return false
+            }
+            markInputPhase("plainTypingFastPathCheck")
             synchronizeVisibleSourceRevealTextIfNeeded(
                 textView,
                 touchedDisplayRange: affectedCharRange
@@ -2056,14 +2081,21 @@ extension NativeTextViewCoordinator {
                 return false
             }
             let storageRange = storageSelectionRange(forDisplaySelection: affectedCharRange)
-            let typingRuleEdit = MarkdownTypingRules.edit(
-                for: sourceText,
-                affectedRange: storageRange,
-                replacement: replacementString ?? "",
-                configuration: configuration.coreConfiguration,
-                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
-            )
-            markInputPhase("typingRules")
+            let replacement = replacementString ?? ""
+            let typingRuleEdit: MarkdownTextEdit?
+            if shouldRunTypingRules(replacement: replacement, affectedRange: storageRange) {
+                typingRuleEdit = MarkdownTypingRules.edit(
+                    for: sourceText,
+                    affectedRange: storageRange,
+                    replacement: replacement,
+                    configuration: configuration.coreConfiguration,
+                    horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+                )
+                markInputPhase("typingRules")
+            } else {
+                typingRuleEdit = nil
+                markInputPhase("typingRulesSkipped")
+            }
             if let edit = typingRuleEdit {
                 _ = applyWYSIWYGStorageEdit(
                     edit,
@@ -2091,13 +2123,20 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        if let edit = MarkdownTypingRules.edit(
-            for: sourceText,
-            affectedRange: affectedCharRange,
-            replacement: replacementString ?? "",
-            configuration: configuration.coreConfiguration,
-            horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
-        ) {
+        let sourceReplacement = replacementString ?? ""
+        let sourceTypingRuleEdit = shouldRunTypingRules(
+            replacement: sourceReplacement,
+            affectedRange: affectedCharRange
+        )
+            ? MarkdownTypingRules.edit(
+                for: sourceText,
+                affectedRange: affectedCharRange,
+                replacement: sourceReplacement,
+                configuration: configuration.coreConfiguration,
+                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+            )
+            : nil
+        if let edit = sourceTypingRuleEdit {
             _ = applySourceTextEdit(
                 edit,
                 to: textView,

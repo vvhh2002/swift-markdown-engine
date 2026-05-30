@@ -437,6 +437,10 @@ extension NativeTextViewCoordinator {
     }
 
     func styleSourceText(for displayText: String) -> String {
+        if let pendingPlainTypingBatch,
+           pendingPlainTypingBatch.currentDisplayText == displayText {
+            return pendingPlainTypingBatch.currentSourceText
+        }
         guard let displayState else { return displayText }
         if configuration.editingMode == .wysiwyg {
             return displayState.storage
@@ -510,6 +514,11 @@ extension NativeTextViewCoordinator {
     }
 
     func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {
+        if let pendingPlainTypingBatch,
+           pendingPlainTypingBatch.currentDisplayText == textView?.string,
+           let pendingRange = pendingPlainTypingBatch.storageRange(forPendingDisplayRange: selection) {
+            return pendingRange
+        }
         guard let displayState,
               configuration.editingMode == .wysiwyg else {
             return selection
@@ -652,6 +661,7 @@ extension NativeTextViewCoordinator {
         entryOrigin: SelectionEntryOrigin? = nil
     ) -> Set<Int> {
         guard configuration.editingMode == .wysiwyg else { return [] }
+        guard !activeTokens.isEmpty else { return [] }
         let origin = entryOrigin ?? selectionEntryOrigin
         var visible: Set<Int> = []
         for node in markup.descendants(includingSelf: true) {
@@ -1253,6 +1263,10 @@ extension NativeTextViewCoordinator {
         sourceSelection requestedSourceSelection: NSRange? = nil,
         in textView: NSTextView
     ) -> Bool {
+        if pendingPlainTypingBatch != nil {
+            flushPendingPlainTypingBatch(reason: "tableSourceActivation", textView: textView)
+        }
+
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {
@@ -1709,6 +1723,10 @@ extension NativeTextViewCoordinator {
         suppressesTransientTypingReveal: Bool = false,
         inputTraceID: Int? = nil
     ) -> Bool {
+        if pendingPlainTypingBatch != nil {
+            flushPendingPlainTypingBatch(reason: "wysiwygStorageEdit", textView: textView)
+        }
+
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {
@@ -1726,15 +1744,10 @@ extension NativeTextViewCoordinator {
             prepareTimer.mark(name)
         }
 
-        let transaction = dispatchEditorTextEdit(
-            edit,
-            source: .programmatic,
-            storageText: currentState.storage,
-            displayState: currentState,
-            displaySelection: textView.selectedRange()
-        )
-        markPreparePhase("dispatchEditorTextEdit")
-        let nextStorage = transaction.state.sourceText
+        guard let nextStorage = EditorOperation(edit).applied(to: currentState.storage) else {
+            return false
+        }
+        markPreparePhase("applyTextEdit")
         let nextParsed = parsedDocument(for: nextStorage)
         markPreparePhase("parse")
         let nextStorageLength = (nextStorage as NSString).length
@@ -1779,7 +1792,7 @@ extension NativeTextViewCoordinator {
         }
         markPreparePhase("activeTokens")
         let nextState = MarkdownDisplayService.makeDisplayState(
-            from: nextStorage,
+            from: nextParsed.document,
             mode: .wysiwyg,
             activeTokenIndices: sourceVisibleTokens,
             sourceRevealTokenIndices: explicitSourceRevealTokens,
@@ -1788,6 +1801,24 @@ extension NativeTextViewCoordinator {
             emojiResolver: configuration.services.emoji
         )
         markPreparePhase("makeDisplayState")
+        if editorSession.state.sourceText != currentState.storage {
+            _ = installPrecomputedEditorPresentationState(
+                storageText: currentState.storage,
+                parsedDocument: parsedDocument(for: currentState.storage).document,
+                displayState: currentState,
+                selectedStorageRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
+                activeTokenIndices: activeTokenIndices
+            )
+            markPreparePhase("sessionCurrentState")
+        }
+        let transaction = editorSession.applyPrecomputedTextEdit(
+            edit,
+            parsedDocument: nextParsed.document,
+            displayState: nextState,
+            activeTokenIndices: nextActiveTokens,
+            source: .programmatic
+        )
+        markPreparePhase("sessionPrecomputedEdit")
         let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
         let displayLength = (nextState.display as NSString).length
         let selectionLocation = min(displaySelection.location, displayLength)
@@ -1930,7 +1961,7 @@ extension NativeTextViewCoordinator {
         return preserved
     }
 
-    private func sourceEdit(_ editRange: NSRange, touches nodeRange: NSRange) -> Bool {
+    func sourceEdit(_ editRange: NSRange, touches nodeRange: NSRange) -> Bool {
         if editRange.length == 0 {
             return editRange.location >= nodeRange.location
                 && editRange.location <= NSMaxRange(nodeRange)

@@ -915,6 +915,99 @@ public struct EditorSession: Sendable {
         )
     }
 
+    @discardableResult
+    public mutating func applyPrecomputedTextEdit(
+        _ edit: MarkdownTextEdit,
+        parsedDocument: MarkdownParsedDocument,
+        displayState: MarkdownDisplayState,
+        activeTokenIndices: Set<Int>,
+        source: EditorCommandSource
+    ) -> EditorTransactionResult {
+        let command = EditorCommand.applyTextEdit(edit, source: source)
+        let operations = Self.operations(for: edit, in: state.sourceText)
+        let before = state
+        guard !operations.isEmpty else {
+            let patch = Self.renderPatch(before: before, after: before, operations: [])
+            return EditorTransactionResult(
+                state: before,
+                transaction: nil,
+                renderPatch: patch,
+                didChangeDocument: false,
+                didChangeSelection: false,
+                didChangeComposition: false
+            )
+        }
+
+        var nextSource = before.sourceText
+        var inverseOperationsInApplicationOrder: [EditorOperation] = []
+        var previousSelection = before.selection.storageRange
+        for operation in operations {
+            guard let inverse = operation.inverse(
+                in: nextSource,
+                previousSelection: previousSelection
+            ),
+                  let operationResult = operation.applied(to: nextSource) else {
+                let patch = Self.renderPatch(before: before, after: before, operations: [])
+                return EditorTransactionResult(
+                    state: before,
+                    transaction: nil,
+                    renderPatch: patch,
+                    didChangeDocument: false,
+                    didChangeSelection: false,
+                    didChangeComposition: false
+                )
+            }
+            inverseOperationsInApplicationOrder.append(inverse)
+            nextSource = operationResult
+            previousSelection = operation.selectedRange
+        }
+
+        guard parsedDocument.matches(text: nextSource, syntaxExtensions: configuration.syntaxExtensions),
+              displayState.storage == nextSource else {
+            return apply(operations, command: command, source: source)
+        }
+
+        let selectedRange = operations.last?.selectedRange ?? before.selection.storageRange
+        let safeSelection = clamped(selectedRange, inLength: (nextSource as NSString).length)
+        state = EditorState(
+            documentId: before.documentId,
+            sourceText: nextSource,
+            parsedDocument: parsedDocument,
+            displayState: displayState,
+            selection: .storage(safeSelection, displayState: displayState),
+            activeTokenIndices: activeTokenIndices,
+            composition: nil,
+            revision: before.revision + 1
+        )
+        parsedDocumentMemo = ParsedDocumentMemo(
+            text: state.sourceText,
+            syntaxExtensions: configuration.syntaxExtensions,
+            document: state.parsedDocument
+        )
+        let patch = Self.renderPatch(before: before, after: state, operations: operations)
+        let inverseOperations = Array(inverseOperationsInApplicationOrder.reversed())
+        let transaction = EditorTransaction(
+            command: command,
+            operations: operations,
+            inverseOperations: inverseOperations,
+            before: before,
+            after: state,
+            renderPatch: patch
+        )
+        if source != .composition {
+            appendUndoTransaction(transaction)
+            redoHistory.removeAll()
+        }
+        return EditorTransactionResult(
+            state: state,
+            transaction: transaction,
+            renderPatch: patch,
+            didChangeDocument: before.sourceText != state.sourceText,
+            didChangeSelection: before.selection != state.selection,
+            didChangeComposition: before.composition != state.composition
+        )
+    }
+
     private mutating func apply(
         _ operations: [EditorOperation],
         command: EditorCommand,

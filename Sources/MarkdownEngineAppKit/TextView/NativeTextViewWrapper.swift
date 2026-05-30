@@ -490,6 +490,21 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             }
             return
         }
+        if let pendingPlainTypingBatch = context.coordinator.pendingPlainTypingBatch,
+           configuration.editingMode == .wysiwyg,
+           !isNodeSwitch,
+           !fontChanged,
+           !editingModeChanged,
+           text == pendingPlainTypingBatch.currentSourceText,
+           textView.string == pendingPlainTypingBatch.currentDisplayText {
+            if diagnosticsActive {
+                diagnosticsTextView?.markSourcePasteDiagnostics("swiftUI.updateNSView.skipPendingPlainTyping")
+                markdownEditorLogger.debug(
+                    "WYSIWYG updateNSView skipped pending plain typing. batchID=\(pendingPlainTypingBatch.id, privacy: .public), bindingLength=\((text as NSString).length, privacy: .public), displayLength=\((textView.string as NSString).length, privacy: .public), lastSyncedLength=\((context.coordinator.lastSyncedText as NSString).length, privacy: .public)"
+                )
+            }
+            return
+        }
         if context.coordinator.didInitialFormatting
             && context.coordinator.lastSyncedText == text
             && !fontChanged

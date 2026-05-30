@@ -26,7 +26,9 @@ extension NativeTextView {
 
     override func mouseDown(with event: NSEvent) {
         let mouseDownStart = CFAbsoluteTimeGetCurrent()
-        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
+        let coordinator = delegate as? NativeTextViewCoordinator
+        coordinator?.flushPendingPlainTypingBatch(reason: "mouseDown", textView: self)
+        coordinator?.selectionEntryOrigin = .pointer
         lastPointerActivationDetail = nil
         directPointerSelectionSession = nil
         isHandlingPointerMouseDown = true

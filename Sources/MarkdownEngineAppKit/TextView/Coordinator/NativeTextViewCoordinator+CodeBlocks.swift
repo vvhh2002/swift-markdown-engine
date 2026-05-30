@@ -21,8 +21,12 @@ extension NativeTextViewCoordinator {
         inputTraceID: Int? = nil
     ) {
         let start = CFAbsoluteTimeGetCurrent()
+        if reason == "typingIdle", lastPublishedCodeBlockSelectionsEmpty {
+            return
+        }
         guard let textContainer = textView.textContainer else {
             onCodeBlockSelectionChange?([])
+            lastPublishedCodeBlockSelectionsEmpty = true
             return
         }
 
@@ -31,12 +35,42 @@ extension NativeTextViewCoordinator {
                 .filter { $0.element.kind == .codeBlock }
                 .map { (index: $0.offset, token: $0.element) }
         } else if cachedCodeBlockTokens.isEmpty {
-            onCodeBlockSelectionChange?([])
+            if !lastPublishedCodeBlockSelectionsEmpty {
+                onCodeBlockSelectionChange?([])
+                lastPublishedCodeBlockSelectionsEmpty = true
+            }
             return
         }
 
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
         let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect)
+        let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
+        let candidates = cachedCodeBlockTokens.compactMap { originalIndex, token -> (Int, MarkdownToken, NSRange)? in
+            guard !activeTokenIndices.contains(originalIndex) else { return nil }
+            let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
+                ?? token.range
+            if let visibleRange,
+               NSIntersectionRange(displayRange, visibleRange).length == 0 {
+                return nil
+            }
+            return (originalIndex, token, displayRange)
+        }
+        if candidates.isEmpty {
+            if !lastPublishedCodeBlockSelectionsEmpty {
+                onCodeBlockSelectionChange?([])
+                lastPublishedCodeBlockSelectionsEmpty = true
+            }
+            let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+            if elapsedMS > 8 {
+                let visibleLocation = visibleRange?.location ?? NSNotFound
+                let visibleLength = visibleRange?.length ?? 0
+                let traceLabel = inputTraceID.map(String.init) ?? "nil"
+                markdownEditorLogger.debug(
+                    "Code block overlay refresh. traceID=\(traceLabel, privacy: .public), reason=\(reason, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), totalCodeBlocks=\(self.cachedCodeBlockTokens.count, privacy: .public), visibleCandidates=0, selections=0, visibleRange=(\(visibleLocation, privacy: .public), \(visibleLength, privacy: .public))"
+                )
+            }
+            return
+        }
 
         // One-shot viewport layout per document; individual offscreen rect queries
         // still ensure their target ranges when needed.
@@ -49,18 +83,6 @@ extension NativeTextViewCoordinator {
                 tlm.textViewportLayoutController.layoutViewport()
             }
             didEnsureLayoutForCurrentDocument = true
-        }
-
-        let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
-        let candidates = cachedCodeBlockTokens.compactMap { originalIndex, token -> (Int, MarkdownToken, NSRange)? in
-            guard !activeTokenIndices.contains(originalIndex) else { return nil }
-            let displayRange = activeDisplayState?.mergedDisplayRange(intersectingStorageRange: token.range)
-                ?? token.range
-            if let visibleRange,
-               NSIntersectionRange(displayRange, visibleRange).length == 0 {
-                return nil
-            }
-            return (originalIndex, token, displayRange)
         }
 
         let selections: [CodeBlockSelection] = candidates.compactMap { originalIndex, token, displayRange in
@@ -82,6 +104,7 @@ extension NativeTextViewCoordinator {
         }
 
         onCodeBlockSelectionChange?(selections)
+        lastPublishedCodeBlockSelectionsEmpty = selections.isEmpty
         let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
         if elapsedMS > 8 || cachedCodeBlockTokens.count > 100 {
             let visibleLocation = visibleRange?.location ?? NSNotFound

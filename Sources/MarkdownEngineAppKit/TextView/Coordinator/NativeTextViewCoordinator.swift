@@ -136,6 +136,11 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var deferredInitialStyleGeneration = 0
     var lastUserTypingAt: Date?
     var wysiwygInputLatencyTraceID = 0
+    var plainTypingBatchID = 0
+    var pendingPlainTypingBatch: PendingPlainTypingBatch?
+    var pendingPlainTypingFlushGeneration = 0
+    var pendingPlainTypingFlushWorkItem: DispatchWorkItem?
+    var lastPublishedCodeBlockSelectionsEmpty = true
     var typingSemanticRefreshGeneration = 0
     var typingSemanticRefreshWorkItem: DispatchWorkItem?
     var typingCodeBlockSelectionRefreshGeneration = 0

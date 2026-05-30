@@ -77,11 +77,25 @@ extension NativeTextViewCoordinator {
         displayState: MarkdownDisplayState?,
         displaySelection: NSRange?
     ) -> EditorTransactionResult {
-        syncEditorSession(
-            storageText: storageText,
-            displayState: displayState,
-            displaySelection: displaySelection
-        )
+        let effectiveDisplayState = displayState?.storage == storageText ? displayState : nil
+        let selectedStorageRange: NSRange?
+        if let displaySelection {
+            selectedStorageRange = storageSelection(
+                forDisplaySelection: displaySelection,
+                displayState: effectiveDisplayState,
+                storageLength: (storageText as NSString).length
+            )
+        } else {
+            selectedStorageRange = nil
+        }
+        if needsEditorSessionSync(storageText: storageText, displayState: effectiveDisplayState)
+            || (selectedStorageRange != nil && editorSession.state.selection.storageRange != selectedStorageRange) {
+            syncEditorSession(
+                storageText: storageText,
+                displayState: effectiveDisplayState,
+                displaySelection: displaySelection
+            )
+        }
         return editorSession.dispatch(.applyTextEdit(edit, source: source))
     }
 
@@ -508,7 +522,7 @@ extension NativeTextViewCoordinator {
         }
     }
 
-    private func applyBaseSourceAttributes(to textView: NSTextView, range: NSRange) {
+    func applyBaseSourceAttributes(to textView: NSTextView, range: NSRange) {
         guard range.location != NSNotFound,
               range.length > 0,
               let textStorage = textView.textStorage else {
@@ -847,13 +861,13 @@ extension NativeTextViewCoordinator {
         return !containsTypingSemanticStructureCharacter(removedText)
     }
 
-    private func containsTypingSemanticStructureCharacter(_ text: String) -> Bool {
+    func containsTypingSemanticStructureCharacter(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
         let structureCharacters = CharacterSet(charactersIn: "`*_$[]()!#>-+=|~^:@<>\n\t\\")
         return text.rangeOfCharacter(from: structureCharacters) != nil
     }
 
-    private func cancelDeferredTypingSemanticRefresh() {
+    func cancelDeferredTypingSemanticRefresh() {
         typingSemanticRefreshGeneration &+= 1
         typingSemanticRefreshWorkItem?.cancel()
         typingSemanticRefreshWorkItem = nil
@@ -862,7 +876,7 @@ extension NativeTextViewCoordinator {
         typingCodeBlockSelectionRefreshWorkItem = nil
     }
 
-    private func scheduleTypingCodeBlockSelectionRefresh(
+    func scheduleTypingCodeBlockSelectionRefresh(
         textView: NSTextView,
         tokens: [MarkdownToken],
         sourceText: String,
@@ -904,7 +918,7 @@ extension NativeTextViewCoordinator {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
-    private func scheduleDeferredTypingSemanticRefresh(
+    func scheduleDeferredTypingSemanticRefresh(
         textView: NSTextView,
         sourceText: String,
         displayText: String,

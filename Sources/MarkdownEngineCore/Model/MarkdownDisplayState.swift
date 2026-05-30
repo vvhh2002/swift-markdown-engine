@@ -1046,6 +1046,55 @@ public enum MarkdownDisplayService {
         )
     }
 
+    public static func makeDisplayState(
+        from parsedDocument: MarkdownParsedDocument,
+        mode: MarkdownEditingMode = .source,
+        activeTokenIndices: Set<Int> = [],
+        sourceRevealTokenIndices: Set<Int> = [],
+        sourcePreviewSuppressedTokenIndices: Set<Int> = [],
+        configuration: MarkdownCoreConfiguration = .default,
+        emojiResolver: (any EmojiShortcodeResolver)? = nil,
+        documentURL: URL? = nil
+    ) -> MarkdownDisplayState {
+        let expandedTokenIndices = activeTokenIndices.union(sourceRevealTokenIndices)
+        let expandedBlockIDs = Set(parsedDocument.markup.descendants(includingSelf: true).compactMap { node -> MarkdownBlockID? in
+            guard let tokenIndex = node.tokenIndex,
+                  expandedTokenIndices.contains(tokenIndex) else {
+                return nil
+            }
+            return MarkdownBlockID(node.range)
+        })
+        let documentModel = MarkdownDocumentModel.build(
+            from: parsedDocument.text,
+            markup: parsedDocument.markup,
+            expandedBlockIDs: expandedBlockIDs
+        )
+        let state = buildDisplayState(
+            storageText: parsedDocument.text,
+            mode: mode,
+            markup: parsedDocument.markup,
+            activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
+            configuration: configuration,
+            documentModel: documentModel,
+            emojiResolver: emojiResolver,
+            documentURL: documentURL
+        )
+        let metadata = wikiLinkMetadata(in: parsedDocument.text, markup: parsedDocument.markup, state: state)
+        return MarkdownDisplayState(
+            mode: mode,
+            storage: state.storage,
+            display: state.display,
+            segments: state.segments,
+            wikiLinkMetadata: metadata,
+            activeTokenIndices: activeTokenIndices,
+            sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
+            documentModel: documentModel
+        )
+    }
+
     public static func makeSourceIdentityState(from storageText: String) -> MarkdownDisplayState {
         let documentModel = MarkdownDocumentModel.sourceIdentityPlaceholder(from: storageText)
         let fullRange = NSRange(location: 0, length: (storageText as NSString).length)
