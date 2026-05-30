@@ -2375,6 +2375,123 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPlainWysiwygTypingDefersSemanticRefreshUntilIdle() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        let result = coordinator.editorSession.dispatch(.insertText("x", replacing: nil, source: .typing))
+        #expect(coordinator.applyEditorSessionResult(result, to: textView, reason: "typing"))
+
+        #expect(storageText == "Hello xworld")
+        #expect(textView.string == "Hello xworld")
+        #expect(coordinator.typingCodeBlockSelectionRefreshWorkItem != nil)
+        #expect(coordinator.typingSemanticRefreshWorkItem != nil)
+        #expect(coordinator.typingCodeBlockSelectionRefreshGeneration == 1)
+        #expect(coordinator.typingSemanticRefreshGeneration == 1)
+    }
+
+    @MainActor
+    @Test func appKitStructuralWysiwygTypingCancelsDeferredSemanticRefresh() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        let plainResult = coordinator.editorSession.dispatch(.insertText("x", replacing: nil, source: .typing))
+        #expect(coordinator.applyEditorSessionResult(plainResult, to: textView, reason: "typing"))
+        #expect(coordinator.typingSemanticRefreshWorkItem != nil)
+
+        let structuralResult = coordinator.editorSession.dispatch(.insertText("*", replacing: nil, source: .typing))
+        #expect(coordinator.applyEditorSessionResult(structuralResult, to: textView, reason: "typing"))
+
+        #expect(storageText == "Hello x*world")
+        #expect(coordinator.typingCodeBlockSelectionRefreshWorkItem == nil)
+        #expect(coordinator.typingSemanticRefreshWorkItem == nil)
+        #expect(coordinator.typingCodeBlockSelectionRefreshGeneration == 2)
+        #expect(coordinator.typingSemanticRefreshGeneration == 2)
+    }
+
+    @MainActor
+    @Test func appKitDeferredInitialWysiwygStyleChunksStayHardCapped() {
+        var storageText = ""
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        let longParagraph = String(repeating: "a", count: 1_000)
+
+        let chunks = coordinator.deferredInitialWYSIWYGStyleChunks(
+            displayText: longParagraph,
+            excluding: []
+        )
+
+        #expect(!chunks.isEmpty)
+        #expect(chunks.allSatisfy { $0.length <= 220 })
+        #expect(chunks.reduce(0) { $0 + $1.length } == 1_000)
+    }
+
+    @MainActor
     @Test func appKitMarkedTextDidChangeDoesNotSyncPreeditText() throws {
         var storageText = "Hello "
         var isWikiLinkActive = false
@@ -5139,6 +5256,63 @@ struct MarkdownEngineAppKitTests {
         #expect(coordinator.pendingPointerSourceBlockRefresh == nil)
         #expect(textView.string == activeState.display)
         #expect(coordinator.displayState?.sourceRevealTokenIndices == [codeIndex])
+    }
+
+    @MainActor
+    @Test func appKitWysiwygSourceRevealRefreshSkipsUnchangedDistantSelection() throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let codeIndex = try #require(parsed.tokens.firstIndex { $0.kind == .codeBlock })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let tokenState = NativeTextViewCoordinator.SourceBlockRefreshTokenState(
+            sourceVisibleTokens: activeState.activeTokenIndices,
+            explicitSourceRevealTokens: activeState.sourceRevealTokenIndices,
+            sourcePreviewSuppressedTokens: activeState.sourcePreviewSuppressedTokenIndices
+        )
+
+        let distantSourceSelection = NSRange(location: 1, length: 0)
+        textView.setSelectedRange(activeState.displayRange(forStorageRange: distantSourceSelection))
+        let distantSkip = coordinator.shouldSkipUnchangedSourceRevealDisplayRefresh(
+            textView: textView,
+            sourceSelection: distantSourceSelection,
+            parsed: parsed,
+            tokenState: tokenState,
+            currentState: activeState
+        )
+
+        let codeSourceSelection = NSRange(location: parsed.tokens[codeIndex].contentRange.location + 1, length: 0)
+        textView.setSelectedRange(activeState.displayRange(forStorageRange: codeSourceSelection))
+        let codeSkip = coordinator.shouldSkipUnchangedSourceRevealDisplayRefresh(
+            textView: textView,
+            sourceSelection: codeSourceSelection,
+            parsed: parsed,
+            tokenState: tokenState,
+            currentState: activeState
+        )
+
+        #expect(distantSkip)
+        #expect(!codeSkip)
     }
 
     @MainActor

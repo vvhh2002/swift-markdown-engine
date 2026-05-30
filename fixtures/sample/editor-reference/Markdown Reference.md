@@ -1,11 +1,12 @@
-大大 ganjue sutu youtishen da dfa 测试 还是要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 adfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
+输入的 此次速度应该还可以 this time  de. speed
+ yingg gai hai ke yici ci shu dudeshu ru测试 的 输入。还是很慢的反应太暗 abcdefghijkm  fsa j; fas ja;  fan yin tai andeheng manhai shisu rudeche si大大 ganjue sutu 测试输入 jklaf  $%^&*(fdjas fja; )shu ruche siyoutishen da dfa 测试 还是要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 啊不对  adb. ere p*%$#%^*(( ))  aljfs asdlfj lkasjflksadj kla b dadfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
 
 ## Overview
 
 **Markdown** is cr测试 中文输入 还是有点慢  let look english  pi test
   fdsa. fdsa j j lj;  l测试 asbdienc we need  车手 还是很慢呀
 english  also is too slow yahai si hen mancje socheck some runttime 
-使用中会输入并不会更快 bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更改黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入
+使用中会输入并不会更快输入 测试 che sisu ru bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更改黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入
 yinwen english input slow
 红海玩儿hon hai w erkai s zhong wen su ru guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is ussuut fds aa jbi a ;aljf ;ajiq klf. kuasuzailai中文输入哈zhogn wen su ru haing [GitHub Flavored Markdown][GFM].
 

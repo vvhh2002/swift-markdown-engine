@@ -42,6 +42,34 @@ extension NativeTextViewCoordinator {
     }
 
     @discardableResult
+    func installPrecomputedEditorPresentationState(
+        storageText: String,
+        parsedDocument: MarkdownParsedDocument,
+        displayState: MarkdownDisplayState,
+        selectedStorageRange: NSRange,
+        activeTokenIndices: Set<Int>,
+        composition: EditorCompositionState? = nil
+    ) -> EditorState {
+        if editorSession.state.sourceText == storageText {
+            return editorSession.replacePresentationState(
+                displayState: displayState,
+                activeTokenIndices: activeTokenIndices,
+                selectedStorageRange: selectedStorageRange
+            )
+        }
+
+        return editorSession.replacePrecomputedExternalState(
+            documentId: documentId ?? editorSession.state.documentId,
+            text: storageText,
+            parsedDocument: parsedDocument,
+            displayState: displayState,
+            selectedStorageRange: selectedStorageRange,
+            activeTokenIndices: activeTokenIndices,
+            composition: composition
+        )
+    }
+
+    @discardableResult
     func dispatchEditorTextEdit(
         _ edit: MarkdownTextEdit,
         source: EditorCommandSource,
@@ -86,27 +114,51 @@ extension NativeTextViewCoordinator {
         replacement: String,
         source: EditorCommandSource = .typing,
         reason: String = "nativeTextEdit",
-        preservesTouchedSourceReveal: Bool = false
+        preservesTouchedSourceReveal: Bool = false,
+        inputTraceID: Int? = nil
     ) -> Bool {
         guard textView.undoManager?.isUndoing != true,
               textView.undoManager?.isRedoing != true else {
             return false
         }
+        let shouldTraceNativeEdit = configuration.editingMode == .wysiwyg
+            && (inputTraceID != nil || reason == "typing")
+        let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        var nativeTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
+        var nativeResult: Bool?
+        func markNativePhase(_ name: String) {
+            guard shouldTraceNativeEdit else { return }
+            nativeTimer.mark(name)
+        }
+        defer {
+            if shouldTraceNativeEdit,
+               nativeTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
+                markdownEditorLogger.debug(
+                    "WYSIWYG native text edit phases. traceID=\(traceLabel, privacy: .public), reason=\(reason, privacy: .public), totalMS=\(nativeTimer.totalMS, privacy: .public), phases=\(nativeTimer.phaseSummary(), privacy: .public), result=\(String(describing: nativeResult), privacy: .public), replacementLength=\((replacement as NSString).length, privacy: .public), affected=(\(affectedDisplayRange.location, privacy: .public), \(affectedDisplayRange.length, privacy: .public)), preservesTouchedSourceReveal=\(preservesTouchedSourceReveal, privacy: .public)"
+                )
+            }
+        }
+
         let nativeEdit = nativeTextEdit(
             textView: textView,
             affectedDisplayRange: affectedDisplayRange,
             replacement: replacement
         )
+        markNativePhase("nativeTextEdit")
         if preservesTouchedSourceReveal,
            configuration.editingMode == .wysiwyg,
            displayState?.mode == .wysiwyg {
-            return applyWYSIWYGStorageEdit(
+            nativeResult = applyWYSIWYGStorageEdit(
                 nativeEdit.edit,
                 to: textView,
                 checksShouldChange: false,
                 reassertSelectionAsync: true,
-                preservesTouchedSourceReveal: true
+                preservesTouchedSourceReveal: true,
+                inputTraceID: inputTraceID
             )
+            markNativePhase("applyTouchedSourceRevealStorageEdit")
+            return nativeResult ?? false
         }
         let result = dispatchEditorTextEdit(
             nativeEdit.edit,
@@ -115,8 +167,17 @@ extension NativeTextViewCoordinator {
             displayState: displayState,
             displaySelection: textView.selectedRange()
         )
+        markNativePhase("dispatchEditorTextEdit")
         let revealPolicy: MarkdownCaretRevealPolicy? = replacement.count > 1 ? .center : nil
-        return applyEditorSessionResult(result, to: textView, reason: reason, revealPolicy: revealPolicy)
+        nativeResult = applyEditorSessionResult(
+            result,
+            to: textView,
+            reason: reason,
+            revealPolicy: revealPolicy,
+            inputTraceID: inputTraceID
+        )
+        markNativePhase("applyEditorSessionResult")
+        return nativeResult ?? false
     }
 
     @discardableResult
@@ -624,7 +685,8 @@ extension NativeTextViewCoordinator {
         _ result: EditorTransactionResult,
         to textView: NSTextView,
         reason: String,
-        revealPolicy: MarkdownCaretRevealPolicy? = nil
+        revealPolicy: MarkdownCaretRevealPolicy? = nil,
+        inputTraceID: Int? = nil
     ) -> Bool {
         guard result.didChangeDocument || result.didChangeSelection else { return false }
         if result.didChangeDocument {
@@ -634,8 +696,37 @@ extension NativeTextViewCoordinator {
         let nextDisplay = nextState.displayState.display
         let displayLength = (nextDisplay as NSString).length
         let selection = clampedEditorRange(nextState.selection.displayRange, length: displayLength)
+        let shouldTraceTypingApply = reason == "typing" && configuration.editingMode == .wysiwyg
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        if shouldTraceTypingApply {
+            lastUserTypingAt = Date()
+        }
+        let shouldDeferTypingSemantic = shouldDeferTypingSemanticRefresh(
+            for: result,
+            reason: reason,
+            textView: textView
+        )
 
         let applyResult = {
+            var applyTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
+            let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+            var didApplyDisplayText = false
+            var selectionSetResult: SelectionSetResult?
+            var paragraphCandidateCount = 0
+            func markApplyPhase(_ name: String) {
+                guard shouldTraceTypingApply else { return }
+                applyTimer.mark(name)
+            }
+            defer {
+                if shouldTraceTypingApply,
+                   applyTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
+                    let selected = textView.selectedRange()
+                    markdownEditorLogger.debug(
+                        "WYSIWYG typing apply phases. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), totalMS=\(applyTimer.totalMS, privacy: .public), phases=\(applyTimer.phaseSummary(), privacy: .public), didApplyDisplayText=\(didApplyDisplayText, privacy: .public), selectionResult=\(String(describing: selectionSetResult), privacy: .public), paragraphs=\(paragraphCandidateCount, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public), selection=(\(selected.location, privacy: .public), \(selected.length, privacy: .public))"
+                    )
+                }
+            }
+
             self.isProgrammaticEdit = true
             defer { self.isProgrammaticEdit = false }
 
@@ -644,20 +735,53 @@ extension NativeTextViewCoordinator {
             self.lastSyncedText = nextState.sourceText
             self.text = nextState.sourceText
             self.activeTokenIndices = nextState.activeTokenIndices
+            markApplyPhase("displayStateAssign")
 
-            AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
-            textView.setSelectedRangeIfNeeded(selection)
-            self.restyleTextView(
-                textView,
-                paragraphCandidates: self.restyleParagraphCandidates(
-                    for: result,
-                    displayText: nextDisplay,
-                    fallbackSelection: selection
-                ),
-                tokens: nextState.parsedDocument.tokens,
-                document: nextState.parsedDocument
+            didApplyDisplayText = AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
+            markApplyPhase("applyDisplayText")
+            selectionSetResult = textView.setSelectedRangeIfNeeded(selection)
+            markApplyPhase("setSelectedRange")
+            let paragraphCandidates = self.restyleParagraphCandidates(
+                for: result,
+                displayText: nextDisplay,
+                fallbackSelection: selection
             )
-            self.updateCodeBlockSelection(textView: textView, tokens: nextState.parsedDocument.tokens)
+            paragraphCandidateCount = paragraphCandidates.count
+            if shouldDeferTypingSemantic {
+                for range in paragraphCandidates {
+                    self.applyBaseSourceAttributes(to: textView, range: range)
+                }
+                markApplyPhase("baseAttrs")
+                self.scheduleTypingCodeBlockSelectionRefresh(
+                    textView: textView,
+                    tokens: nextState.parsedDocument.tokens,
+                    sourceText: nextState.sourceText,
+                    displayText: nextDisplay,
+                    inputTraceID: inputTraceID
+                )
+                markApplyPhase("scheduleCodeBlockSelection")
+                self.scheduleDeferredTypingSemanticRefresh(
+                    textView: textView,
+                    sourceText: nextState.sourceText,
+                    displayText: nextDisplay,
+                    paragraphCandidates: paragraphCandidates,
+                    tokens: nextState.parsedDocument.tokens,
+                    document: nextState.parsedDocument,
+                    inputTraceID: inputTraceID
+                )
+                markApplyPhase("scheduleSemanticRefresh")
+            } else {
+                self.cancelDeferredTypingSemanticRefresh()
+                self.restyleTextView(
+                    textView,
+                    paragraphCandidates: paragraphCandidates,
+                    tokens: nextState.parsedDocument.tokens,
+                    document: nextState.parsedDocument
+                )
+                markApplyPhase("restyle")
+                self.updateCodeBlockSelection(textView: textView, tokens: nextState.parsedDocument.tokens)
+                markApplyPhase("updateCodeBlockSelection")
+            }
         }
         if reason == "typing",
            let nativeTextView = textView as? NativeTextView {
@@ -675,6 +799,153 @@ extension NativeTextViewCoordinator {
         }
         textView.undoManager?.removeAllActions()
         return true
+    }
+
+    private func shouldDeferTypingSemanticRefresh(
+        for result: EditorTransactionResult,
+        reason: String,
+        textView: NSTextView
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              reason == "typing",
+              result.didChangeDocument,
+              !textView.hasMarkedText(),
+              let transaction = result.transaction,
+              transaction.operations.count == 1,
+              let operation = transaction.operations.first else {
+            return false
+        }
+
+        guard result.state.displayState.sourceRevealTokenIndices.isEmpty,
+              result.state.displayState.sourcePreviewSuppressedTokenIndices.isEmpty else {
+            return false
+        }
+
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: result.state.activeTokenIndices,
+            markup: result.state.parsedDocument.markup
+        )
+        guard sourceVisibleTokens.isEmpty else { return false }
+
+        let replacementLength = (operation.replacement as NSString).length
+        guard replacementLength <= 1,
+              operation.range.length <= 1,
+              !containsTypingSemanticStructureCharacter(operation.replacement) else {
+            return false
+        }
+
+        let beforeText = transaction.before.sourceText as NSString
+        guard operation.range.location >= 0,
+              operation.range.length >= 0,
+              NSMaxRange(operation.range) <= beforeText.length else {
+            return false
+        }
+
+        let removedText = operation.range.length > 0
+            ? beforeText.substring(with: operation.range)
+            : ""
+        return !containsTypingSemanticStructureCharacter(removedText)
+    }
+
+    private func containsTypingSemanticStructureCharacter(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let structureCharacters = CharacterSet(charactersIn: "`*_$[]()!#>-+=|~^:@<>\n\t\\")
+        return text.rangeOfCharacter(from: structureCharacters) != nil
+    }
+
+    private func cancelDeferredTypingSemanticRefresh() {
+        typingSemanticRefreshGeneration &+= 1
+        typingSemanticRefreshWorkItem?.cancel()
+        typingSemanticRefreshWorkItem = nil
+        typingCodeBlockSelectionRefreshGeneration &+= 1
+        typingCodeBlockSelectionRefreshWorkItem?.cancel()
+        typingCodeBlockSelectionRefreshWorkItem = nil
+    }
+
+    private func scheduleTypingCodeBlockSelectionRefresh(
+        textView: NSTextView,
+        tokens: [MarkdownToken],
+        sourceText: String,
+        displayText: String,
+        delay: TimeInterval = 0.15,
+        inputTraceID: Int? = nil
+    ) {
+        typingCodeBlockSelectionRefreshGeneration &+= 1
+        let generation = typingCodeBlockSelectionRefreshGeneration
+        typingCodeBlockSelectionRefreshWorkItem?.cancel()
+        let scheduledAt = CFAbsoluteTimeGetCurrent()
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        let workItem = DispatchWorkItem { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  generation == self.typingCodeBlockSelectionRefreshGeneration,
+                  self.editorSession.state.sourceText == sourceText,
+                  textView.string == displayText else {
+                return
+            }
+
+            let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+            let start = CFAbsoluteTimeGetCurrent()
+            self.updateCodeBlockSelection(
+                textView: textView,
+                tokens: tokens,
+                reason: "typingIdle",
+                inputTraceID: inputTraceID
+            )
+            let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+            let delayMS = (CFAbsoluteTimeGetCurrent() - scheduledAt) * 1_000
+            if diagnosticsActive || elapsedMS > 8 {
+                markdownEditorLogger.debug(
+                    "WYSIWYG typing code block selection refresh. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), delayMS=\(delayMS, privacy: .public), tokenCount=\(tokens.count, privacy: .public)"
+                )
+            }
+        }
+        typingCodeBlockSelectionRefreshWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private func scheduleDeferredTypingSemanticRefresh(
+        textView: NSTextView,
+        sourceText: String,
+        displayText: String,
+        paragraphCandidates: [NSRange],
+        tokens: [MarkdownToken],
+        document: MarkdownParsedDocument,
+        delay: TimeInterval = 0.18,
+        inputTraceID: Int? = nil
+    ) {
+        typingSemanticRefreshGeneration &+= 1
+        let generation = typingSemanticRefreshGeneration
+        typingSemanticRefreshWorkItem?.cancel()
+        let scheduledAt = CFAbsoluteTimeGetCurrent()
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        let workItem = DispatchWorkItem { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  generation == self.typingSemanticRefreshGeneration,
+                  self.editorSession.state.sourceText == sourceText,
+                  textView.string == displayText else {
+                return
+            }
+
+            let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+            var timer = PerformancePhaseTimer(phaseThresholdMS: 1)
+            self.restyleTextView(
+                textView,
+                paragraphCandidates: paragraphCandidates,
+                tokens: tokens,
+                document: document
+            )
+            timer.mark("restyle")
+            let delayMS = (CFAbsoluteTimeGetCurrent() - scheduledAt) * 1_000
+            if timer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
+                markdownEditorLogger.debug(
+                    "WYSIWYG deferred typing semantic refresh. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), totalMS=\(timer.totalMS, privacy: .public), phases=\(timer.phaseSummary(), privacy: .public), delayMS=\(delayMS, privacy: .public), paragraphs=\(paragraphCandidates.count, privacy: .public), tokenCount=\(tokens.count, privacy: .public)"
+                )
+            }
+        }
+        typingSemanticRefreshWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     func restyleParagraphCandidates(

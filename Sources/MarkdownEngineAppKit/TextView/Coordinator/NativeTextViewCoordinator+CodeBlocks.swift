@@ -14,7 +14,12 @@ import AppKit
 import MarkdownEngineCore
 
 extension NativeTextViewCoordinator {
-    func updateCodeBlockSelection(textView: NSTextView, tokens: [MarkdownToken]? = nil) {
+    func updateCodeBlockSelection(
+        textView: NSTextView,
+        tokens: [MarkdownToken]? = nil,
+        reason: String = "unspecified",
+        inputTraceID: Int? = nil
+    ) {
         let start = CFAbsoluteTimeGetCurrent()
         guard let textContainer = textView.textContainer else {
             onCodeBlockSelectionChange?([])
@@ -81,8 +86,9 @@ extension NativeTextViewCoordinator {
         if elapsedMS > 8 || cachedCodeBlockTokens.count > 100 {
             let visibleLocation = visibleRange?.location ?? NSNotFound
             let visibleLength = visibleRange?.length ?? 0
+            let traceLabel = inputTraceID.map(String.init) ?? "nil"
             markdownEditorLogger.debug(
-                "Code block overlay refresh. elapsedMS=\(elapsedMS, privacy: .public), totalCodeBlocks=\(self.cachedCodeBlockTokens.count, privacy: .public), visibleCandidates=\(candidates.count, privacy: .public), selections=\(selections.count, privacy: .public), visibleRange=(\(visibleLocation, privacy: .public), \(visibleLength, privacy: .public))"
+                "Code block overlay refresh. traceID=\(traceLabel, privacy: .public), reason=\(reason, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), totalCodeBlocks=\(self.cachedCodeBlockTokens.count, privacy: .public), visibleCandidates=\(candidates.count, privacy: .public), selections=\(selections.count, privacy: .public), visibleRange=(\(visibleLocation, privacy: .public), \(visibleLength, privacy: .public))"
             )
         }
     }

@@ -89,11 +89,14 @@ extension NativeTextViewCoordinator {
             wysiwygPasteImmediateSelectionFastPathUntil = nil
         }
         let wtActive = isWritingToolsActive
-        if configuration.editingMode == .wysiwyg,
-           tv.string.contains("```") || displayState?.display.contains("```") == true {
-            markdownEditorLogger.debug(
-                "textDidChange entered. programmatic=\(self.isProgrammaticEdit, privacy: .public), textViewContainsFence=\(tv.string.contains("```"), privacy: .public), stateContainsFence=\((self.displayState?.display.contains("```") ?? false), privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
-            )
+        if diagnosticsActive, configuration.editingMode == .wysiwyg {
+            let textViewContainsFence = tv.string.contains("```")
+            let stateContainsFence = displayState?.display.contains("```") ?? false
+            if textViewContainsFence || stateContainsFence {
+                markdownEditorLogger.debug(
+                    "textDidChange entered. programmatic=\(self.isProgrammaticEdit, privacy: .public), textViewContainsFence=\(textViewContainsFence, privacy: .public), stateContainsFence=\(stateContainsFence, privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
+                )
+            }
         }
         if wtActive, wtDetectedMode == .unknown {
             let firstEditLen = tv.textStorage?.editedRange.length ?? 0
@@ -106,6 +109,24 @@ extension NativeTextViewCoordinator {
         }
         if wtActive && wtDetectedMode == .proofread { return }
 
+        if configuration.editingMode == .wysiwyg, !wtActive {
+            lastUserTypingAt = Date()
+        }
+        let shouldTraceWYSIWYGTyping = configuration.editingMode == .wysiwyg && !wtActive
+        var typingTimer = PerformancePhaseTimer(phaseThresholdMS: 2)
+        func markTypingPhase(_ name: String) {
+            guard shouldTraceWYSIWYGTyping else { return }
+            typingTimer.mark(name)
+        }
+        defer {
+            if shouldTraceWYSIWYGTyping,
+               typingTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
+                let selected = tv.selectedRange()
+                markdownEditorLogger.debug(
+                    "WYSIWYG typing textDidChange phases. active=\(diagnosticsActive, privacy: .public), totalMS=\(typingTimer.totalMS, privacy: .public), phases=\(typingTimer.phaseSummary(), privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(selected.location, privacy: .public), \(selected.length, privacy: .public))"
+                )
+            }
+        }
 
         let rawSelRange = tv.selectedRange()
         let fullLength = (tv.string as NSString).length
@@ -118,14 +139,22 @@ extension NativeTextViewCoordinator {
         let editActiveTokenIndices = pendingPreEditActiveTokenIndices
         let preEditActiveTokenIndices = editActiveTokenIndices ?? previousActiveTokenIndices
         pendingPreEditActiveTokenIndices = nil
+        var cachedStorageSourceText: String?
+        var cachedParsedStorageState: ParsedDocument?
+        var cachedStorageSourceSelection: NSRange?
         if !wtActive {
             var storageState = makeStorageState(
                 fromDisplayText: tv.string,
                 textStorage: tv.textStorage
             )
+            markTypingPhase("makeStorageState")
             if configuration.editingMode == .wysiwyg {
                 let parsedStorageState = parsedDocument(for: storageState.storage)
+                markTypingPhase("parse")
                 let sourceSelection = storageState.storageRange(forDisplayRange: safeSelRange)
+                cachedStorageSourceText = storageState.storage
+                cachedParsedStorageState = parsedStorageState
+                cachedStorageSourceSelection = sourceSelection
                 var retainedActiveTokens = MarkdownDetection.computeActiveTokenIndices(
                     selectionRange: sourceSelection,
                     markup: parsedStorageState.markup,
@@ -140,6 +169,7 @@ extension NativeTextViewCoordinator {
                     from: retainedActiveTokens,
                     markup: parsedStorageState.markup
                 )
+                markTypingPhase("activeTokens")
                 if !sourceVisibleTokens.isEmpty,
                    storageState.activeTokenIndices != sourceVisibleTokens {
                     storageState = MarkdownDisplayService.makeDisplayState(
@@ -158,6 +188,7 @@ extension NativeTextViewCoordinator {
                 displayState: storageState,
                 displaySelection: tv.selectedRange()
             )
+            markTypingPhase("storageSync")
             if storageState.storage != self.lastSyncedText {
                 DispatchQueue.main.async {
                     self.lastSyncedText = storageState.storage
@@ -178,6 +209,7 @@ extension NativeTextViewCoordinator {
                     length: 0
                 ))
                 isProgrammaticEdit = false
+                markTypingPhase("normalizeDisplay")
             }
         }
 
@@ -221,12 +253,29 @@ extension NativeTextViewCoordinator {
 
         let sourceText = styleSourceText(for: tv.string)
         let sourceNSString = sourceText as NSString
-        let sourceSelectionRange = storageSelectionRange(forDisplaySelection: currentSelectionRange)
-        let backtickCount = sourceText.components(separatedBy: "```").count - 1
+        let sourceSelectionRange: NSRange
+        if configuration.editingMode == .wysiwyg,
+           sourceText == cachedStorageSourceText,
+           currentSelectionRange.location == safeSelRange.location,
+           currentSelectionRange.length == safeSelRange.length,
+           let cachedStorageSourceSelection {
+            sourceSelectionRange = cachedStorageSourceSelection
+        } else {
+            sourceSelectionRange = storageSelectionRange(forDisplaySelection: currentSelectionRange)
+        }
+        let backtickCount = markdownFenceCount(in: sourceNSString)
         let codeBlockStructureChanged = backtickCount != previousBacktickCount
         previousBacktickCount = backtickCount
 
-        let parsed = parsedDocument(for: sourceText)
+        let parsed: ParsedDocument
+        if configuration.editingMode == .wysiwyg,
+           sourceText == cachedStorageSourceText,
+           let cachedParsedStorageState {
+            parsed = cachedParsedStorageState
+        } else {
+            parsed = parsedDocument(for: sourceText)
+            markTypingPhase("parse")
+        }
         let tokens = parsed.tokens
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
@@ -248,6 +297,7 @@ extension NativeTextViewCoordinator {
         } else {
             filterImageEmbedActiveTokens(parsed: parsed, text: fullText, selectionLocation: currentSelectionRange.location)
         }
+        markTypingPhase("activeTokens")
         updateAutocorrectSettings(
             tv,
             caretLocation: sourceSelectionRange.location,
@@ -255,22 +305,27 @@ extension NativeTextViewCoordinator {
             latexTokens: latexTokens,
             allTokens: tokens
         )
-        if refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+        let didRefreshSourceBlocks = refreshWYSIWYGDisplayStateForActiveSourceBlocks(
             tv,
             sourceText: sourceText,
             sourceSelection: sourceSelectionRange,
             parsed: parsed,
             activeTokenIndices: activeTokenIndices
-        ) {
+        )
+        markTypingPhase("sourceBlockRefreshCheck")
+        if didRefreshSourceBlocks {
             restyleTextView(
                 tv,
                 paragraphCandidates: [NSRange(location: 0, length: (tv.string as NSString).length)],
                 tokens: tokens,
                 document: parsed.document
             )
+            markTypingPhase("restyle")
             updateCodeBlockSelection(textView: tv, tokens: tokens)
+            markTypingPhase("updateCodeBlockSelection")
             previousActiveTokenIndices = activeTokenIndices
             (tv as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange-sourceBlockRefresh")
+            markTypingPhase("revealSchedule")
             return
         }
 
@@ -310,7 +365,9 @@ extension NativeTextViewCoordinator {
             tokens: tokens,
             document: parsed.document
         )
+        markTypingPhase("restyle")
         updateCodeBlockSelection(textView: tv, tokens: tokens)
+        markTypingPhase("updateCodeBlockSelection")
         if wtActive {
             previousActiveTokenIndices = activeTokenIndices
             return
@@ -319,9 +376,25 @@ extension NativeTextViewCoordinator {
            let scrollView = tv.enclosingScrollView {
             bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
             (scrollView as? ClampedScrollView)?.clampToInsets()
+            markTypingPhase("overscroll")
             bottomTextView.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange")
+            markTypingPhase("revealSchedule")
         }
         previousActiveTokenIndices = activeTokenIndices
+    }
+
+    private func markdownFenceCount(in text: NSString) -> Int {
+        var count = 0
+        var searchRange = NSRange(location: 0, length: text.length)
+        while searchRange.length > 0 {
+            let range = text.range(of: "```", options: [], range: searchRange)
+            guard range.location != NSNotFound else { break }
+            count += 1
+            let nextLocation = NSMaxRange(range)
+            guard nextLocation < text.length else { break }
+            searchRange = NSRange(location: nextLocation, length: text.length - nextLocation)
+        }
+        return count
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {
@@ -1862,16 +1935,57 @@ extension NativeTextViewCoordinator {
             pendingEditedRange = nil
             return false
         }
+
+        let inputDiagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+        let shouldTraceWYSIWYGInputLatency = configuration.editingMode == .wysiwyg
+        let inputTraceID: Int?
+        if shouldTraceWYSIWYGInputLatency {
+            wysiwygInputLatencyTraceID &+= 1
+            inputTraceID = wysiwygInputLatencyTraceID
+        } else {
+            inputTraceID = nil
+        }
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        let selectionBefore = textView.selectedRange()
+        let replacementLength = ((replacementString ?? "") as NSString).length
+        var inputTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
+        var inputOutcome = "fallthrough"
+        func markInputPhase(_ name: String) {
+            guard shouldTraceWYSIWYGInputLatency else { return }
+            inputTimer.mark(name)
+        }
+        defer {
+            if shouldTraceWYSIWYGInputLatency {
+                let inputTotalMS = inputTimer.totalMS
+                if inputTimer.shouldLog(diagnosticsActive: inputDiagnosticsActive, thresholdMS: 8) {
+                    let selectedAfter = textView.selectedRange()
+                    markdownEditorLogger.debug(
+                        "WYSIWYG input shouldChange phases. traceID=\(traceLabel, privacy: .public), active=\(inputDiagnosticsActive, privacy: .public), totalMS=\(inputTotalMS, privacy: .public), phases=\(inputTimer.phaseSummary(), privacy: .public), outcome=\(inputOutcome, privacy: .public), affected=(\(affectedCharRange.location, privacy: .public), \(affectedCharRange.length, privacy: .public)), replacementLength=\(replacementLength, privacy: .public), textLengthBefore=\(currentLen, privacy: .public), textLengthAfter=\((textView.string as NSString).length, privacy: .public), selectionBefore=(\(selectionBefore.location, privacy: .public), \(selectionBefore.length, privacy: .public)), selectionAfter=(\(selectedAfter.location, privacy: .public), \(selectedAfter.length, privacy: .public)), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
+                    )
+                }
+                let returnAt = CFAbsoluteTimeGetCurrent()
+                DispatchQueue.main.async {
+                    let postReturnLagMS = (CFAbsoluteTimeGetCurrent() - returnAt) * 1_000
+                    guard inputDiagnosticsActive || postReturnLagMS > 16 else { return }
+                    markdownEditorLogger.debug(
+                        "WYSIWYG input post-return main queue lag. traceID=\(traceLabel, privacy: .public), active=\(inputDiagnosticsActive, privacy: .public), lagMS=\(postReturnLagMS, privacy: .public), shouldChangeMS=\(inputTotalMS, privacy: .public), outcome=\(inputOutcome, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public), selection=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public))"
+                    )
+                }
+            }
+        }
+
         pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
         inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
         if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
             pendingPreEditActiveTokenIndices = nil
+            inputOutcome = "undoRedoAllow"
             return true
         }
         if configuration.editingMode == .source,
            normalizeSourceTextStorageIfNeeded(textView, reason: "input") {
             pendingPreEditActiveTokenIndices = nil
             pendingEditedRange = nil
+            inputOutcome = "sourceNormalize"
             return false
         }
         if configuration.editingMode == .wysiwyg {
@@ -1879,6 +1993,7 @@ extension NativeTextViewCoordinator {
                 textView,
                 touchedDisplayRange: affectedCharRange
             )
+            markInputPhase("syncVisibleSourceReveal")
         }
         if configuration.editingMode == .source,
            let nativeTextView = textView as? NativeTextView,
@@ -1893,26 +2008,33 @@ extension NativeTextViewCoordinator {
                 replacement: replacementString ?? "",
                 context: sourcePasteContext
             ) {
+                inputOutcome = "sourcePasteFastPath"
                 return false
             }
         }
         let sourceText = styleSourceText(for: textView.string)
+        markInputPhase("styleSourceText")
         let parsed = parsedDocument(for: sourceText)
+        markInputPhase("parse")
         pendingPreEditActiveTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
             markup: parsed.markup,
             in: sourceText as NSString
         )
+        markInputPhase("activeTokens")
         if configuration.editingMode == .wysiwyg {
             let preservesTouchedSourceReveal = shouldPreserveTouchedSourceReveal(
                 for: affectedCharRange,
                 displayText: textView.string
             )
+            markInputPhase("preserveSourceRevealCheck")
             if activatePreviousSourceRevealForLineStartBackspace(
                 textView: textView,
                 affectedCharRange: affectedCharRange,
                 replacementString: replacementString
             ) {
+                inputOutcome = "activatePreviousSourceReveal"
+                markInputPhase("activatePreviousSourceReveal")
                 return false
             }
             if let edit = wysiwygLineStartBackspaceEdit(
@@ -1926,26 +2048,34 @@ extension NativeTextViewCoordinator {
                     checksShouldChange: false,
                     reassertSelectionAsync: true,
                     preservesTouchedSourceReveal: preservesTouchedSourceReveal,
-                    suppressesTransientTypingReveal: true
+                    suppressesTransientTypingReveal: true,
+                    inputTraceID: inputTraceID
                 )
+                inputOutcome = "wysiwygLineStartBackspaceStorageEdit"
+                markInputPhase("applyWYSIWYGStorageEdit")
                 return false
             }
             let storageRange = storageSelectionRange(forDisplaySelection: affectedCharRange)
-            if let edit = MarkdownTypingRules.edit(
+            let typingRuleEdit = MarkdownTypingRules.edit(
                 for: sourceText,
                 affectedRange: storageRange,
                 replacement: replacementString ?? "",
                 configuration: configuration.coreConfiguration,
                 horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
-            ) {
+            )
+            markInputPhase("typingRules")
+            if let edit = typingRuleEdit {
                 _ = applyWYSIWYGStorageEdit(
                     edit,
                     to: textView,
                     checksShouldChange: false,
                     reassertSelectionAsync: true,
                     preservesTouchedSourceReveal: preservesTouchedSourceReveal,
-                    suppressesTransientTypingReveal: true
+                    suppressesTransientTypingReveal: true,
+                    inputTraceID: inputTraceID
                 )
+                inputOutcome = "wysiwygTypingRuleStorageEdit"
+                markInputPhase("applyWYSIWYGStorageEdit")
                 return false
             }
             applyNativeTextEdit(
@@ -1953,8 +2083,11 @@ extension NativeTextViewCoordinator {
                 affectedDisplayRange: affectedCharRange,
                 replacement: replacementString ?? "",
                 reason: "typing",
-                preservesTouchedSourceReveal: preservesTouchedSourceReveal
+                preservesTouchedSourceReveal: preservesTouchedSourceReveal,
+                inputTraceID: inputTraceID
             )
+            inputOutcome = "wysiwygNativeTextEdit"
+            markInputPhase("applyNativeTextEdit")
             return false
         }
 

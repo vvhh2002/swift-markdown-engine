@@ -233,6 +233,22 @@ extension NativeTextViewCoordinator {
                   index < chunks.count else {
                 return
             }
+            if let lastUserTypingAt = self.lastUserTypingAt,
+               Date().timeIntervalSince(lastUserTypingAt) < 0.2 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self, weak textView] in
+                    guard let self, let textView else { return }
+                    self.scheduleDeferredInitialWYSIWYGStyleChunk(
+                        textView: textView,
+                        displayText: displayText,
+                        chunks: chunks,
+                        index: index,
+                        generation: generation,
+                        tokens: tokens,
+                        document: document
+                    )
+                }
+                return
+            }
             let chunkStart = CFAbsoluteTimeGetCurrent()
             self.restyleTextView(
                 textView,
@@ -241,7 +257,8 @@ extension NativeTextViewCoordinator {
                 document: document
             )
             let elapsedMS = (CFAbsoluteTimeGetCurrent() - chunkStart) * 1_000
-            if elapsedMS > 20 {
+            let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+            if diagnosticsActive || elapsedMS > 8 {
                 markdownEditorLogger.debug(
                     "Initial WYSIWYG deferred style chunk. index=\(index, privacy: .public), total=\(chunks.count, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), range=(\(chunks[index].location, privacy: .public), \(chunks[index].length, privacy: .public))"
                 )
@@ -262,7 +279,7 @@ extension NativeTextViewCoordinator {
         }
     }
 
-    private func deferredInitialWYSIWYGStyleChunks(
+    func deferredInitialWYSIWYGStyleChunks(
         displayText: String,
         excluding styledRanges: [NSRange]
     ) -> [NSRange] {
@@ -275,18 +292,22 @@ extension NativeTextViewCoordinator {
             .sorted { $0.location < $1.location }
         var chunks: [NSRange] = []
         var cursor = 0
-        let targetChunkLength = 4_000
+        let targetChunkLength = 160
+        let maxChunkLength = 220
 
         func appendChunks(in range: NSRange) {
             var chunkStart = range.location
             let rangeEnd = NSMaxRange(range)
             while chunkStart < rangeEnd {
                 let tentativeEnd = min(rangeEnd, chunkStart + targetChunkLength)
-                let paragraph = safeParagraphRange(
+                let hardEnd = min(rangeEnd, chunkStart + maxChunkLength)
+                let chunkEnd = deferredInitialWYSIWYGChunkEnd(
                     in: nsDisplay,
-                    for: NSRange(location: tentativeEnd, length: 0)
+                    start: chunkStart,
+                    targetEnd: tentativeEnd,
+                    hardEnd: hardEnd,
+                    rangeEnd: rangeEnd
                 )
-                let chunkEnd = min(rangeEnd, max(tentativeEnd, paragraph.map(NSMaxRange) ?? tentativeEnd))
                 chunks.append(NSRange(location: chunkStart, length: max(0, chunkEnd - chunkStart)))
                 guard chunkEnd > chunkStart else { break }
                 chunkStart = chunkEnd
@@ -303,6 +324,35 @@ extension NativeTextViewCoordinator {
             appendChunks(in: NSRange(location: cursor, length: fullLength - cursor))
         }
         return chunks.filter { $0.length > 0 }
+    }
+
+    private func deferredInitialWYSIWYGChunkEnd(
+        in text: NSString,
+        start: Int,
+        targetEnd: Int,
+        hardEnd: Int,
+        rangeEnd: Int
+    ) -> Int {
+        guard hardEnd < rangeEnd else { return rangeEnd }
+
+        if targetEnd < hardEnd {
+            let forwardRange = NSRange(location: targetEnd, length: hardEnd - targetEnd)
+            let forwardBreak = text.range(of: "\n", options: [], range: forwardRange)
+            if forwardBreak.location != NSNotFound {
+                return min(rangeEnd, NSMaxRange(forwardBreak))
+            }
+        }
+
+        let backwardStart = max(start + 1, targetEnd - 80)
+        if backwardStart < targetEnd {
+            let backwardRange = NSRange(location: backwardStart, length: targetEnd - backwardStart)
+            let backwardBreak = text.range(of: "\n", options: .backwards, range: backwardRange)
+            if backwardBreak.location != NSNotFound {
+                return min(rangeEnd, NSMaxRange(backwardBreak))
+            }
+        }
+
+        return min(rangeEnd, targetEnd)
     }
 
     func restyleTextView(
@@ -694,6 +744,59 @@ extension NativeTextViewCoordinator {
             || currentState.display != textView.string
     }
 
+    func shouldSkipUnchangedSourceRevealDisplayRefresh(
+        textView: NSTextView,
+        sourceSelection: NSRange,
+        parsed: ParsedDocument,
+        tokenState: SourceBlockRefreshTokenState,
+        currentState: MarkdownDisplayState?,
+        entryOrigin: SelectionEntryOrigin? = nil
+    ) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              entryOrigin != .explicitCommand,
+              let currentState,
+              currentState.display == textView.string,
+              currentState.activeTokenIndices == tokenState.sourceVisibleTokens,
+              currentState.sourceRevealTokenIndices == tokenState.explicitSourceRevealTokens,
+              currentState.sourcePreviewSuppressedTokenIndices == tokenState.sourcePreviewSuppressedTokens else {
+            return false
+        }
+
+        let visibleSourceTokens = currentState.activeTokenIndices
+            .union(currentState.sourceRevealTokenIndices)
+            .union(currentState.sourcePreviewSuppressedTokenIndices)
+        guard !visibleSourceTokens.isEmpty else {
+            return true
+        }
+
+        let displaySelection = textView.selectedRange()
+        for node in parsed.markup.descendants(includingSelf: true) {
+            guard node.isSourceRevealWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  visibleSourceTokens.contains(tokenIndex) else {
+                continue
+            }
+            if sourceSelection.length > 0 {
+                if NSIntersectionRange(sourceSelection, node.range).length > 0 {
+                    return false
+                }
+            } else if rangeContainsLocation(sourceSelection.location, in: node.range, tolerance: 2) {
+                return false
+            }
+            guard let displayRange = currentState.mergedDisplayRange(intersectingStorageRange: node.range) else {
+                continue
+            }
+            if displaySelection.length > 0 {
+                if NSIntersectionRange(displaySelection, displayRange).length > 0 {
+                    return false
+                }
+            } else if rangeContainsLocation(displaySelection.location, in: displayRange, tolerance: 2) {
+                return false
+            }
+        }
+        return true
+    }
+
     func shouldSkipPointerStickySourceBlockRefresh(
         textView: NSTextView,
         sourceSelection: NSRange,
@@ -921,6 +1024,16 @@ extension NativeTextViewCoordinator {
             displaySelection: textView.selectedRange(),
             parsed: parsed,
             tokenState: tokenState,
+            entryOrigin: entryOrigin
+        ) {
+            return false
+        }
+        if shouldSkipUnchangedSourceRevealDisplayRefresh(
+            textView: textView,
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            tokenState: tokenState,
+            currentState: currentState,
             entryOrigin: entryOrigin
         ) {
             return false
@@ -1593,12 +1706,24 @@ extension NativeTextViewCoordinator {
         preservesTouchedSourceReveal: Bool = false,
         forcedSourceRevealTokenIndices: Set<Int> = [],
         suppressesForcedSourceRevealPreview: Bool = false,
-        suppressesTransientTypingReveal: Bool = false
+        suppressesTransientTypingReveal: Bool = false,
+        inputTraceID: Int? = nil
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {
             return false
+        }
+
+        let storageDiagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+        let traceLabel = inputTraceID.map(String.init) ?? "nil"
+        let shouldTraceWYSIWYGStorageEdit = suppressesTransientTypingReveal
+            || storageDiagnosticsActive
+            || inputTraceID != nil
+        var prepareTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
+        func markPreparePhase(_ name: String) {
+            guard shouldTraceWYSIWYGStorageEdit else { return }
+            prepareTimer.mark(name)
         }
 
         let transaction = dispatchEditorTextEdit(
@@ -1608,8 +1733,10 @@ extension NativeTextViewCoordinator {
             displayState: currentState,
             displaySelection: textView.selectedRange()
         )
+        markPreparePhase("dispatchEditorTextEdit")
         let nextStorage = transaction.state.sourceText
         let nextParsed = parsedDocument(for: nextStorage)
+        markPreparePhase("parse")
         let nextStorageLength = (nextStorage as NSString).length
         let safeSourceSelection = NSRange(
             location: min(edit.selectedRange.location, nextStorageLength),
@@ -1650,6 +1777,7 @@ extension NativeTextViewCoordinator {
         if suppressesForcedSourceRevealPreview {
             sourcePreviewSuppressedTokens.formUnion(forcedSourceRevealTokenIndices)
         }
+        markPreparePhase("activeTokens")
         let nextState = MarkdownDisplayService.makeDisplayState(
             from: nextStorage,
             mode: .wysiwyg,
@@ -1659,6 +1787,7 @@ extension NativeTextViewCoordinator {
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
+        markPreparePhase("makeDisplayState")
         let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
         let displayLength = (nextState.display as NSString).length
         let selectionLocation = min(displaySelection.location, displayLength)
@@ -1666,45 +1795,89 @@ extension NativeTextViewCoordinator {
             location: selectionLocation,
             length: min(displaySelection.length, max(0, displayLength - selectionLocation))
         )
+        markPreparePhase("selectionMapping")
+        if shouldTraceWYSIWYGStorageEdit,
+           prepareTimer.shouldLog(diagnosticsActive: storageDiagnosticsActive, thresholdMS: 8) {
+            markdownEditorLogger.debug(
+                "WYSIWYG storage edit prepare phases. traceID=\(traceLabel, privacy: .public), active=\(storageDiagnosticsActive, privacy: .public), totalMS=\(prepareTimer.totalMS, privacy: .public), phases=\(prepareTimer.phaseSummary(), privacy: .public), replacementLength=\((edit.replacement as NSString).length, privacy: .public), editRange=(\(edit.range.location, privacy: .public), \(edit.range.length, privacy: .public)), nextLength=\((nextState.storage as NSString).length, privacy: .public), sourceVisibleTokens=\(sourceVisibleTokens.count, privacy: .public), explicitSourceRevealTokens=\(explicitSourceRevealTokens.count, privacy: .public), previewSuppressedTokens=\(sourcePreviewSuppressedTokens.count, privacy: .public)"
+            )
+        }
         let fullDisplayRange = NSRange(location: 0, length: (textView.string as NSString).length)
 
+        let shouldTraceWYSIWYGStorageEditApply = suppressesTransientTypingReveal
+            || storageDiagnosticsActive
+            || inputTraceID != nil
         let applyDisplayEdit = {
+            var applyTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
+            let diagnosticsActive = storageDiagnosticsActive
+            var didApplyDisplayText = false
+            var selectionSetResult: SelectionSetResult?
+            var paragraphCandidateCount = 0
+            var shouldChangeAllowed: Bool?
+            func markApplyPhase(_ name: String) {
+                guard shouldTraceWYSIWYGStorageEditApply else { return }
+                applyTimer.mark(name)
+            }
+            defer {
+                if shouldTraceWYSIWYGStorageEditApply,
+                   applyTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
+                    let selected = textView.selectedRange()
+                    markdownEditorLogger.debug(
+                        "WYSIWYG storage edit apply phases. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), totalMS=\(applyTimer.totalMS, privacy: .public), phases=\(applyTimer.phaseSummary(), privacy: .public), didApplyDisplayText=\(didApplyDisplayText, privacy: .public), selectionResult=\(String(describing: selectionSetResult), privacy: .public), shouldChangeAllowed=\(String(describing: shouldChangeAllowed), privacy: .public), paragraphs=\(paragraphCandidateCount, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public), selection=(\(selected.location, privacy: .public), \(selected.length, privacy: .public))"
+                    )
+                }
+            }
+
             self.isProgrammaticEdit = true
             defer { self.isProgrammaticEdit = false }
 
-            if checksShouldChange,
-               !textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display) {
-                return true
+            if checksShouldChange {
+                let allowed = textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display)
+                shouldChangeAllowed = allowed
+                markApplyPhase("shouldChangeText")
+                guard allowed else { return true }
             }
 
             self.displayState = nextState
+            markApplyPhase("displayStateAssign")
+            _ = self.installPrecomputedEditorPresentationState(
+                storageText: nextState.storage,
+                parsedDocument: nextParsed.document,
+                displayState: nextState,
+                selectedStorageRange: safeSourceSelection,
+                activeTokenIndices: nextActiveTokens
+            )
+            markApplyPhase("sessionPresentationUpdate")
             self.wikiLinkMetadata = nextState.wikiLinkMetadata
             self.lastSyncedText = nextState.storage
             self.text = nextState.storage
             self.activeTokenIndices = nextActiveTokens
-            AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
-            textView.setSelectedRangeIfNeeded(safeSelection)
+            didApplyDisplayText = AppKitRenderAdapter.applyDisplayText(nextState.display, to: textView)
+            markApplyPhase("applyDisplayText")
+            selectionSetResult = textView.setSelectedRangeIfNeeded(safeSelection)
+            markApplyPhase("setSelectedRange")
             textView.didChangeText()
+            markApplyPhase("didChangeText")
+            let paragraphCandidates = self.restyleParagraphCandidates(
+                for: transaction,
+                displayText: nextState.display,
+                fallbackSelection: safeSelection
+            )
+            paragraphCandidateCount = paragraphCandidates.count
             self.restyleTextView(
                 textView,
-                paragraphCandidates: self.restyleParagraphCandidates(
-                    for: transaction,
-                    displayText: nextState.display,
-                    fallbackSelection: safeSelection
-                ),
+                paragraphCandidates: paragraphCandidates,
                 tokens: nextParsed.tokens,
                 document: nextParsed.document
             )
+            markApplyPhase("restyle")
             self.previousActiveTokenIndices = self.activeTokenIndices
             if let actionName {
                 textView.undoManager?.setActionName(actionName)
             }
-            self.syncEditorSession(
-                storageText: nextState.storage,
-                displayState: nextState,
-                displaySelection: safeSelection
-            )
+            markApplyPhase("undoActionName")
             (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "wysiwygStorageEdit")
+            markApplyPhase("revealSchedule")
             if reassertSelectionAsync {
                 let expectedDisplay = nextState.display
                 DispatchQueue.main.async { [weak textView] in

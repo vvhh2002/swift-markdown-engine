@@ -890,13 +890,36 @@ extension NativeTextView {
         suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
         suppressTypingRevealUntil = Date().addingTimeInterval(0.18)
         typingRevealScrollOrigin = origin
+        let mutationStart = CFAbsoluteTimeGetCurrent()
         let result = mutation()
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - mutationStart) * 1_000
         let afterMutation = scrollView.contentView.bounds.origin
-        markdownEditorLogger.debug(
-            "Typing mutation scroll anchor. reason=\(reason, privacy: .public), before=\(self.formatDebugPoint(origin), privacy: .public), afterMutation=\(self.formatDebugPoint(afterMutation), privacy: .public)"
-        )
-        restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+        let scrollChanged = abs(afterMutation.x - origin.x) > 0.5
+            || abs(afterMutation.y - origin.y) > 0.5
+        let caretVisible = typingScrollPreserveCaretIsVisible()
+        let decision: String
+        if !scrollChanged, caretVisible {
+            decision = "skipNoChangeVisible"
+        } else {
+            decision = scrollChanged ? "restoreChanged" : "fallbackNoBridge"
+            restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+        }
+        if isSourcePasteDiagnosticsActive || elapsedMS > 8 || scrollChanged {
+            markdownEditorLogger.debug(
+                "Typing mutation scroll anchor. reason=\(reason, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), decision=\(decision, privacy: .public), before=\(self.formatDebugPoint(origin), privacy: .public), afterMutation=\(self.formatDebugPoint(afterMutation), privacy: .public), caretVisible=\(caretVisible, privacy: .public)"
+            )
+        }
         return result
+    }
+
+    private func typingScrollPreserveCaretIsVisible() -> Bool {
+        guard let visibleRange = layoutBridge?.visibleDisplayRange(in: visibleRect) else {
+            return false
+        }
+        let selection = selectedRange()
+        guard selection.location != NSNotFound else { return false }
+        return selection.location >= visibleRange.location
+            && selection.location <= NSMaxRange(visibleRange)
     }
 
     func preservePointerScrollAfterConsumedStaticClick(

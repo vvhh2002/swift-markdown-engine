@@ -134,6 +134,12 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingSourcePasteBindingText: String?
     var pendingSourcePasteBindingGeneration = 0
     var deferredInitialStyleGeneration = 0
+    var lastUserTypingAt: Date?
+    var wysiwygInputLatencyTraceID = 0
+    var typingSemanticRefreshGeneration = 0
+    var typingSemanticRefreshWorkItem: DispatchWorkItem?
+    var typingCodeBlockSelectionRefreshGeneration = 0
+    var typingCodeBlockSelectionRefreshWorkItem: DispatchWorkItem?
     var sourcePasteSelectionFastPathUntil: Date?
     var sourcePasteSelectionFastPathGeneration = 0
     var wysiwygPasteSelectionFastPathUntil: Date?
