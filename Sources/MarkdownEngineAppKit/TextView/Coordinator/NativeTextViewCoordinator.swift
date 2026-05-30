@@ -115,13 +115,25 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
     var selectionEntryOrigin: SelectionEntryOrigin = .programmatic
+    var selectionStateRevision: Int = 0
+    var lastSelectionNotificationFastPathKey: SelectionNotificationFastPathKey?
+    var lastSelectionFastPathKey: SelectionFastPathKey?
+    var lastNaturalSelectionFastPathKey: NaturalSelectionFastPathKey?
+    var lastSelectionFastPathTrace: SelectionFastPathTrace?
+    var lastSelectionFastPathGuardReason: SelectionFastPathGuardReason?
+    var lastSelectionFastPathDiagnosticLogTime: CFAbsoluteTime = 0
     var inputSelectionSettleDeadline: Date?
     var inputSettledSelectionGeneration = 0
     var inputSettledSelectionWorkItem: DispatchWorkItem?
     var sourcePasteDeferredRefreshGeneration = 0
     var sourcePasteDeferredRefreshWorkItem: DispatchWorkItem?
+    var pendingPointerSourceBlockRefresh: PendingPointerSourceBlockRefresh?
+    var pendingPointerSourceBlockRefreshGeneration = 0
+    var pendingPointerSourceBlockRefreshWorkItem: DispatchWorkItem?
+    var lastPointerSourceBlockRefreshDecision: PointerSourceBlockRefreshDecision?
     var pendingSourcePasteBindingText: String?
     var pendingSourcePasteBindingGeneration = 0
+    var deferredInitialStyleGeneration = 0
     var sourcePasteSelectionFastPathUntil: Date?
     var sourcePasteSelectionFastPathGeneration = 0
     var wysiwygPasteSelectionFastPathUntil: Date?
@@ -142,6 +154,86 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         case pointer
         case programmatic
         case explicitCommand
+    }
+
+    struct SelectionFastPathKey: Equatable {
+        let location: Int
+        let length: Int
+        let revision: Int
+        let textLength: Int
+        let displayLength: Int
+        let activeTokenIndices: Set<Int>
+    }
+
+    struct SelectionNotificationFastPathKey: Equatable {
+        let location: Int
+        let length: Int
+        let revision: Int
+        let eventRawValue: Int
+    }
+
+    struct SelectionFastPathTrace {
+        let location: Int
+        let length: Int
+        let revision: Int
+        let eventRawValue: Int
+        let entryOrigin: SelectionEntryOrigin
+        let textLength: Int
+        let displayLength: Int
+        let storageLength: Int
+        let activeTokenCount: Int
+        let pendingEdit: Bool
+    }
+
+    enum SelectionFastPathDecision: Equatable {
+        case duplicate
+        case continueProcessing
+        case guarded(SelectionFastPathGuardReason)
+    }
+
+    enum SelectionFastPathGuardReason: String {
+        case hasMarkedText
+        case programmatic
+        case invalidSelection
+    }
+
+    struct PendingPointerSourceBlockRefresh: Equatable {
+        let displaySelection: NSRange
+        let sourceSelection: NSRange
+        let selectionRevision: Int
+        let sourceLength: Int
+        let sourceHash: Int
+        let reason: String
+    }
+
+    enum PointerSourceBlockRefreshDecision: Equatable {
+        case deferUntilMouseDownEnd
+        case applyImmediately
+        case skipStickySameBlock
+        case skipNoChange
+    }
+
+    struct SourceBlockRefreshTokenState: Equatable {
+        let sourceVisibleTokens: Set<Int>
+        let explicitSourceRevealTokens: Set<Int>
+        let sourcePreviewSuppressedTokens: Set<Int>
+
+        var anyVisibleTokens: Set<Int> {
+            sourceVisibleTokens
+                .union(explicitSourceRevealTokens)
+                .union(sourcePreviewSuppressedTokens)
+        }
+    }
+
+    struct NaturalSelectionFastPathKey: Equatable {
+        let location: Int
+        let length: Int
+        let eventRawValue: Int
+        let entryOrigin: SelectionEntryOrigin
+        let textLength: Int
+        let displayLength: Int
+        let storageLength: Int
+        let activeTokenIndices: Set<Int>
     }
 
     enum WYSIWYGElementEditState {

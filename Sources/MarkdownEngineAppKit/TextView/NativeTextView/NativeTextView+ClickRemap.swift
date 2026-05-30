@@ -71,7 +71,7 @@ extension NativeTextView {
             )
         }
         window?.makeFirstResponder(self)
-        setSelectedRange(targetSelection)
+        setSelectedRangeIfNeeded(targetSelection)
         return true
     }
 }

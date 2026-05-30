@@ -28,8 +28,12 @@ extension NativeTextView {
         let mouseDownStart = CFAbsoluteTimeGetCurrent()
         (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
         lastPointerActivationDetail = nil
+        directPointerSelectionSession = nil
         isHandlingPointerMouseDown = true
-        defer { isHandlingPointerMouseDown = false }
+        defer {
+            isHandlingPointerMouseDown = false
+            (delegate as? NativeTextViewCoordinator)?.pointerMouseDownDidEnd(textView: self)
+        }
         let sourcePasteCooldownMS = sourcePastePointerCooldownRemainingMilliseconds()
         if let sourcePasteCooldownMS {
             markdownEditorLogger.debug(
@@ -41,37 +45,56 @@ extension NativeTextView {
             ensurePointerHitTestingLayout()
         }
         let ensureLayoutMS = (CFAbsoluteTimeGetCurrent() - layoutStart) * 1_000
+        let preflightSelection = selectedRange()
+        let hitContextStart = CFAbsoluteTimeGetCurrent()
+        let pointerHitContext = makePointerTextHitContext(
+            event: event,
+            includeHitTesting: sourcePasteCooldownMS == nil
+        )
+        let hitContextMS = (CFAbsoluteTimeGetCurrent() - hitContextStart) * 1_000
         let debugStart = CFAbsoluteTimeGetCurrent()
         let clickDebug = pointerClickDebugSnapshot(
-            for: event,
-            includeHitTesting: sourcePasteCooldownMS == nil
+            context: pointerHitContext,
+            beforeSelection: preflightSelection
         )
         let debugSnapshotMS = (CFAbsoluteTimeGetCurrent() - debugStart) * 1_000
         let clickScrollOrigin = pointerStaticClickScrollOrigin(for: event)
         let clickStartScreenLocation = clickScrollOrigin.map { _ in NSEvent.mouseLocation }
         let correctionStart = CFAbsoluteTimeGetCurrent()
         let clickSelectionCorrection = sourcePasteCooldownMS == nil
-            ? pointerStaticClickSelectionCorrection(for: event)
+            ? pointerHitContext.flatMap { pointerStaticClickSelectionCorrection(for: event, context: $0) }
             : nil
         let correctionPreflightMS = (CFAbsoluteTimeGetCurrent() - correctionStart) * 1_000
         if clickScrollOrigin != nil {
             suppressAutoRevealOnce = true
             suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
         }
-        let preflightSelection = selectedRange()
+        var handlerTimer = PerformancePhaseTimer(phaseThresholdMS: 2)
+        func measurePointerHandler(_ name: String, _ handler: () -> Bool) -> Bool {
+            handlerTimer.measure(name, handler)
+        }
         markdownEditorLogger.debug(
-            "Pointer mouseDown preflight. ensureLayoutMS=\(ensureLayoutMS, privacy: .public), debugSnapshotMS=\(debugSnapshotMS, privacy: .public), correctionPreflightMS=\(correctionPreflightMS, privacy: .public), cooldownMS=\(sourcePasteCooldownMS ?? 0, privacy: .public), selection=(\(preflightSelection.location, privacy: .public), \(preflightSelection.length, privacy: .public))"
+            "Pointer mouseDown preflight. ensureLayoutMS=\(ensureLayoutMS, privacy: .public), hitContextMS=\(hitContextMS, privacy: .public), debugSnapshotMS=\(debugSnapshotMS, privacy: .public), correctionPreflightMS=\(correctionPreflightMS, privacy: .public), cooldownMS=\(sourcePasteCooldownMS ?? 0, privacy: .public), selection=(\(preflightSelection.location, privacy: .public), \(preflightSelection.length, privacy: .public))"
         )
+        if let pointerHitContext {
+            let chosen = pointerStaticClickInsertionIndex(in: pointerHitContext) ?? NSNotFound
+            markdownEditorUITestLog(
+                "Pointer static click hit-test. chosen=\(chosen), nearestCaret=\(pointerHitContext.nearestCaretIndex), caretHit=\(pointerHitContext.caretHitIndex), fractionHit=\(pointerHitContext.fractionHitIndex), visibleRange=\(formatDebugRange(pointerHitContext.visibleRange))"
+            )
+        }
 
         func logPointerMouseDownComplete(
             outcome: String,
             superMS: Double = 0,
-            correctionApplyMS: Double = 0
+            correctionApplyMS: Double = 0,
+            directSelectionMS: Double = 0,
+            superFallbackReason: String = "none"
         ) {
             let totalMS = (CFAbsoluteTimeGetCurrent() - mouseDownStart) * 1_000
-            markdownEditorLogger.debug(
-                "Pointer mouseDown complete. outcome=\(outcome, privacy: .public), totalMS=\(totalMS, privacy: .public), ensureLayoutMS=\(ensureLayoutMS, privacy: .public), debugSnapshotMS=\(debugSnapshotMS, privacy: .public), correctionPreflightMS=\(correctionPreflightMS, privacy: .public), superMS=\(superMS, privacy: .public), correctionApplyMS=\(correctionApplyMS, privacy: .public), cooldownMS=\(sourcePasteCooldownMS ?? 0, privacy: .public)"
-            )
+            let handlerSummary = handlerTimer.phaseSummary()
+            let message = "Pointer mouseDown complete. outcome=\(outcome), totalMS=\(totalMS), ensureLayoutMS=\(ensureLayoutMS), hitContextMS=\(hitContextMS), debugSnapshotMS=\(debugSnapshotMS), correctionPreflightMS=\(correctionPreflightMS), superMS=\(superMS), correctionApplyMS=\(correctionApplyMS), directSelectionMS=\(directSelectionMS), cooldownMS=\(sourcePasteCooldownMS ?? 0), superFallbackReason=\(superFallbackReason), handlers=\(handlerSummary)"
+            markdownEditorLogger.debug("\(message, privacy: .public)")
+            markdownEditorUITestLog(message)
         }
 
         func finishPointerClickScrollPreservation(armMomentumSuppression: Bool = true) {
@@ -84,39 +107,69 @@ extension NativeTextView {
             )
         }
 
-        if let toggled = toggleTaskCheckboxIfHit(event: event), toggled {
+        if measurePointerHandler("taskCheckbox", { toggleTaskCheckboxIfHit(event: event) ?? false }) {
             finishPointerClickScrollPreservation()
             logPointerMouseDownComplete(outcome: "taskCheckbox")
             publishPointerClickDebug(clickDebug, outcome: "taskCheckbox")
             return
         }
-        if activateWYSIWYGInlineSourceStartIfHit(event: event) {
+        let sourceRevealClickContext: SourceRevealClickContext? = handlerTimer.measure("sourceRevealContext") {
+            sourcePasteCooldownMS == nil
+                ? pointerHitContext.flatMap { makeSourceRevealClickContext(from: $0) }
+                : nil
+        }
+        if let sourceRevealClickContext,
+           measurePointerHandler("inlineSourceStart", {
+               activateWYSIWYGInlineSourceStartIfHit(event: event, context: sourceRevealClickContext)
+           }) {
             logPointerMouseDownComplete(outcome: "inlineSourceStart")
             publishPointerClickDebug(clickDebug, outcome: "inlineSourceStart")
             return
         }
-        if consumeWYSIWYGTrailingBlankClickIfHit(event: event) {
+        if measurePointerHandler("trailingBlank", { consumeWYSIWYGTrailingBlankClickIfHit(event: event) }) {
             finishPointerClickScrollPreservation(armMomentumSuppression: false)
             logPointerMouseDownComplete(outcome: "trailingBlank")
             publishPointerClickDebug(clickDebug, outcome: "trailingBlank")
             return
         }
-        if consumeWYSIWYGInvisibleTextClickIfHit(event: event) {
+        if measurePointerHandler("invisibleText", { consumeWYSIWYGInvisibleTextClickIfHit(event: event) }) {
             finishPointerClickScrollPreservation(armMomentumSuppression: false)
             logPointerMouseDownComplete(outcome: "invisibleText")
             publishPointerClickDebug(clickDebug, outcome: "invisibleText")
             return
         }
-        if activateWYSIWYGCodeBlockIfHit(event: event) {
+        if let sourceRevealClickContext,
+           measurePointerHandler("sourceBlock", {
+               activateWYSIWYGCodeBlockIfHit(event: event, context: sourceRevealClickContext)
+           }) {
             logPointerMouseDownComplete(outcome: "sourceBlock")
             publishPointerClickDebug(clickDebug, outcome: "sourceBlock")
             return
         }
-        if remapClickInParagraphSpacing(event: event) {
+        if measurePointerHandler("paragraphSpacing", { remapClickInParagraphSpacing(event: event) }) {
             finishPointerClickScrollPreservation(armMomentumSuppression: false)
             logPointerMouseDownComplete(outcome: "paragraphSpacingRemap")
             publishPointerClickDebug(clickDebug, outcome: "paragraphSpacingRemap")
             return
+        }
+        if let pointerHitContext {
+            let directStart = CFAbsoluteTimeGetCurrent()
+            if let directOutcome = performDirectPointerSelectionIfEligible(
+                event: event,
+                context: pointerHitContext,
+                sourcePasteCooldownMS: sourcePasteCooldownMS,
+                clickScrollOrigin: clickScrollOrigin,
+                clickStartScreenLocation: clickStartScreenLocation
+            ) {
+                let directSelectionMS = (CFAbsoluteTimeGetCurrent() - directStart) * 1_000
+                finishPointerClickScrollPreservation()
+                logPointerMouseDownComplete(
+                    outcome: directOutcome,
+                    directSelectionMS: directSelectionMS
+                )
+                publishPointerClickDebug(clickDebug, outcome: directOutcome)
+                return
+            }
         }
         dragStartMouseScreenLoc = NSEvent.mouseLocation
         let boostTimer = Timer(timeInterval: 1.0 / configuration.dragSelection.ticksPerSecond, repeats: true) { [weak self] _ in
@@ -144,62 +197,186 @@ extension NativeTextView {
         logPointerMouseDownComplete(
             outcome: outcome,
             superMS: superMS,
-            correctionApplyMS: correctionApplyMS
+            correctionApplyMS: correctionApplyMS,
+            superFallbackReason: pointerHitContext.map { directPointerSelectionFallbackReason(
+                event: event,
+                context: $0,
+                sourcePasteCooldownMS: sourcePasteCooldownMS
+            ) } ?? "missingHitContext"
         )
         publishPointerClickDebug(clickDebug, outcome: outcome)
     }
 
-    private func pointerClickDebugSnapshot(for event: NSEvent, includeHitTesting: Bool = true) -> String {
+    override func mouseDragged(with event: NSEvent) {
+        guard let session = directPointerSelectionSession else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let dragStart = CFAbsoluteTimeGetCurrent()
+        if shouldForwardDirectPointerEventToInputContext(event),
+           inputContext?.handleEvent(event) == true {
+            return
+        }
+        guard directPointerMovementSinceStart(event: event, session: session) > configuration.dragSelection.movementThreshold,
+              let context = makePointerTextHitContext(event: event),
+              let selection = directPointerDragSelection(from: session, to: context) else {
+            return
+        }
         let beforeSelection = selectedRange()
-        let windowPoint = event.locationInWindow
-        let localPoint = pointerContentPoint(forWindowPoint: windowPoint)
-        let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
-        let clipBoundsPoint = enclosingScrollView?.contentView.convert(windowPoint, from: nil)
-        let viewportPoint = clipBoundsPoint.map {
-            CGPoint(x: $0.x - scrollOffset.x, y: $0.y - scrollOffset.y)
+        guard beforeSelection.location != selection.location || beforeSelection.length != selection.length else {
+            return
         }
-        let contentPoint = CGPoint(
-            x: localPoint.x - textContainerOrigin.x,
-            y: localPoint.y - textContainerOrigin.y
+        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
+        setSelectedRangeIfNeeded(selection)
+        directPointerSelectionSession?.lastSelection = selection
+        lastPointerMouseDownPathDecision = .directDragSelection
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - dragStart) * 1_000
+        if elapsedMS > 20 {
+            markdownEditorLogger.debug(
+                "Pointer direct drag selection slow. directDragSelectionMS=\(elapsedMS, privacy: .public), anchor=\(session.anchorLocation, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public))"
+            )
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard directPointerSelectionSession != nil else {
+            super.mouseUp(with: event)
+            return
+        }
+        if shouldForwardDirectPointerEventToInputContext(event) {
+            _ = inputContext?.handleEvent(event)
+        }
+        directPointerSelectionSession = nil
+    }
+
+    func performDirectPointerSelectionIfEligible(
+        event: NSEvent,
+        context: PointerTextHitContext,
+        sourcePasteCooldownMS: Double?,
+        clickScrollOrigin: NSPoint?,
+        clickStartScreenLocation: NSPoint?
+    ) -> String? {
+        let fallbackReason = directPointerSelectionFallbackReason(
+            event: event,
+            context: context,
+            sourcePasteCooldownMS: sourcePasteCooldownMS
         )
-        let viewportContentPoint = viewportPoint.map {
-            CGPoint(
-                x: $0.x - textContainerOrigin.x,
-                y: $0.y - textContainerOrigin.y
-            )
+        guard fallbackReason == "eligible" else {
+            lastPointerMouseDownPathDecision = .superFallback(reason: fallbackReason)
+            return nil
         }
-        var fraction: CGFloat = 0
-        var viewportFraction: CGFloat = 0
-        let contentHitIndex: Int
-        let viewportHitIndex: Int
-        let contentCaretIndex: Int
-        let viewportCaretIndex: Int
-        if includeHitTesting, let layoutBridge, let textContainer {
-            contentHitIndex = layoutBridge.characterIndex(
-                for: contentPoint,
-                in: textContainer,
-                fractionOfDistanceBetweenInsertionPoints: &fraction
-            )
-            contentCaretIndex = layoutBridge.characterIndex(at: contentPoint) ?? NSNotFound
-            if let viewportContentPoint {
-                viewportHitIndex = layoutBridge.characterIndex(
-                    for: viewportContentPoint,
-                    in: textContainer,
-                    fractionOfDistanceBetweenInsertionPoints: &viewportFraction
-                )
-                viewportCaretIndex = layoutBridge.characterIndex(at: viewportContentPoint) ?? NSNotFound
-            } else {
-                viewportHitIndex = NSNotFound
-                viewportCaretIndex = NSNotFound
-            }
-        } else {
-            contentHitIndex = NSNotFound
-            viewportHitIndex = NSNotFound
-            contentCaretIndex = NSNotFound
-            viewportCaretIndex = NSNotFound
+        if shouldForwardDirectPointerEventToInputContext(event),
+           inputContext?.handleEvent(event) == true {
+            directPointerSelectionSession = nil
+            lastPointerMouseDownPathDecision = .specialHandler(outcome: "inputContext")
+            return "inputContext"
+        }
+        guard let targetRange = directPointerSelectionRange(in: context) else {
+            lastPointerMouseDownPathDecision = .superFallback(reason: "invalidTarget")
+            return nil
         }
 
-        return "Pointer click: window=\(formatDebugPoint(windowPoint)) local=\(formatDebugPoint(localPoint)) clip=\(clipBoundsPoint.map(formatDebugPoint) ?? "nil") viewport=\(viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(contentPoint)) viewportContent=\(viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(scrollOffset)) contentHitIndex=\(contentHitIndex) contentCaretIndex=\(contentCaretIndex) contentFraction=\(formatDebugNumber(fraction)) viewportHitIndex=\(viewportHitIndex) viewportCaretIndex=\(viewportCaretIndex) viewportFraction=\(formatDebugNumber(viewportFraction)) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
+        if shouldForwardDirectPointerEventToInputContext(event) {
+            window?.makeFirstResponder(self)
+        }
+        (delegate as? NativeTextViewCoordinator)?.selectionEntryOrigin = .pointer
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
+        let beforeSelection = selectedRange()
+        let result = setSelectedRangeIfNeeded(targetRange)
+        markdownEditorUITestLog(
+            "WYSIWYG pointer selection fast path. displaySelection=(\(targetRange.location), \(targetRange.length)), before=(\(beforeSelection.location), \(beforeSelection.length))"
+        )
+        if result == .applied {
+            refreshInsertionPointAfterPointerSelectionCorrection(
+                from: beforeSelection,
+                to: targetRange
+            )
+        }
+        directPointerSelectionSession = DirectPointerSelectionSession(
+            anchorLocation: targetRange.location,
+            startWindowPoint: event.locationInWindow,
+            startScreenLocation: clickStartScreenLocation ?? NSEvent.mouseLocation,
+            scrollOrigin: clickScrollOrigin,
+            lastSelection: targetRange
+        )
+        lastPointerMouseDownPathDecision = .directSelection
+        return "directSelection"
+    }
+
+    func directPointerSelectionFallbackReason(
+        event: NSEvent,
+        context: PointerTextHitContext,
+        sourcePasteCooldownMS: Double?
+    ) -> String {
+        if sourcePasteCooldownMS != nil { return "sourcePasteCooldown" }
+        if configuration.editingMode != .wysiwyg { return "notWYSIWYG" }
+        if event.clickCount != 1 { return "multiClick" }
+        if !event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty {
+            return "modifiedClick"
+        }
+        if hasMarkedText() { return "hasMarkedText" }
+        guard context.chosenDisplayIndex != NSNotFound else { return "invalidHitIndex" }
+        let index = min(max(0, context.chosenDisplayIndex), context.displayLength)
+        if shouldDeferPointerStaticClickSelectionCorrection(at: index) {
+            return "interactiveAttribute"
+        }
+        return "eligible"
+    }
+
+    private func directPointerSelectionRange(in context: PointerTextHitContext) -> NSRange? {
+        guard let layoutBridge,
+              let index = pointerStaticClickInsertionIndex(in: context) else {
+            return nil
+        }
+        return layoutBridge.clampedDisplayRange(NSRange(location: index, length: 0))
+    }
+
+    private func directPointerMovementSinceStart(
+        event: NSEvent,
+        session: DirectPointerSelectionSession
+    ) -> CGFloat {
+        max(
+            pointerMovementSince(session.startScreenLocation),
+            max(
+                abs(event.locationInWindow.x - session.startWindowPoint.x),
+                abs(event.locationInWindow.y - session.startWindowPoint.y)
+            )
+        )
+    }
+
+    private func directPointerDragSelection(
+        from session: DirectPointerSelectionSession,
+        to context: PointerTextHitContext
+    ) -> NSRange? {
+        guard let layoutBridge,
+              let currentIndex = pointerStaticClickInsertionIndex(in: context) else {
+            return nil
+        }
+        let anchor = min(max(0, session.anchorLocation), context.displayLength)
+        let current = min(max(0, currentIndex), context.displayLength)
+        let location = min(anchor, current)
+        let length = abs(current - anchor)
+        return layoutBridge.clampedDisplayRange(NSRange(location: location, length: length))
+    }
+
+    private func shouldForwardDirectPointerEventToInputContext(_ event: NSEvent) -> Bool {
+        guard event.eventNumber > 0 else { return false }
+        guard event.cgEvent != nil else { return false }
+        guard let eventWindow = event.window else { return false }
+        return eventWindow === window
+    }
+
+    private func pointerClickDebugSnapshot(
+        context: PointerTextHitContext?,
+        beforeSelection: NSRange
+    ) -> String {
+        guard let context else {
+            return "Pointer click: hitContext=nil beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
+        }
+        return "Pointer click: window=\(formatDebugPoint(context.windowPoint)) local=\(formatDebugPoint(context.localPoint)) clip=\(context.clipPoint.map(formatDebugPoint) ?? "nil") viewport=\(context.viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(context.containerPoint)) viewportContent=\(context.viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(context.scrollOffset)) contentHitIndex=\(context.fractionHitIndex) contentCaretIndex=\(context.caretHitIndex) nearestCaretIndex=\(context.nearestCaretIndex) contentFraction=\(formatDebugNumber(context.fraction)) viewportHitIndex=\(context.viewportFractionHitIndex) viewportCaretIndex=\(context.viewportCaretHitIndex) viewportFraction=\(formatDebugNumber(context.viewportFraction)) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
     }
 
     private func sourcePastePointerCooldownRemainingMilliseconds(now: Date = Date()) -> Double? {
@@ -234,40 +411,23 @@ extension NativeTextView {
         convert(windowPoint, from: nil)
     }
 
-    func pointerStaticClickInsertionIndex(forWindowPoint windowPoint: NSPoint) -> Int? {
-        guard let layoutBridge,
-              let textContainer else {
-            return nil
-        }
-        let viewPoint = pointerContentPoint(forWindowPoint: windowPoint)
-        let contentPoint = CGPoint(
-            x: viewPoint.x - textContainerOrigin.x,
-            y: viewPoint.y - textContainerOrigin.y
-        )
-        var fraction: CGFloat = 0
-        let hitIndex = layoutBridge.characterIndex(
-            for: contentPoint,
-            in: textContainer,
-            fractionOfDistanceBetweenInsertionPoints: &fraction
-        )
-        let caretIndex = layoutBridge.characterIndex(at: contentPoint)
-        let index = hitIndex == NSNotFound ? caretIndex : hitIndex
-        if configuration.editingMode == .wysiwyg,
-           string.contains("```") || (delegate as? NativeTextViewCoordinator)?.displayState?.display.contains("```") == true {
-            let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
-            markdownEditorLogger.debug(
-                "Pointer static click hit-test. window=\(self.formatDebugPoint(windowPoint), privacy: .public), local=\(self.formatDebugPoint(viewPoint), privacy: .public), container=\(self.formatDebugPoint(contentPoint), privacy: .public), scroll=\(self.formatDebugPoint(scrollOffset), privacy: .public), fractionHit=\(hitIndex, privacy: .public), caretHit=\(caretIndex ?? NSNotFound, privacy: .public), chosen=\(index ?? NSNotFound, privacy: .public), fraction=\(self.formatDebugNumber(fraction), privacy: .public), textLength=\((self.string as NSString).length, privacy: .public), revision=\(self.pointerMouseDownMutationRevision, privacy: .public)"
-            )
-            markdownEditorUITestLog(
-                "Pointer static click hit-test. window=\(self.formatDebugPoint(windowPoint)), local=\(self.formatDebugPoint(viewPoint)), container=\(self.formatDebugPoint(contentPoint)), scroll=\(self.formatDebugPoint(scrollOffset)), fractionHit=\(hitIndex), caretHit=\(caretIndex ?? NSNotFound), chosen=\(index ?? NSNotFound), fraction=\(self.formatDebugNumber(fraction)), textLength=\((self.string as NSString).length), revision=\(self.pointerMouseDownMutationRevision)"
-            )
-        }
-        guard let index else { return nil }
-        let length = (string as NSString).length
-        return min(max(0, index), length)
+    func pointerStaticClickInsertionIndex(in context: PointerTextHitContext) -> Int? {
+        let index = context.chosenDisplayIndex
+        guard index != NSNotFound else { return nil }
+        return min(max(0, index), context.displayLength)
     }
 
-    private func pointerStaticClickSelectionCorrection(for event: NSEvent) -> PointerStaticClickSelectionCorrection? {
+    func pointerStaticClickInsertionIndex(forWindowPoint windowPoint: NSPoint) -> Int? {
+        guard let context = makePointerTextHitContext(windowPoint: windowPoint) else {
+            return nil
+        }
+        return pointerStaticClickInsertionIndex(in: context)
+    }
+
+    private func pointerStaticClickSelectionCorrection(
+        for event: NSEvent,
+        context: PointerTextHitContext
+    ) -> PointerStaticClickSelectionCorrection? {
         if let remainingMS = sourcePastePointerCooldownRemainingMilliseconds() {
             markdownEditorLogger.debug(
                 "Pointer static click correction skipped. reason=sourcePasteCooldown, remainingMS=\(remainingMS, privacy: .public)"
@@ -278,13 +438,13 @@ extension NativeTextView {
         guard event.clickCount == 1,
               disallowedModifiers.isEmpty,
               !hasMarkedText(),
-              let index = pointerStaticClickInsertionIndex(forWindowPoint: event.locationInWindow),
+              let index = pointerStaticClickInsertionIndex(in: context),
               !shouldDeferPointerStaticClickSelectionCorrection(at: index) else {
             return nil
         }
         return PointerStaticClickSelectionCorrection(
             selectionRange: NSRange(location: index, length: 0),
-            viewPoint: pointerContentPoint(forWindowPoint: event.locationInWindow)
+            viewPoint: context.localPoint
         )
     }
 
@@ -317,7 +477,7 @@ extension NativeTextView {
         }
         suppressAutoRevealOnce = true
         suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
-        setSelectedRange(correction.selectionRange)
+        setSelectedRangeIfNeeded(correction.selectionRange)
         refreshInsertionPointAfterPointerSelectionCorrection(
             from: currentRange,
             to: correction.selectionRange
@@ -1166,14 +1326,14 @@ extension NativeTextView {
     }
 
     private func publishPointerClickDebug(_ snapshot: String, outcome: String) {
-        guard configuration.services.bus.renderedElementBoxesDidChange != nil else {
-            markdownEditorLogger.debug("\(snapshot, privacy: .public) outcome=\(outcome, privacy: .public)")
-            markdownEditorUITestLog("\(snapshot) outcome=\(outcome)")
-            return
-        }
         let afterSelection = selectedRange()
         let activationDetail = lastPointerActivationDetail.map { " activation=\($0)" } ?? ""
         let debug = "\(snapshot) outcome=\(outcome)\(activationDetail) afterSelection=\(afterSelection.location),\(afterSelection.length)"
+        guard configuration.services.bus.renderedElementBoxesDidChange != nil else {
+            markdownEditorLogger.debug("\(debug, privacy: .public)")
+            markdownEditorUITestLog(debug)
+            return
+        }
         markdownEditorLogger.debug("\(debug, privacy: .public)")
         markdownEditorUITestLog(debug)
         print("[MarkdownPointerClick] \(debug)")

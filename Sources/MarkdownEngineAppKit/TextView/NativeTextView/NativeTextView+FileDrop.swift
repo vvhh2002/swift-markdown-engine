@@ -48,7 +48,7 @@ extension NativeTextView {
 
         let range = clampedRange(proposedRange)
         window?.makeFirstResponder(self)
-        setSelectedRange(range)
+        setSelectedRangeIfNeeded(range)
         insertText(snippet, replacementRange: range)
         return true
     }

@@ -1,8 +1,13 @@
-# Markdown For Typora
+大大 ganjue sutu youtishen da dfa 测试 还是要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 adfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
 
 ## Overview
 
-**Markdown** is created by [John Gruber](http://daringfireball.net/), the original guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is using [GitHub Flavored Markdown][GFM].
+**Markdown** is cr测试 中文输入 还是有点慢  let look english  pi test
+  fdsa. fdsa j j lj;  l测试 asbdienc we need  车手 还是很慢呀
+english  also is too slow yahai si hen mancje socheck some runttime 
+使用中会输入并不会更快 bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更改黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入
+yinwen english input slow
+红海玩儿hon hai w erkai s zhong wen su ru guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is ussuut fds aa jbi a ;aljf ;ajiq klf. kuasuzailai中文输入哈zhogn wen su ru haing [GitHub Flavored Markdown][GFM].
 
 [toc]
 
@@ -34,7 +39,7 @@ Markdown uses email-style > characters for block quoting. They are presented as:
 
 ``` markdown
 > This is a blockquote with two paragraphs. This is first paragraph.
->
+>suru f 
 > This is second pragraph. Vestibulum enim wisi, viverra nec, fringilla in, laoreet vitae, risus.
 
 
@@ -273,17 +278,16 @@ Typora will also automatically link standard URLs. e.g: www.google.com.
 
 ### Images
 
-Images have similar syntax as links, but they require an additional `!` char before the start of the link. The syntax for inserting an image looks like this:
+### Images have similar syntax as links, but they require an additional `!` char before the start of the link. The syntax for inserting an image looks like this:
 
 ``` markdown
 ![Alt text](/path/to/img.jpg)
 
 ![Alt text](/path/to/img.jpg "Optional title")
+You are able to use drag & drop to insert an image from an image file or your web browser. You can modify the markdown source code by clicking on the image. A relative path will be used if the image that is added using drag & drop is in same directory or sub-directory as the document you're currently editing.
 ```
 
-You are able to use drag & drop to insert an image from an image file or your web browser. You can modify the markdown source code by clicking on the image. A relative path will be used if the image that is added using drag & drop is in same directory or sub-directory as the document you're currently editing.
-
-If you’re using markdown for building websites, you may specify a URL prefix for the image preview on your local computer with property `image-root-url` in YAML Front Matters. For example, input `image-root-url:/User/Abner/Website/typora.io/` in YAML Front Matters, and then `![alt](/blog/img/test.png)` will be treated as `![alt](file:///User/Abner/Website/typora.io/blog/img/test.png)` in Typora.
+If you’re using markdown for building websites, you may specify a URL prefix for the image preview on your local computer with property `typora-root-url` in YAML Front Matters. For example, input `typora-root-url:/User/Abner/Website/typora.io/` in YAML Front Matters, and then `![alt](/blog/img/test.png)` will be treated as `![alt](file:///User/Abner/Website/typora.io/blog/img/test.png)` in Typora.
 
 You can find more details [here](https://support.typora.io/Images/).
 
@@ -308,8 +312,10 @@ GFM will ignore underscores in words, which is commonly used in code and names, 
 > wow_great_stuff
 >
 > do_this_and_do_that_and_another_thing.
-
-To produce a literal asterisk or underscore at a position where it would otherwise be used as an emphasis delimiter, you can backslash escape it:
+>
+> 
+>
+> To produce a literal asterisk or underscore at a position where it would otherwisde be used as an emphasis delimiter, you can backslash escape it:
 
 ``` markdown
 \*this text is surrounded by literal asterisks\*
@@ -379,7 +385,7 @@ To use this feature, please enable it first in the `Preference` Panel -> `Markdo
 
 ### Superscript
 
-To use this feature, please enable it first in the `Preference` Panel -> `Markdown` Tab. Then, use `^` to wrap superscript content. For example: `X^2^`.
+To use this feature, please enable it first in the `Preference` Panel -> `Markdown` Tab. Then, use `^` to wrap superscript content. For example: `X^2^`. X^2^
 
 ### Highlight
 

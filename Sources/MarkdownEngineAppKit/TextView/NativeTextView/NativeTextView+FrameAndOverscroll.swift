@@ -338,6 +338,9 @@ extension NativeTextView {
     }
 
     func scheduleMinimalRevealSelectionInVisibleRect(reason: String) {
+        if shouldSkipVisibleTypingMinimalReveal(reason: reason) {
+            return
+        }
         scheduleRevealSelectionInVisibleRect(
             policy: configuration.caretReveal.minimalPolicy,
             reason: reason
@@ -415,6 +418,31 @@ extension NativeTextView {
         }
         pendingCaretRevealWorkItem = workItem
         DispatchQueue.main.async(execute: workItem)
+    }
+
+    private func shouldSkipVisibleTypingMinimalReveal(reason: String) -> Bool {
+        guard isVisibleTypingRevealPreflightReason(reason),
+              let bridge = layoutBridge,
+              let visibleRange = bridge.visibleCharacterRange(in: visibleRect),
+              visibleRange.location != NSNotFound,
+              visibleRange.length > 0 else {
+            return false
+        }
+        let documentLength = (string as NSString).length
+        let selection = selectedRange()
+        guard selection.location != NSNotFound else {
+            return false
+        }
+        let clamped = CaretRevealPlanner.clampedRange(selection, documentLength: documentLength)
+        let caretLocation = min(max(NSMaxRange(clamped), 0), documentLength)
+        return caretLocation >= visibleRange.location
+            && caretLocation <= NSMaxRange(visibleRange)
+    }
+
+    private func isVisibleTypingRevealPreflightReason(_ reason: String) -> Bool {
+        reason == "textDidChange"
+            || reason == "typing"
+            || reason == "wysiwygStorageEdit"
     }
 
     private func strongerCaretRevealPolicy(

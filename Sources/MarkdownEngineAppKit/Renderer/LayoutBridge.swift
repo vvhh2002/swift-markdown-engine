@@ -128,6 +128,22 @@ extension LayoutBridge: MarkdownTextLayoutBridge {
         return index == NSNotFound ? nil : index
     }
 
+    func nearestCaretIndex(at contentPoint: CGPoint) -> Int? {
+        geometry.characterIndex(at: contentPoint)
+    }
+
+    func segmentUnionRect(for characterRange: NSRange) -> CGRect? {
+        contentRect(for: characterRange)
+    }
+
+    func visibleDisplayRange(in viewport: CGRect) -> NSRange? {
+        visibleCharacterRange(in: viewport)
+    }
+
+    func clampedDisplayRange(_ range: NSRange) -> NSRange {
+        geometry.clamped(range)
+    }
+
     private func contentViewport(from viewport: CGRect) -> CGRect {
         guard let textView = textLayoutManager.textContainer?.textView else {
             return viewport

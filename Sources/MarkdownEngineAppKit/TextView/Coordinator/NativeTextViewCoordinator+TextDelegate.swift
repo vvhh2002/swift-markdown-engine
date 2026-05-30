@@ -40,6 +40,8 @@ extension NativeTextViewCoordinator {
 
     public func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
+        selectionStateRevision &+= 1
+        lastSelectionFastPathKey = nil
         let diagnosticsTextView = tv as? NativeTextView
         let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
         let diagnosticsStart = CFAbsoluteTimeGetCurrent()
@@ -171,7 +173,7 @@ extension NativeTextViewCoordinator {
                 )
                 isProgrammaticEdit = true
                 AppKitRenderAdapter.applyDisplayText(storageState.display, to: tv)
-                tv.setSelectedRange(NSRange(
+                tv.setSelectedRangeIfNeeded(NSRange(
                     location: min(selection.location, displayLength),
                     length: 0
                 ))
@@ -326,28 +328,19 @@ extension NativeTextViewCoordinator {
         guard let tv = notification.object as? NSTextView else { return }
         let diagnosticsTextView = tv as? NativeTextView
         let diagnosticsActive = diagnosticsTextView?.isSourcePasteDiagnosticsActive ?? false
-        let diagnosticsStart = CFAbsoluteTimeGetCurrent()
-        var selectionPhaseStart = diagnosticsStart
-        var selectionPhaseTimings: [String] = []
+        var selectionTimer = PerformancePhaseTimer(phaseThresholdMS: 5)
         func markSelectionPhase(_ name: String) {
-            let now = CFAbsoluteTimeGetCurrent()
-            let elapsedMS = (now - selectionPhaseStart) * 1_000
-            if elapsedMS > 5 {
-                selectionPhaseTimings.append("\(name)=\(String(format: "%.1f", elapsedMS))")
-            }
-            selectionPhaseStart = now
+            selectionTimer.mark(name)
         }
         if diagnosticsActive {
             diagnosticsTextView?.markSourcePasteDiagnostics("selectionDidChange.begin")
         }
         defer {
-            let totalMS = (CFAbsoluteTimeGetCurrent() - diagnosticsStart) * 1_000
-            if diagnosticsActive || totalMS > 20 {
+            let totalMS = selectionTimer.totalMS
+            if selectionTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 20) {
                 let selRange = tv.selectedRange()
                 let currentEventType = NSApplication.shared.currentEvent?.type
-                let phaseSummary = selectionPhaseTimings.isEmpty
-                    ? "none"
-                    : selectionPhaseTimings.joined(separator: ",")
+                let phaseSummary = selectionTimer.phaseSummary()
                 markdownEditorLogger.debug(
                     "Source paste selectionDidChange end. active=\(diagnosticsActive, privacy: .public), totalMS=\(totalMS, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public), textLength=\((tv.string as NSString).length, privacy: .public), selection=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), phases=\(phaseSummary, privacy: .public)"
                 )
@@ -358,21 +351,50 @@ extension NativeTextViewCoordinator {
         }
         if isWritingToolsActive { return }
         let selRange = tv.selectedRange()
-        if configuration.editingMode == .wysiwyg,
-           tv.string.contains("```") || displayState?.display.contains("```") == true {
-            markdownEditorLogger.debug(
-                "selection changed. programmatic=\(self.isProgrammaticEdit, privacy: .public), selected=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), textViewContainsFence=\(tv.string.contains("```"), privacy: .public), stateContainsFence=\((self.displayState?.display.contains("```") ?? false), privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
-            )
-        }
-        if isProgrammaticEdit { return }
         let currentEventType = NSApplication.shared.currentEvent?.type
+        let hasMarkedText = tv.hasMarkedText()
+        switch selectionFastPathDecision(
+            textView: tv,
+            selection: selRange,
+            eventType: currentEventType,
+            hasMarkedText: hasMarkedText,
+            diagnosticsActive: diagnosticsActive
+        ) {
+        case .duplicate:
+            markSelectionPhase("dedupeReturn")
+            return
+        case .guarded(let reason):
+            let textLength = (tv.string as NSString).length
+            if selRange.location != NSNotFound {
+                previousCaretLocation = min(selRange.location, textLength)
+            }
+            markSelectionPhase(selectionGuardPhaseName(reason))
+            return
+        case .continueProcessing:
+            break
+        }
+        markSelectionPhase("dedupe")
+        if diagnosticsActive,
+           configuration.editingMode == .wysiwyg {
+            let fenceDebug = wysiwygSelectionDebugFenceState(textView: tv)
+            if fenceDebug.textViewContainsFence || fenceDebug.stateContainsFence {
+                markdownEditorLogger.debug(
+                    "selection changed. programmatic=\(self.isProgrammaticEdit, privacy: .public), selected=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), textViewContainsFence=\(fenceDebug.textViewContainsFence, privacy: .public), stateContainsFence=\(fenceDebug.stateContainsFence, privacy: .public), activeTokens=\(self.activeTokenIndices.count, privacy: .public)"
+                )
+            }
+        }
+        markSelectionPhase("debugFence")
+        if isProgrammaticEdit {
+            markSelectionPhase("programmaticReturn")
+            return
+        }
         if let nativeTextView = tv as? NativeTextView,
            let topSelection = nativeTextView.activeInitialWYSIWYGTopLockSelection {
             if currentEventType == .scrollWheel || isInteractiveSelectionEvent(currentEventType) {
                 nativeTextView.clearInitialWYSIWYGTopLock(reason: "selectionUserInput", expectedDeadline: nil)
             } else if selRange != topSelection {
                 isProgrammaticEdit = true
-                tv.setSelectedRange(topSelection)
+                tv.setSelectedRangeIfNeeded(topSelection)
                 isProgrammaticEdit = false
                 selectionEntryOrigin = .programmatic
                 previousCaretLocation = topSelection.location
@@ -392,11 +414,13 @@ extension NativeTextViewCoordinator {
                 markdownEditorLogger.debug(
                     "Initial WYSIWYG selection restored. from=(\(selRange.location, privacy: .public), \(selRange.length, privacy: .public)), to=(\(topSelection.location, privacy: .public), \(topSelection.length, privacy: .public)), event=\(String(describing: currentEventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(currentEventType), privacy: .public)"
                 )
+                markSelectionPhase("topLockRestore")
                 return
             }
         }
-        if tv.hasMarkedText() {
+        if hasMarkedText {
             previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
+            markSelectionPhase("markedTextReturn")
             return
         }
         if currentEventType == .keyDown {
@@ -404,6 +428,7 @@ extension NativeTextViewCoordinator {
         } else if currentEventType == .leftMouseDown || currentEventType == .leftMouseUp {
             selectionEntryOrigin = .pointer
         }
+        markSelectionPhase("origin")
         if shouldDeferInputSelectionWork(eventType: currentEventType) {
             previousCaretLocation = min(selRange.location, (tv.string as NSString).length)
             let remainingMS = max(0, inputSelectionSettleDeadline?.timeIntervalSinceNow ?? 0) * 1_000
@@ -425,6 +450,7 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("nonInteractive")
             return
         }
         if normalizeSourcePreviewSelectionIfNeeded(
@@ -432,6 +458,7 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("sourcePreviewNormalize")
             return
         }
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.
@@ -442,6 +469,7 @@ extension NativeTextViewCoordinator {
             isImageEmbedActive = false
             isWikiLinkActive = false
             onInlineSelectionChange?(nil)
+            markSelectionPhase("linkFocusReturn")
             return
         }
         if useSourcePasteSelectionFastPathIfNeeded(
@@ -449,6 +477,7 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("sourcePasteFastPath")
             return
         }
         if useWYSIWYGPasteSelectionFastPathIfNeeded(
@@ -456,12 +485,14 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("wysiwygPasteFastPath")
             return
         }
         if handleWYSIWYGFullDisplaySelectionIfNeeded(
             textView: tv,
             selection: selRange
         ) {
+            markSelectionPhase("fullDisplaySelection")
             return
         }
         if handleWYSIWYGPointerSelectionFastPathIfNeeded(
@@ -469,6 +500,7 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("pointerFastPath")
             return
         }
         if handleWYSIWYGKeyboardSelectionFastPathIfNeeded(
@@ -476,6 +508,7 @@ extension NativeTextViewCoordinator {
             selection: selRange,
             eventType: currentEventType
         ) {
+            markSelectionPhase("keyboardFastPath")
             return
         }
         markSelectionPhase("fastPath")
@@ -524,13 +557,39 @@ extension NativeTextViewCoordinator {
             allTokens: tokens
         )
         markSelectionPhase("activeTokens")
-        if refreshWYSIWYGDisplayStateForActiveSourceBlocks(
-            tv,
+        let sourceBlockRefreshDecision = pointerSourceBlockRefreshDecision(
+            textView: tv,
             sourceText: sourceText,
+            displaySelection: selRange,
             sourceSelection: sourceSelectionRange,
             parsed: parsed,
             activeTokenIndices: activeTokenIndices
-        ) {
+        )
+        lastPointerSourceBlockRefreshDecision = sourceBlockRefreshDecision
+        if sourceBlockRefreshDecision == .deferUntilMouseDownEnd {
+            recordPendingPointerSourceBlockRefresh(
+                textView: tv,
+                sourceText: sourceText,
+                displaySelection: selRange,
+                sourceSelection: sourceSelectionRange,
+                reason: "selectionDuringMouseDown"
+            )
+            previousActiveTokenIndices = activeTokenIndices
+            previousCaretLocation = selRange.location
+            markSelectionPhase("sourceBlockRefreshDeferred")
+            return
+        }
+
+        let refreshedActiveSourceBlocks = sourceBlockRefreshDecision == .applyImmediately
+            && refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+                tv,
+                sourceText: sourceText,
+                sourceSelection: sourceSelectionRange,
+                parsed: parsed,
+                activeTokenIndices: activeTokenIndices
+            )
+        markSelectionPhase("sourceRevealCheck")
+        if refreshedActiveSourceBlocks {
             restyleTextView(
                 tv,
                 paragraphCandidates: [NSRange(location: 0, length: (tv.string as NSString).length)],
@@ -658,7 +717,7 @@ extension NativeTextViewCoordinator {
                 }
                 let selectRange = token.contentRange
                 if selectRange.length > 0 {
-                    tv.setSelectedRange(selectRange)
+                    tv.setSelectedRangeIfNeeded(selectRange)
                     break
                 }
             }
@@ -973,6 +1032,371 @@ extension NativeTextViewCoordinator {
     func selectionEventRawValue(_ eventType: NSEvent.EventType?) -> Int {
         guard let eventType else { return -1 }
         return Int(eventType.rawValue)
+    }
+
+    func pointerMouseDownDidEnd(textView: NativeTextView) {
+        guard pendingPointerSourceBlockRefresh != nil else { return }
+        schedulePendingPointerSourceBlockRefresh(textView: textView)
+    }
+
+    private func pointerSourceBlockRefreshDecision(
+        textView: NSTextView,
+        sourceText: String,
+        displaySelection: NSRange,
+        sourceSelection: NSRange,
+        parsed: ParsedDocument,
+        activeTokenIndices: Set<Int>
+    ) -> PointerSourceBlockRefreshDecision {
+        guard configuration.editingMode == .wysiwyg else { return .skipNoChange }
+        let tokenState = sourceBlockRefreshTokenState(
+            activeTokenIndices: activeTokenIndices,
+            parsed: parsed
+        )
+        if shouldSkipPointerStickySourceBlockRefresh(
+            textView: textView,
+            sourceSelection: sourceSelection,
+            displaySelection: displaySelection,
+            parsed: parsed,
+            tokenState: tokenState
+        ) {
+            return .skipStickySameBlock
+        }
+        guard sourceBlockRefreshWouldChangeDisplayState(
+            textView: textView,
+            sourceText: sourceText,
+            tokenState: tokenState
+        ) else {
+            return .skipNoChange
+        }
+        if let nativeTextView = textView as? NativeTextView,
+           nativeTextView.isHandlingPointerMouseDown,
+           selectionEntryOrigin == .pointer {
+            return .deferUntilMouseDownEnd
+        }
+        return .applyImmediately
+    }
+
+    private func recordPendingPointerSourceBlockRefresh(
+        textView: NSTextView,
+        sourceText: String,
+        displaySelection: NSRange,
+        sourceSelection: NSRange,
+        reason: String
+    ) {
+        pendingPointerSourceBlockRefreshGeneration &+= 1
+        pendingPointerSourceBlockRefresh = PendingPointerSourceBlockRefresh(
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection,
+            selectionRevision: selectionStateRevision,
+            sourceLength: (sourceText as NSString).length,
+            sourceHash: sourceText.hashValue,
+            reason: reason
+        )
+        markdownEditorLogger.debug(
+            "Pointer deferred source block refresh recorded. reason=\(reason, privacy: .public), generation=\(self.pendingPointerSourceBlockRefreshGeneration, privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public)"
+        )
+    }
+
+    private func schedulePendingPointerSourceBlockRefresh(textView: NativeTextView) {
+        guard pendingPointerSourceBlockRefresh != nil else { return }
+        let generation = pendingPointerSourceBlockRefreshGeneration
+        pendingPointerSourceBlockRefreshWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  self.pendingPointerSourceBlockRefreshGeneration == generation else {
+                return
+            }
+            self.performPendingPointerSourceBlockRefresh(textView: textView, generation: generation)
+        }
+        pendingPointerSourceBlockRefreshWorkItem = workItem
+        markdownEditorLogger.debug(
+            "Pointer deferred source block refresh scheduled. generation=\(generation, privacy: .public), delayMS=35"
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35), execute: workItem)
+    }
+
+    private func performPendingPointerSourceBlockRefresh(
+        textView: NativeTextView,
+        generation: Int
+    ) {
+        guard let pending = pendingPointerSourceBlockRefresh,
+              pendingPointerSourceBlockRefreshGeneration == generation else {
+            return
+        }
+
+        let displaySelection = textView.selectedRange()
+        let sourceText = styleSourceText(for: textView.string)
+        let sourceSelection = storageSelectionRange(forDisplaySelection: displaySelection)
+        guard (sourceText as NSString).length == pending.sourceLength,
+              sourceText.hashValue == pending.sourceHash,
+              displaySelection == pending.displaySelection,
+              sourceSelection == pending.sourceSelection else {
+            markdownEditorLogger.debug(
+                "Pointer deferred source block refresh cancelled. reason=stale, generation=\(generation, privacy: .public), pendingDisplay=(\(pending.displaySelection.location, privacy: .public), \(pending.displaySelection.length, privacy: .public)), currentDisplay=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), pendingSource=(\(pending.sourceSelection.location, privacy: .public), \(pending.sourceSelection.length, privacy: .public)), currentSource=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public))"
+            )
+            pendingPointerSourceBlockRefresh = nil
+            return
+        }
+
+        let parsed = parsedDocument(for: sourceText)
+        var nextActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+            selectionRange: sourceSelection,
+            markup: parsed.markup,
+            in: sourceText as NSString
+        )
+        removeWYSIWYGAtomActiveTokens(from: &nextActiveTokens, markup: parsed.markup)
+        restoreWYSIWYGSourceRevealActiveTokens(
+            from: &nextActiveTokens,
+            displaySelection: displaySelection,
+            markup: parsed.markup
+        )
+        activeTokenIndices = nextActiveTokens
+        pendingPointerSourceBlockRefresh = nil
+
+        let refreshStart = CFAbsoluteTimeGetCurrent()
+        guard refreshWYSIWYGDisplayStateForActiveSourceBlocks(
+            textView,
+            sourceText: sourceText,
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            activeTokenIndices: nextActiveTokens,
+            entryOrigin: .pointer
+        ) else {
+            markdownEditorLogger.debug(
+                "Pointer deferred source block refresh skipped. generation=\(generation, privacy: .public), elapsedMS=\((CFAbsoluteTimeGetCurrent() - refreshStart) * 1_000, privacy: .public)"
+            )
+            return
+        }
+
+        restyleTextView(
+            textView,
+            paragraphCandidates: [NSRange(location: 0, length: (textView.string as NSString).length)],
+            tokens: parsed.tokens,
+            document: parsed.document
+        )
+        DispatchQueue.main.async {
+            self.isWikiLinkActive = false
+            self.isImageEmbedActive = false
+            self.onInlineSelectionChange?(nil)
+        }
+        previousActiveTokenIndices = activeTokenIndices
+        previousCaretLocation = textView.selectedRange().location
+        scheduleSelectionDerivedWork(
+            textView: textView,
+            sourceText: sourceText,
+            displayState: displayState,
+            selection: currentEditorSelectionForDerivedWork(
+                textView: textView,
+                sourceSelection: storageSelectionRange(forDisplaySelection: textView.selectedRange())
+            ),
+            parsed: parsed,
+            activeTokenIndices: activeTokenIndices,
+            includeInlineSelection: false,
+            imageEmbedPreviewIsAllowed: false,
+            refreshCodeBlockSelections: true
+        )
+        publishRenderedElementBoxesDebug(from: textView, reason: "pointerDeferredSourceBlockRefresh")
+        markdownEditorLogger.debug(
+            "Pointer deferred source block refresh applied. generation=\(generation, privacy: .public), elapsedMS=\((CFAbsoluteTimeGetCurrent() - refreshStart) * 1_000, privacy: .public), reason=\(pending.reason, privacy: .public), selected=(\(textView.selectedRange().location, privacy: .public), \(textView.selectedRange().length, privacy: .public))"
+        )
+    }
+
+    private func selectionFastPathDecision(
+        textView: NSTextView,
+        selection: NSRange,
+        eventType: NSEvent.EventType?,
+        hasMarkedText: Bool,
+        diagnosticsActive: Bool
+    ) -> SelectionFastPathDecision {
+        if selection.location == NSNotFound {
+            recordSelectionFastPathGuard(
+                .invalidSelection,
+                selection: selection,
+                eventType: eventType,
+                textView: textView,
+                hasMarkedText: hasMarkedText,
+                diagnosticsActive: diagnosticsActive
+            )
+            return .guarded(.invalidSelection)
+        }
+        if isProgrammaticEdit {
+            recordSelectionFastPathGuard(
+                .programmatic,
+                selection: selection,
+                eventType: eventType,
+                textView: textView,
+                hasMarkedText: hasMarkedText,
+                diagnosticsActive: diagnosticsActive
+            )
+            return .guarded(.programmatic)
+        }
+        if hasMarkedText {
+            recordSelectionFastPathGuard(
+                .hasMarkedText,
+                selection: selection,
+                eventType: eventType,
+                textView: textView,
+                hasMarkedText: hasMarkedText,
+                diagnosticsActive: diagnosticsActive
+            )
+            return .guarded(.hasMarkedText)
+        }
+        lastSelectionFastPathGuardReason = nil
+        let textLength = (textView.string as NSString).length
+        let displayLength = displayState.map { ($0.display as NSString).length } ?? textLength
+        let storageLength = displayState.map { ($0.storage as NSString).length } ?? textLength
+        let eventRawValue = selectionEventRawValue(eventType)
+        let trace = SelectionFastPathTrace(
+            location: selection.location,
+            length: selection.length,
+            revision: selectionStateRevision,
+            eventRawValue: eventRawValue,
+            entryOrigin: selectionEntryOrigin,
+            textLength: textLength,
+            displayLength: displayLength,
+            storageLength: storageLength,
+            activeTokenCount: activeTokenIndices.count,
+            pendingEdit: pendingEditedRange != nil
+        )
+        let notificationKey = SelectionNotificationFastPathKey(
+            location: selection.location,
+            length: selection.length,
+            revision: selectionStateRevision,
+            eventRawValue: eventRawValue
+        )
+        if notificationKey == lastSelectionNotificationFastPathKey {
+            previousCaretLocation = min(selection.location, textLength)
+            lastSelectionFastPathTrace = trace
+            logSelectionFastPathDuplicateIfNeeded(
+                selection: selection,
+                eventType: eventType,
+                eventRawValue: eventRawValue,
+                textLength: textLength,
+                displayLength: displayLength,
+                storageLength: storageLength,
+                diagnosticsActive: diagnosticsActive
+            )
+            return .duplicate
+        }
+        logSelectionFastPathMissIfNeeded(
+            previous: lastSelectionFastPathTrace,
+            current: trace,
+            diagnosticsActive: diagnosticsActive
+        )
+        lastSelectionNotificationFastPathKey = notificationKey
+        lastSelectionFastPathTrace = trace
+
+        guard pendingEditedRange == nil else {
+            return .continueProcessing
+        }
+        let key = SelectionFastPathKey(
+            location: selection.location,
+            length: selection.length,
+            revision: selectionStateRevision,
+            textLength: textLength,
+            displayLength: displayLength,
+            activeTokenIndices: activeTokenIndices
+        )
+        if key == lastSelectionFastPathKey {
+            previousCaretLocation = min(selection.location, textLength)
+            lastSelectionFastPathTrace = trace
+            return .duplicate
+        }
+        lastSelectionFastPathKey = key
+
+        let naturalKey = NaturalSelectionFastPathKey(
+            location: selection.location,
+            length: selection.length,
+            eventRawValue: eventRawValue,
+            entryOrigin: selectionEntryOrigin,
+            textLength: textLength,
+            displayLength: displayLength,
+            storageLength: storageLength,
+            activeTokenIndices: activeTokenIndices
+        )
+        if naturalKey == lastNaturalSelectionFastPathKey {
+            previousCaretLocation = min(selection.location, textLength)
+            lastSelectionFastPathTrace = trace
+            return .duplicate
+        }
+        lastNaturalSelectionFastPathKey = naturalKey
+        return .continueProcessing
+    }
+
+    private func recordSelectionFastPathGuard(
+        _ reason: SelectionFastPathGuardReason,
+        selection: NSRange,
+        eventType: NSEvent.EventType?,
+        textView: NSTextView,
+        hasMarkedText: Bool,
+        diagnosticsActive: Bool
+    ) {
+        lastSelectionFastPathGuardReason = reason
+        guard diagnosticsActive else { return }
+        markdownEditorLogger.debug(
+            "Selection fast path guarded. reason=\(reason.rawValue, privacy: .public), programmatic=\(self.isProgrammaticEdit, privacy: .public), hasMarkedText=\(hasMarkedText, privacy: .public), event=\(String(describing: eventType), privacy: .public), eventRaw=\(self.selectionEventRawValue(eventType), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public)"
+        )
+    }
+
+    private func selectionGuardPhaseName(_ reason: SelectionFastPathGuardReason) -> String {
+        switch reason {
+        case .hasMarkedText:
+            return "guardMarkedText"
+        case .programmatic:
+            return "guardProgrammatic"
+        case .invalidSelection:
+            return "guardInvalidSelection"
+        }
+    }
+
+    private func logSelectionFastPathDuplicateIfNeeded(
+        selection: NSRange,
+        eventType: NSEvent.EventType?,
+        eventRawValue: Int,
+        textLength: Int,
+        displayLength: Int,
+        storageLength: Int,
+        diagnosticsActive: Bool
+    ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard diagnosticsActive || now - lastSelectionFastPathDiagnosticLogTime > 0.25 else {
+            return
+        }
+        lastSelectionFastPathDiagnosticLogTime = now
+        markdownEditorLogger.debug(
+            "Selection duplicate same-revision fast path. event=\(String(describing: eventType), privacy: .public), eventRaw=\(eventRawValue, privacy: .public), entryOrigin=\(String(describing: self.selectionEntryOrigin), privacy: .public), revision=\(self.selectionStateRevision, privacy: .public), pendingEdit=\((self.pendingEditedRange != nil), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), textLength=\(textLength, privacy: .public), displayLength=\(displayLength, privacy: .public), storageLength=\(storageLength, privacy: .public)"
+        )
+    }
+
+    private func logSelectionFastPathMissIfNeeded(
+        previous: SelectionFastPathTrace?,
+        current: SelectionFastPathTrace,
+        diagnosticsActive: Bool
+    ) {
+        guard let previous,
+              previous.location == current.location,
+              previous.length == current.length,
+              previous.eventRawValue == current.eventRawValue else {
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard diagnosticsActive || now - lastSelectionFastPathDiagnosticLogTime > 0.25 else {
+            return
+        }
+        lastSelectionFastPathDiagnosticLogTime = now
+        markdownEditorLogger.debug(
+            "Selection duplicate miss. selection=(\(current.location, privacy: .public), \(current.length, privacy: .public)), eventRaw=\(current.eventRawValue, privacy: .public), prevRevision=\(previous.revision, privacy: .public), revision=\(current.revision, privacy: .public), prevPendingEdit=\(previous.pendingEdit, privacy: .public), pendingEdit=\(current.pendingEdit, privacy: .public), prevOrigin=\(String(describing: previous.entryOrigin), privacy: .public), origin=\(String(describing: current.entryOrigin), privacy: .public), prevLengths=(\(previous.textLength, privacy: .public),\(previous.displayLength, privacy: .public),\(previous.storageLength, privacy: .public)), lengths=(\(current.textLength, privacy: .public),\(current.displayLength, privacy: .public),\(current.storageLength, privacy: .public)), prevActiveTokens=\(previous.activeTokenCount, privacy: .public), activeTokens=\(current.activeTokenCount, privacy: .public)"
+        )
+    }
+
+    private func wysiwygSelectionDebugFenceState(
+        textView: NSTextView
+    ) -> (textViewContainsFence: Bool, stateContainsFence: Bool) {
+        (
+            textViewContainsFence: textView.string.contains("```"),
+            stateContainsFence: displayState?.display.contains("```") ?? false
+        )
     }
 
     private func shouldDeferInputSelectionWork(eventType: NSEvent.EventType?) -> Bool {
@@ -1318,7 +1742,7 @@ extension NativeTextViewCoordinator {
         selection: NSRange,
         eventType: NSEvent.EventType?
     ) -> Bool {
-        guard eventType == .keyDown,
+        guard (eventType == .keyDown || eventType == .keyUp),
               configuration.editingMode == .wysiwyg,
               selection.location != NSNotFound,
               let currentDisplayState = displayState,
@@ -2057,7 +2481,7 @@ extension NativeTextViewCoordinator {
             currentDisplaySelection: displaySelection,
             displayState: currentState
         ) {
-            textView.setSelectedRange(fastDisplaySelection)
+            textView.setSelectedRangeIfNeeded(fastDisplaySelection)
             previousCaretLocation = fastDisplaySelection.location
             return true
         }
@@ -2119,7 +2543,7 @@ extension NativeTextViewCoordinator {
         if commandSelector == #selector(NSText.selectAll(_:)) {
             selectionEntryOrigin = .explicitCommand
             let displayLength = (textView.string as NSString).length
-            textView.setSelectedRange(NSRange(location: 0, length: displayLength))
+            textView.setSelectedRangeIfNeeded(NSRange(location: 0, length: displayLength))
             return true
         }
         if let sourceMovementCommand = wysiwygSourceMovementCommand(for: commandSelector),
@@ -2281,7 +2705,7 @@ extension NativeTextViewCoordinator {
             return false
         }
 
-        textView.setSelectedRange(clampedCommandRange(adjustedSelection, inLength: displayLength))
+        textView.setSelectedRangeIfNeeded(clampedCommandRange(adjustedSelection, inLength: displayLength))
         previousCaretLocation = textView.selectedRange().location
         return true
     }
@@ -2309,7 +2733,7 @@ extension NativeTextViewCoordinator {
             inLength: displayLength
         )
         guard adjustedSelection != selection else { return false }
-        textView.setSelectedRange(adjustedSelection)
+        textView.setSelectedRangeIfNeeded(adjustedSelection)
         previousCaretLocation = adjustedSelection.location
         return true
     }
@@ -2405,7 +2829,7 @@ extension NativeTextViewCoordinator {
         let documentLength = (textView.string as NSString).length
         let caretLocation = min(max(charIndex, 0), documentLength)
         textView.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
+        textView.setSelectedRangeIfNeeded(NSRange(location: caretLocation, length: 0))
     }
 
     private func focusAndRevealClickedWikiLink(in textView: NSTextView, at charIndex: Int) {
@@ -2435,7 +2859,7 @@ extension NativeTextViewCoordinator {
 
         let caretLocation = min(max(NSMaxRange(revealRange), 0), documentLength)
         textView.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
+        textView.setSelectedRangeIfNeeded(NSRange(location: caretLocation, length: 0))
         if let nativeTextView = textView as? NativeTextView {
             nativeTextView.scheduleCenterSelectionInVisibleRect(reason: "wikiLinkClick")
         } else {
@@ -2610,7 +3034,7 @@ extension NativeTextViewCoordinator {
             if wsRangeLocal.length > 0 {
                 if wsString.hasPrefix("\t") {
                     MarkdownLists.performEdit(textView, replace: NSRange(location: wsDocStart, length: 1), with: "")
-                    textView.setSelectedRange(NSRange(location: max(0, caretLoc - 1), length: 0))
+                    textView.setSelectedRangeIfNeeded(NSRange(location: max(0, caretLoc - 1), length: 0))
                     return true
                 } else {
                     var removeCount = 0
@@ -2619,7 +3043,7 @@ extension NativeTextViewCoordinator {
                     }
                     if removeCount == 0 { removeCount = min(2, wsRangeLocal.length) }
                     MarkdownLists.performEdit(textView, replace: NSRange(location: wsDocStart, length: removeCount), with: "")
-                    textView.setSelectedRange(NSRange(location: max(0, caretLoc - removeCount), length: 0))
+                    textView.setSelectedRangeIfNeeded(NSRange(location: max(0, caretLoc - removeCount), length: 0))
                     return true
                 }
             } else {
@@ -2629,7 +3053,7 @@ extension NativeTextViewCoordinator {
 
         if line.hasPrefix("\t") {
             MarkdownLists.performEdit(textView, replace: NSRange(location: lineRange.location, length: 1), with: "")
-            textView.setSelectedRange(NSRange(location: max(0, caretLoc - 1), length: 0))
+            textView.setSelectedRangeIfNeeded(NSRange(location: max(0, caretLoc - 1), length: 0))
             return true
         }
         return false

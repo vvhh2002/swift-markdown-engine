@@ -153,7 +153,7 @@ extension NativeTextViewCoordinator {
         let selection = safeRange(displayRange, inLength: (tv.string as NSString).length)
         selectionEntryOrigin = .programmatic
         tv.window?.makeFirstResponder(tv)
-        tv.setSelectedRange(selection)
+        tv.setSelectedRangeIfNeeded(selection)
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
         postSetSelectionCompletion(applied: true, textView: tv)
     }
@@ -287,7 +287,7 @@ extension NativeTextViewCoordinator {
                     ),
                     inLength: displayLengthAfterMarkedText
                 )
-                nativeTextView.setSelectedRange(syntheticSelection)
+                nativeTextView.setSelectedRangeIfNeeded(syntheticSelection)
                 if syntheticRange.length > 0 {
                     let paragraph = (nativeTextView.string as NSString).paragraphRange(for: syntheticRange)
                     restyleParagraphs([paragraph], in: nativeTextView)

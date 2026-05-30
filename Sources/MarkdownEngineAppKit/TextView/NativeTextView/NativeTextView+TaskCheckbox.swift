@@ -332,7 +332,7 @@ extension NativeTextView {
         window?.makeFirstResponder(self)
         coordinator.isProgrammaticEdit = true
         defer { coordinator.isProgrammaticEdit = false }
-        setSelectedRange(selection)
+        setSelectedRangeIfNeeded(selection)
         coordinator.previousCaretLocation = selection.location
         return true
     }

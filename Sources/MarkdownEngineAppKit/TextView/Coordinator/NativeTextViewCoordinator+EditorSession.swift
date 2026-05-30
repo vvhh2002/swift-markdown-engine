@@ -286,7 +286,7 @@ extension NativeTextViewCoordinator {
             AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
             let displayTextMS = (CFAbsoluteTimeGetCurrent() - displayTextStart) * 1_000
             let selectionStart = CFAbsoluteTimeGetCurrent()
-            textView.setSelectedRange(selection)
+            textView.setSelectedRangeIfNeeded(selection)
             let selectionMS = (CFAbsoluteTimeGetCurrent() - selectionStart) * 1_000
             let displayApplyMS = (CFAbsoluteTimeGetCurrent() - applyStart) * 1_000
             let attrsStart = CFAbsoluteTimeGetCurrent()
@@ -337,7 +337,7 @@ extension NativeTextViewCoordinator {
                       currentSelection.length >= insertedRange.length else {
                     return
                 }
-                nativeTextView.setSelectedRange(revealRange)
+                nativeTextView.setSelectedRangeIfNeeded(revealRange)
                 markdownEditorLogger.debug(
                     "Source paste selection reasserted. from=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public)), to=(\(revealRange.location, privacy: .public), \(revealRange.length, privacy: .public))"
                 )
@@ -646,7 +646,7 @@ extension NativeTextViewCoordinator {
             self.activeTokenIndices = nextState.activeTokenIndices
 
             AppKitRenderAdapter.applyDisplayText(nextDisplay, to: textView)
-            textView.setSelectedRange(selection)
+            textView.setSelectedRangeIfNeeded(selection)
             self.restyleTextView(
                 textView,
                 paragraphCandidates: self.restyleParagraphCandidates(

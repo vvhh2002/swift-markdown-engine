@@ -30,6 +30,21 @@ final class NativeTextView: NSTextView {
         }
     }
 
+    struct DirectPointerSelectionSession {
+        let anchorLocation: Int
+        let startWindowPoint: NSPoint
+        let startScreenLocation: NSPoint
+        let scrollOrigin: NSPoint?
+        var lastSelection: NSRange
+    }
+
+    enum PointerMouseDownPathDecision: Equatable {
+        case directSelection
+        case directDragSelection
+        case superFallback(reason: String)
+        case specialHandler(outcome: String)
+    }
+
     // MARK: Frame & overscroll state
     var baseContentHeight: CGFloat = 0
     var activeBottomOverscroll: CGFloat = 0
@@ -97,6 +112,8 @@ final class NativeTextView: NSTextView {
 
     // MARK: Drag-select state
     var dragStartMouseScreenLoc: NSPoint?
+    var directPointerSelectionSession: DirectPointerSelectionSession?
+    var lastPointerMouseDownPathDecision: PointerMouseDownPathDecision?
     var lastPointerActivationDetail: String?
     private var syntheticMarkedTextRange: NSRange?
 
@@ -318,7 +335,7 @@ final class NativeTextView: NSTextView {
     }
 
     override func selectAll(_ sender: Any?) {
-        setSelectedRange(NSRange(location: 0, length: currentTextLength()))
+        setSelectedRangeIfNeeded(NSRange(location: 0, length: currentTextLength()))
     }
 
     override func unmarkText() {

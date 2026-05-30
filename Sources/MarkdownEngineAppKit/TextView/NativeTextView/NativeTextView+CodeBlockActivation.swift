@@ -14,8 +14,85 @@ private let sourceBlockActivationLogger = Logger(
     category: "SourceBlockActivation"
 )
 
+private struct SourceBlockHitCandidate {
+    let displayRange: NSRange
+    let tokenIndex: Int?
+    let textRect: CGRect?
+    let hitRect: CGRect?
+    let endHitRect: CGRect?
+}
+
+struct SourceRevealClickContext {
+    let localPoint: CGPoint
+    let visualPoint: CGPoint
+    let containerPoint: CGPoint
+    let hitIndex: Int
+    let caretHitIndex: Int
+    let fractionHitIndex: Int
+    let fraction: CGFloat
+    let hitIndices: [Int]
+    let visibleRange: NSRange?
+    let displayLength: Int
+    let displayText: NSString
+}
+
+enum SourceRevealCandidateFilterResult: Equatable {
+    case continuePreciseHitTest
+    case skipNoNearbySourceAttributes
+}
+
+private struct SourceBlockRangeKey: Hashable {
+    let location: Int
+    let length: Int
+
+    init(_ range: NSRange) {
+        location = range.location
+        length = range.length
+    }
+}
+
 extension NativeTextView {
+    func makeSourceRevealClickContext(event: NSEvent) -> SourceRevealClickContext? {
+        guard let pointerContext = makePointerTextHitContext(event: event) else {
+            return nil
+        }
+        return makeSourceRevealClickContext(from: pointerContext)
+    }
+
+    func makeSourceRevealClickContext(from pointerContext: PointerTextHitContext) -> SourceRevealClickContext? {
+        guard configuration.editingMode == .wysiwyg,
+              let coordinator = delegate as? NativeTextViewCoordinator,
+              let state = coordinator.displayState,
+              state.mode == .wysiwyg else {
+            return nil
+        }
+
+        return SourceRevealClickContext(
+            localPoint: pointerContext.localPoint,
+            visualPoint: pointerContext.visualPoint,
+            containerPoint: pointerContext.containerPoint,
+            hitIndex: pointerContext.caretHitIndex,
+            caretHitIndex: pointerContext.caretHitIndex,
+            fractionHitIndex: pointerContext.fractionHitIndex,
+            fraction: pointerContext.fraction,
+            hitIndices: pointerContext.hitIndices,
+            visibleRange: pointerContext.visibleRange,
+            displayLength: (state.display as NSString).length,
+            displayText: state.display as NSString
+        )
+    }
+
     func activateWYSIWYGInlineSourceStartIfHit(event: NSEvent) -> Bool {
+        guard let context = makeSourceRevealClickContext(event: event) else {
+            return false
+        }
+        return activateWYSIWYGInlineSourceStartIfHit(event: event, context: context)
+    }
+
+    func activateWYSIWYGInlineSourceStartIfHit(
+        event: NSEvent,
+        context: SourceRevealClickContext
+    ) -> Bool {
         guard event.clickCount <= 1,
               !event.modifierFlags.contains(.shift),
               configuration.editingMode == .wysiwyg else {
@@ -29,31 +106,24 @@ extension NativeTextView {
               let textContainer else {
             return false
         }
-
-        let fullRange = NSRange(location: 0, length: textStorage?.length ?? string.utf16.count)
-        if let visibleRange = bridge.visibleCharacterRange(in: visibleRect),
-           NSIntersectionRange(visibleRange, fullRange).length > 0 {
-            bridge.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
-        } else {
-            bridge.ensureLayout(for: NSRange(location: min(selectedRange().location, fullRange.length), length: 0))
+        guard sourceRevealInlineStartCandidateFilter(context) == .continuePreciseHitTest else {
+            return false
         }
-
-        let localPoint = convert(event.locationInWindow, from: nil)
-        let viewportPoint = eventViewportPoint(event) ?? localPoint
-        let hitIndices = sourceRevealHitIndexCandidates(
-            localPoint: localPoint,
-            viewportPoint: viewportPoint,
-            textContainer: textContainer,
-            bridge: bridge
-        )
+        let parsed = coordinator.parsedDocument(for: state.storage)
         guard let match = sourceRevealInlineStartHitMatch(
-            hitPoints: sourceRevealVisualHitPointCandidates(localPoint: localPoint, viewportPoint: viewportPoint),
-            hitIndices: hitIndices,
+            hitPoints: sourceRevealVisualHitPointCandidates(
+                localPoint: context.localPoint,
+                viewportPoint: context.visualPoint
+            ),
+            hitIndices: context.hitIndices,
+            visibleRange: context.visibleRange,
+            displayLength: context.displayLength,
             displayState: state,
             coordinator: coordinator,
+            parsed: parsed,
             textContainer: textContainer,
             bridge: bridge,
-            displayText: state.display as NSString
+            displayText: context.displayText
         ) else {
             return false
         }
@@ -71,6 +141,16 @@ extension NativeTextView {
     }
 
     func activateWYSIWYGCodeBlockIfHit(event: NSEvent) -> Bool {
+        guard let context = makeSourceRevealClickContext(event: event) else {
+            return false
+        }
+        return activateWYSIWYGCodeBlockIfHit(event: event, context: context)
+    }
+
+    func activateWYSIWYGCodeBlockIfHit(
+        event: NSEvent,
+        context: SourceRevealClickContext
+    ) -> Bool {
         guard event.clickCount <= 1,
               !event.modifierFlags.contains(.shift),
               configuration.editingMode == .wysiwyg else {
@@ -85,51 +165,56 @@ extension NativeTextView {
             sourceBlockActivationLogger.debug("Source block click skipped: editor state is unavailable")
             return false
         }
-
-        let fullRange = NSRange(location: 0, length: textStorage?.length ?? string.utf16.count)
-        if let visibleRange = bridge.visibleCharacterRange(in: visibleRect),
-           NSIntersectionRange(visibleRange, fullRange).length > 0 {
-            bridge.ensureLayout(for: NSIntersectionRange(visibleRange, fullRange))
-        } else {
-            bridge.ensureLayout(for: NSRange(location: min(selectedRange().location, fullRange.length), length: 0))
+        guard sourceBlockCandidateFilter(context) == .continuePreciseHitTest else {
+            return false
         }
-
-        let localPoint = convert(event.locationInWindow, from: nil)
-        let visualPoint = eventViewportPoint(event) ?? localPoint
-        let containerPoint = CGPoint(
-            x: localPoint.x - textContainerOrigin.x,
-            y: localPoint.y - textContainerOrigin.y
-        )
-        let hitIndex = bridge.characterIndex(at: containerPoint) ?? NSNotFound
-        let displayText = state.display as NSString
-        let clickContext = sourceBlockClickContext(
-            localPoint: localPoint,
-            visualPoint: visualPoint,
-            containerPoint: containerPoint,
+        let activationTimer = PerformancePhaseTimer()
+        var clickContextCache: String?
+        func clickContext() -> String {
+            if let clickContextCache { return clickContextCache }
+            let next = sourceBlockClickContext(context)
+            clickContextCache = next
+            return next
+        }
+        defer {
+            let elapsedMS = activationTimer.totalMS
+            if activationTimer.shouldLog(thresholdMS: 20) {
+                sourceBlockActivationLogger.debug(
+                    "Source block click handler slow. elapsedMS=\(elapsedMS, privacy: .public), textLength=\((self.string as NSString).length, privacy: .public), \(clickContext(), privacy: .public)"
+                )
+            }
+        }
+        let parsed = coordinator.parsedDocument(for: state.storage)
+        let visualPoint = context.visualPoint
+        let hitIndex = context.hitIndex
+        let displayText = context.displayText
+        if activeNonPointerSourceRevealBlockContains(
             hitIndex: hitIndex,
-            displayLength: displayText.length,
-            bridge: bridge
-        )
-        sourceBlockActivationLogger.debug(
-            "Source block click context. \(clickContext, privacy: .public)"
-        )
+            displayState: state,
+            coordinator: coordinator,
+            parsed: parsed
+        ) {
+            return false
+        }
         let trailingBlankInfo = sourceBlockTrailingBlankInfo(
             visualPoint: visualPoint,
-            displayLength: displayText.length,
+            displayLength: context.displayLength,
             bridge: bridge
         )
-        if trailingBlankInfo.isTrailingBlank {
+        if trailingBlankInfo.isTrailingBlank,
+           (hitIndex == NSNotFound || hitIndex >= context.displayLength) {
             window?.makeFirstResponder(self)
-            lastPointerActivationDetail = "trailingBlankFallback contentBottomY=\(formatSourceBlockDebugOptionalNumber(trailingBlankInfo.contentBottomY)) tolerance=\(formatSourceBlockDebugNumber(trailingBlankInfo.tolerance)) \(clickContext)"
+            lastPointerActivationDetail = "trailingBlankFallback contentBottomY=\(formatSourceBlockDebugOptionalNumber(trailingBlankInfo.contentBottomY)) tolerance=\(formatSourceBlockDebugNumber(trailingBlankInfo.tolerance)) \(clickContext())"
             sourceBlockActivationLogger.debug(
-                "Source block click consumed in trailing blank. \(clickContext, privacy: .public), contentBottomY=\(self.formatSourceBlockDebugOptionalNumber(trailingBlankInfo.contentBottomY), privacy: .public), tolerance=\(self.formatSourceBlockDebugNumber(trailingBlankInfo.tolerance), privacy: .public)"
+                "Source block click consumed in trailing blank. \(clickContext(), privacy: .public), contentBottomY=\(self.formatSourceBlockDebugOptionalNumber(trailingBlankInfo.contentBottomY), privacy: .public), tolerance=\(self.formatSourceBlockDebugNumber(trailingBlankInfo.tolerance), privacy: .public)"
             )
             return true
         }
 
         let activeInlineRanges = activeSourceInlineDisplayRanges(
             displayState: state,
-            coordinator: coordinator
+            coordinator: coordinator,
+            parsed: parsed
         )
         if let displayRange = activeInlineRanges.first(where: {
             guard containsInlineEndHitLocation(hitIndex, in: $0),
@@ -143,40 +228,52 @@ extension NativeTextView {
             )
         }
 
-        let activeBlockRanges = activeSourceBlockDisplayRanges(
-            displayState: state,
-            coordinator: coordinator
+        let visibleDisplayRange = context.visibleRange
+        let activeBlockRanges = filteredSourceBlockRanges(
+            activeSourceBlockDisplayRanges(
+                displayState: state,
+                coordinator: coordinator,
+                parsed: parsed
+            ),
+            visibleRange: visibleDisplayRange,
+            hitIndex: hitIndex,
+            displayLength: displayText.length
         )
-        if let displayRange = activeBlockRanges.first(where: {
-            guard let rect = sourceBlockEndHitRect(
-                for: $0,
-                textContainer: textContainer,
-                bridge: bridge,
-                displayText: displayText
-            ) else { return false }
-            return rect.contains(visualPoint)
+        let activeBlockCandidates = sourceBlockHitCandidates(
+            activeBlockRanges.map { ($0, nil) },
+            textContainer: textContainer,
+            bridge: bridge,
+            displayText: displayText
+        )
+        if let candidate = activeBlockCandidates.first(where: {
+            $0.endHitRect?.contains(visualPoint) == true
         }) {
             return selectActiveSourceEnd(
-                displayRange: displayRange,
+                displayRange: candidate.displayRange,
                 coordinator: coordinator,
                 reason: "active-block-end-visual-rect"
             )
         }
 
-        let inactiveRanges = inactiveSourceBlockDisplayRanges(
-            displayState: state,
-            coordinator: coordinator
-        )
-        let inactiveVisualMatch = inactiveRanges.lazy.compactMap { displayRange -> (displayRange: NSRange, rect: CGRect)? in
-            guard let rect = self.sourceBlockHitRect(
-                for: displayRange,
-                textContainer: textContainer,
-                bridge: bridge,
-                displayText: displayText
+        let inactiveRanges = filteredSourceBlockRanges(
+            inactiveSourceBlockDisplayRanges(
+                displayState: state,
+                coordinator: coordinator,
+                parsed: parsed
             ),
-                  rect.contains(visualPoint) else { return nil }
-            return (displayRange, rect)
-        }.first
+            visibleRange: visibleDisplayRange,
+            hitIndex: hitIndex,
+            displayLength: displayText.length
+        )
+        let inactiveCandidates = sourceBlockHitCandidates(
+            inactiveRanges.map { ($0, nil) },
+            textContainer: textContainer,
+            bridge: bridge,
+            displayText: displayText
+        )
+        let inactiveVisualMatch = inactiveCandidates.first {
+            $0.hitRect?.contains(visualPoint) == true
+        }
         if let inactiveVisualMatch,
            activateInactiveSourceBlock(
                displayRange: inactiveVisualMatch.displayRange,
@@ -189,9 +286,9 @@ extension NativeTextView {
                coordinator: coordinator,
                reason: "inactive-block-visual-rect",
                debugDetail: sourceBlockMatchDebugDetail(
-                   rect: inactiveVisualMatch.rect,
-                   textRect: sourceBlockTextRect(for: inactiveVisualMatch.displayRange, using: bridge),
-                   clickContext: clickContext
+                   rect: inactiveVisualMatch.hitRect ?? .zero,
+                   textRect: inactiveVisualMatch.textRect,
+                   clickContext: clickContext()
                )
            ) {
             return true
@@ -199,7 +296,8 @@ extension NativeTextView {
 
         let inactiveInlineRanges = inactiveSourceInlineDisplayRanges(
             displayState: state,
-            coordinator: coordinator
+            coordinator: coordinator,
+            parsed: parsed
         )
         if let displayRange = inlineSourceEndHitMatch(
             visualPoint: visualPoint,
@@ -216,18 +314,24 @@ extension NativeTextView {
             return true
         }
 
-        let allBlockRanges = sourceRevealBlockDisplayRanges(
-            displayState: state,
-            coordinator: coordinator
+        let allBlockRanges = filteredSourceBlockMatches(
+            sourceRevealBlockDisplayRanges(
+                displayState: state,
+                coordinator: coordinator,
+                parsed: parsed
+            ),
+            visibleRange: visibleDisplayRange,
+            hitIndex: hitIndex,
+            displayLength: displayText.length
         )
-        if let match = allBlockRanges.first(where: {
-            guard let rect = sourceBlockEndHitRect(
-                for: $0.displayRange,
-                textContainer: textContainer,
-                bridge: bridge,
-                displayText: displayText
-            ) else { return false }
-            return rect.contains(visualPoint)
+        let allBlockCandidates = sourceBlockHitCandidates(
+            allBlockRanges.map { ($0.displayRange, $0.tokenIndex) },
+            textContainer: textContainer,
+            bridge: bridge,
+            displayText: displayText
+        )
+        if let match = allBlockCandidates.first(where: {
+            $0.endHitRect?.contains(visualPoint) == true
         }) {
             let isActive = match.tokenIndex.map {
                 state.activeTokenIndices.contains($0) || coordinator.activeTokenIndices.contains($0)
@@ -249,47 +353,32 @@ extension NativeTextView {
             }
         }
 
-        sourceBlockActivationLogger.debug(
-            "Source block click hit-test. \(clickContext, privacy: .public), inactiveRanges=\(inactiveRanges.count, privacy: .public), inactiveSummary=\(self.sourceBlockRangeDebugSummary(inactiveRanges, bridge: bridge), privacy: .public)"
-        )
-        if let displayRange = inactiveRanges.first(where: {
-            guard let rect = sourceBlockEndHitRect(
-                for: $0,
-                textContainer: textContainer,
-                bridge: bridge,
-                displayText: displayText
-            ) else { return false }
-            return rect.contains(visualPoint)
+        if let candidate = inactiveCandidates.first(where: {
+            $0.endHitRect?.contains(visualPoint) == true
         }),
            activateInactiveSourceBlock(
-               displayRange: displayRange,
-               hitIndex: NSMaxRange(displayRange),
+               displayRange: candidate.displayRange,
+               hitIndex: NSMaxRange(candidate.displayRange),
                coordinator: coordinator,
                reason: "block-end-visual-rect"
            ) {
             return true
         }
 
-        if let displayRange = inactiveRanges.first(where: {
-            guard let rect = sourceBlockHitRect(
-                for: $0,
-                textContainer: textContainer,
-                bridge: bridge,
-                displayText: displayText
-            ) else { return false }
-            return rect.contains(visualPoint)
+        if let candidate = inactiveCandidates.first(where: {
+            $0.hitRect?.contains(visualPoint) == true
         }),
            activateInactiveSourceBlock(
-               displayRange: displayRange,
+               displayRange: candidate.displayRange,
                hitIndex: visualDisplayLocation(
-                   for: displayRange,
+                   for: candidate.displayRange,
                    hitIndex: hitIndex,
                    visualPoint: visualPoint,
                    bridge: bridge
                ),
                coordinator: coordinator,
                reason: "visual-rect"
-           ) {
+            ) {
             return true
         }
 
@@ -297,6 +386,9 @@ extension NativeTextView {
             visualPoint: visualPoint,
             displayState: state,
             coordinator: coordinator,
+            parsed: parsed,
+            visibleRange: visibleDisplayRange,
+            hitIndex: hitIndex,
             bridge: bridge,
             textContainer: textContainer
         ),
@@ -314,9 +406,11 @@ extension NativeTextView {
            ) {
             return true
         }
-        sourceBlockActivationLogger.debug(
-            "Source block click missed inactive ranges. \(clickContext, privacy: .public), inactiveSummary=\(self.sourceBlockRangeDebugSummary(inactiveRanges, bridge: bridge), privacy: .public)"
-        )
+        if ProcessInfo.processInfo.environment["INCHNOTE_UI_TESTING"] == "1" {
+            sourceBlockActivationLogger.debug(
+                "Source block click missed inactive ranges. \(clickContext(), privacy: .public), inactiveSummary=\(self.sourceBlockRangeDebugSummary(inactiveCandidates), privacy: .public)"
+            )
+        }
         return false
     }
 
@@ -398,7 +492,7 @@ extension NativeTextView {
         if let remappedSelection,
            beforeSelection.location != remappedSelection.location || beforeSelection.length != 0 {
             suppressAutoRevealOnce = true
-            setSelectedRange(remappedSelection)
+            setSelectedRangeIfNeeded(remappedSelection)
         }
         let clickContext = sourceBlockClickContext(
             localPoint: localPoint,
@@ -507,38 +601,51 @@ extension NativeTextView {
         let displayLocation = hitIndex == NSNotFound
             ? lower
             : min(max(hitIndex, lower), upper)
-        let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
-            displayRange: NSRange(location: displayLocation, length: 0),
-            in: self
-        )
-        guard activated else {
-            let detailSuffix = debugDetail.map { " \($0)" } ?? ""
-            lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=false consumed=false\(detailSuffix)"
-            sourceBlockActivationLogger.debug(
-                "Source block click rejected via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public), activated=false\(detailSuffix, privacy: .public)"
-            )
-            return false
-        }
-
-        // Coordinator 已通过 DisplayState 双向映射正确计算 safeSelection。
-        // 任何 post-activation remap（包括 applyActivationVisualSelection）
-        // 在布局变化后不可靠，已全部移除。仅同步 EditorSession。
-        let currentSelection = selectedRange()
-        if let state = coordinator.displayState {
-            coordinator.syncEditorSession(
-                storageText: state.storage,
-                displayState: state,
-                displaySelection: currentSelection
-            )
-        }
-        sourceBlockActivationLogger.debug(
-            "Source block activation selection finalized by coordinator safeSelection. reason=\(reason, privacy: .public), displayLocation=\(displayLocation, privacy: .public), safeSelection=(\(currentSelection.location, privacy: .public), \(currentSelection.length, privacy: .public))"
-        )
         let detailSuffix = debugDetail.map { " \($0)" } ?? ""
-        lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activated=true consumed=true\(detailSuffix)"
+        lastPointerActivationDetail = "activateInactive reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) displayLocation=\(displayLocation) hitIndex=\(hitIndex) activation=scheduled consumed=true\(detailSuffix)"
         sourceBlockActivationLogger.debug(
-            "Source block click activated via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public), activated=true\(detailSuffix, privacy: .public)"
+            "Source block click scheduled activation via \(reason, privacy: .public). displayRange=(\(displayRange.location, privacy: .public), \(displayRange.length, privacy: .public)), displayLocation=\(displayLocation, privacy: .public), hitIndex=\(hitIndex, privacy: .public)\(detailSuffix, privacy: .public)"
         )
+        let activationDisplayRange = NSRange(location: displayLocation, length: 0)
+        DispatchQueue.main.async { [weak self, weak coordinator] in
+            guard let self,
+                  let coordinator else { return }
+            let asyncStart = CFAbsoluteTimeGetCurrent()
+            let activated = coordinator.activateWYSIWYGSourceBlockForEditing(
+                displayRange: activationDisplayRange,
+                in: self
+            )
+            var currentSelection = self.selectedRange()
+            if activated,
+               currentSelection.length == 0 {
+                let insideOriginalBlock = currentSelection.location >= displayRange.location
+                    && currentSelection.location <= NSMaxRange(displayRange)
+                let nearClick = abs(currentSelection.location - displayLocation) <= 8
+                if !insideOriginalBlock,
+                   !nearClick {
+                    let displayLength = (self.string as NSString).length
+                    let clampedLocation = min(max(displayLocation, 0), displayLength)
+                    let clampedSelection = NSRange(location: clampedLocation, length: 0)
+                    self.setSelectedRangeIfNeeded(clampedSelection)
+                    currentSelection = self.selectedRange()
+                    markdownEditorUITestLog(
+                        "Source block activation display selection clamped. displayLocation=\(displayLocation), afterSelection=\(currentSelection.location),\(currentSelection.length), originalDisplayRange=\(displayRange.location),\(displayRange.length)"
+                    )
+                }
+            }
+            if activated,
+               let state = coordinator.displayState {
+                coordinator.syncEditorSession(
+                    storageText: state.storage,
+                    displayState: state,
+                    displaySelection: currentSelection
+                )
+            }
+            let elapsedMS = (CFAbsoluteTimeGetCurrent() - asyncStart) * 1_000
+            let message = "Source block async activation complete. reason=\(reason), displayRange=\(displayRange.location),\(displayRange.length), displayLocation=\(displayLocation), hitIndex=\(hitIndex), activated=\(activated), afterSelection=\(currentSelection.location),\(currentSelection.length), elapsedMS=\(elapsedMS)"
+            sourceBlockActivationLogger.debug("\(message, privacy: .public)")
+            markdownEditorUITestLog(message)
+        }
         return true
     }
 
@@ -557,7 +664,7 @@ extension NativeTextView {
             window?.makeFirstResponder(self)
             coordinator.isProgrammaticEdit = true
             defer { coordinator.isProgrammaticEdit = false }
-            setSelectedRange(selection)
+            setSelectedRangeIfNeeded(selection)
             coordinator.previousCaretLocation = selection.location
         }
         lastPointerActivationDetail = "selectActiveEnd reason=\(reason) displayRange=\(displayRange.location),\(displayRange.length) selection=\(selection.location),\(selection.length)"
@@ -624,9 +731,9 @@ extension NativeTextView {
 
     private func inactiveSourceBlockDisplayRanges(
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
+        coordinator _: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
@@ -642,9 +749,9 @@ extension NativeTextView {
 
     private func activeSourceBlockDisplayRanges(
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
+        coordinator: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
@@ -659,11 +766,144 @@ extension NativeTextView {
         }
     }
 
+    private func filteredSourceBlockRanges(
+        _ ranges: [NSRange],
+        visibleRange: NSRange?,
+        hitIndex: Int,
+        displayLength: Int
+    ) -> [NSRange] {
+        let slop = 96
+        if hitIndex != NSNotFound {
+            return ranges.filter { range in
+                sourceBlockRange(range, contains: hitIndex)
+                    || abs(range.location - hitIndex) <= slop
+                    || abs(NSMaxRange(range) - hitIndex) <= slop
+            }
+        }
+        guard let visibleRange,
+              visibleRange.location != NSNotFound else {
+            return ranges
+        }
+        let expandedLocation = max(0, visibleRange.location - slop)
+        let expandedEnd = min(displayLength, NSMaxRange(visibleRange) + slop)
+        let expandedVisibleRange = NSRange(
+            location: expandedLocation,
+            length: max(0, expandedEnd - expandedLocation)
+        )
+        return ranges.filter { range in
+            NSIntersectionRange(range, expandedVisibleRange).length > 0
+                || sourceBlockRange(range, contains: hitIndex)
+                || abs(range.location - hitIndex) <= slop
+                || abs(NSMaxRange(range) - hitIndex) <= slop
+        }
+    }
+
+    private func sourceBlockRange(_ range: NSRange, contains index: Int) -> Bool {
+        guard index != NSNotFound else { return false }
+        return index >= range.location && index <= NSMaxRange(range)
+    }
+
+    private func activeNonPointerSourceRevealBlockContains(
+        hitIndex: Int,
+        displayState: MarkdownDisplayState,
+        coordinator: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
+    ) -> Bool {
+        guard hitIndex != NSNotFound else { return false }
+        return parsed.markup.descendants(includingSelf: true).contains { node in
+            guard !usesPointerSourceBlockActivation(node),
+                  node.isSourceRevealBlockWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  displayState.activeTokenIndices.contains(tokenIndex)
+                    || coordinator.activeTokenIndices.contains(tokenIndex),
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range) else {
+                return false
+            }
+            return sourceBlockRange(displayRange, contains: hitIndex)
+        }
+    }
+
+    private func sourceRevealRangeIsClickCandidate(
+        _ range: NSRange,
+        visibleRange: NSRange?,
+        hitIndices: [Int],
+        displayLength: Int,
+        slop: Int
+    ) -> Bool {
+        if hitIndices.contains(where: { index in
+            index != NSNotFound
+                && (
+                    sourceBlockRange(range, contains: index)
+                        || abs(range.location - index) <= slop
+                        || abs(NSMaxRange(range) - index) <= slop
+                )
+        }) {
+            return true
+        }
+        guard hitIndices.allSatisfy({ $0 == NSNotFound }),
+              let visibleRange,
+              visibleRange.location != NSNotFound else {
+            return false
+        }
+        let expandedLocation = max(0, visibleRange.location - slop)
+        let expandedEnd = min(displayLength, NSMaxRange(visibleRange) + slop)
+        let expandedVisibleRange = NSRange(
+            location: expandedLocation,
+            length: max(0, expandedEnd - expandedLocation)
+        )
+        return NSIntersectionRange(range, expandedVisibleRange).length > 0
+    }
+
+    private func filteredSourceBlockMatches(
+        _ matches: [(displayRange: NSRange, tokenIndex: Int?)],
+        visibleRange: NSRange?,
+        hitIndex: Int,
+        displayLength: Int
+    ) -> [(displayRange: NSRange, tokenIndex: Int?)] {
+        let filteredRanges = Set(filteredSourceBlockRanges(
+            matches.map(\.displayRange),
+            visibleRange: visibleRange,
+            hitIndex: hitIndex,
+            displayLength: displayLength
+        ).map(SourceBlockRangeKey.init))
+        return matches.filter { filteredRanges.contains(SourceBlockRangeKey($0.displayRange)) }
+    }
+
+    private func sourceBlockHitCandidates(
+        _ ranges: [(displayRange: NSRange, tokenIndex: Int?)],
+        textContainer: NSTextContainer,
+        bridge: LayoutBridge,
+        displayText: NSString
+    ) -> [SourceBlockHitCandidate] {
+        ranges.map { match in
+            let textRect = sourceBlockTextRect(for: match.displayRange, using: bridge)
+            return SourceBlockHitCandidate(
+                displayRange: match.displayRange,
+                tokenIndex: match.tokenIndex,
+                textRect: textRect,
+                hitRect: sourceBlockHitRect(
+                    for: match.displayRange,
+                    textContainer: textContainer,
+                    bridge: bridge,
+                    displayText: displayText,
+                    cachedTextRect: textRect
+                ),
+                endHitRect: sourceBlockEndHitRect(
+                    for: match.displayRange,
+                    textContainer: textContainer,
+                    bridge: bridge,
+                    displayText: displayText,
+                    cachedTextRect: textRect
+                )
+            )
+        }
+    }
+
     private func inactiveSourceInlineDisplayRanges(
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
+        coordinator _: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard node.isSourceRevealInlineWhenActive,
                   let tokenIndex = node.tokenIndex,
@@ -678,9 +918,9 @@ extension NativeTextView {
 
     private func activeSourceInlineDisplayRanges(
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
+        coordinator: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard node.isSourceRevealInlineWhenActive,
                   let tokenIndex = node.tokenIndex,
@@ -697,18 +937,31 @@ extension NativeTextView {
     private func sourceRevealInlineStartHitMatch(
         hitPoints: [CGPoint],
         hitIndices: [Int],
+        visibleRange: NSRange?,
+        displayLength: Int,
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator,
+        coordinator _: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument,
         textContainer: NSTextContainer,
         bridge: LayoutBridge,
         displayText: NSString
     ) -> (displayRange: NSRange, sourceRange: NSRange)? {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         var best: (displayRange: NSRange, sourceRange: NSRange, distance: CGFloat)?
         for node in parsed.markup.descendants(includingSelf: true) {
             guard node.isSourceRevealInlineWhenActive,
                   let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
-                  displayRange.length > 0,
+                  displayRange.length > 0 else {
+                continue
+            }
+            let indexHit = hitIndices.contains { containsInlineStartHitLocation($0, in: displayRange) }
+            guard indexHit,
+                  sourceRevealRangeIsClickCandidate(
+                      displayRange,
+                      visibleRange: visibleRange,
+                      hitIndices: hitIndices,
+                      displayLength: displayLength,
+                      slop: 96
+                  ),
                   let rect = inlineSourceStartHitRect(
                       for: displayRange,
                       textContainer: textContainer,
@@ -717,7 +970,6 @@ extension NativeTextView {
                   ) else {
                 continue
             }
-            let indexHit = hitIndices.contains { containsInlineStartHitLocation($0, in: displayRange) }
             let visualHit = containsInlineStartVisualPoint(hitPoints, in: rect)
             let verticalHit = hitPoints.contains { containsPointVertically($0, in: rect) }
             let requiresPreciseVisualHit = displayRange.length <= 1
@@ -859,9 +1111,9 @@ extension NativeTextView {
 
     private func sourceRevealBlockDisplayRanges(
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator
+        coordinator _: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [(displayRange: NSRange, tokenIndex: Int?)] {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
@@ -876,22 +1128,30 @@ extension NativeTextView {
     private func visualSourceRevealBlockHitMatch(
         visualPoint: CGPoint,
         displayState: MarkdownDisplayState,
-        coordinator: NativeTextViewCoordinator,
+        coordinator _: NativeTextViewCoordinator,
+        parsed: NativeTextViewCoordinator.ParsedDocument,
+        visibleRange: NSRange?,
+        hitIndex: Int,
         bridge: LayoutBridge,
         textContainer: NSTextContainer
     ) -> (displayRange: NSRange, textRect: CGRect?, boxRect: CGRect)? {
-        let parsed = coordinator.parsedDocument(for: displayState.storage)
-        let eligibleTokenIndices = Set(
-            parsed.markup.descendants(includingSelf: true).compactMap { node -> Int? in
-                guard !usesPointerSourceBlockActivation(node),
-                      !suppressesPointerSourceBlockActivation(node),
-                      node.isSourceRevealBlockWhenActive,
-                      let tokenIndex = node.tokenIndex else {
-                    return nil
-                }
-                return tokenIndex
+        let eligibleTokenIndices = Set(parsed.markup.descendants(includingSelf: true).compactMap { node -> Int? in
+            guard !usesPointerSourceBlockActivation(node),
+                  !suppressesPointerSourceBlockActivation(node),
+                  node.isSourceRevealBlockWhenActive,
+                  let tokenIndex = node.tokenIndex,
+                  let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
+                  sourceRevealRangeIsClickCandidate(
+                      displayRange,
+                      visibleRange: visibleRange,
+                      hitIndices: [hitIndex],
+                      displayLength: (displayState.display as NSString).length,
+                      slop: 96
+                  ) else {
+                return nil
             }
-        )
+            return tokenIndex
+        })
         guard !eligibleTokenIndices.isEmpty else { return nil }
 
         let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
@@ -987,6 +1247,100 @@ extension NativeTextView {
     }
 
     private func sourceBlockClickContext(
+        _ context: SourceRevealClickContext
+    ) -> String {
+        let scrollOffset = enclosingScrollView?.contentView.bounds.origin ?? .zero
+        return "local=\(formatSourceBlockDebugPoint(context.localPoint)) visual=\(formatSourceBlockDebugPoint(context.visualPoint)) container=\(formatSourceBlockDebugPoint(context.containerPoint)) scroll=\(formatSourceBlockDebugPoint(scrollOffset)) hitIndex=\(context.hitIndex) caretHit=\(context.caretHitIndex) fractionHit=\(context.fractionHitIndex) fraction=\(formatSourceBlockDebugNumber(context.fraction)) displayLength=\(context.displayLength) visibleRange=\(formatSourceBlockDebugRange(context.visibleRange)) hitAttrs=\(sourceBlockHitAttributeSummary(at: context.hitIndex)) fractionAttrs=\(sourceBlockHitAttributeSummary(at: context.fractionHitIndex))"
+    }
+
+    private func sourceRevealInlineStartCandidateFilter(
+        _ context: SourceRevealClickContext
+    ) -> SourceRevealCandidateFilterResult {
+        sourceRevealAttributesNearHit(context, radius: 4, includeInline: true, includeBlock: true)
+            ? .continuePreciseHitTest
+            : .skipNoNearbySourceAttributes
+    }
+
+    private func sourceBlockCandidateFilter(
+        _ context: SourceRevealClickContext
+    ) -> SourceRevealCandidateFilterResult {
+        sourceRevealAttributesNearHit(context, radius: 8, includeInline: false, includeBlock: true)
+            ? .continuePreciseHitTest
+            : .skipNoNearbySourceAttributes
+    }
+
+    private func sourceRevealAttributesNearHit(
+        _ context: SourceRevealClickContext,
+        radius: Int,
+        includeInline: Bool,
+        includeBlock: Bool
+    ) -> Bool {
+        guard let textStorage,
+              textStorage.length > 0 else {
+            return true
+        }
+        let hitIndices = context.hitIndices.isEmpty
+            ? [context.hitIndex, context.caretHitIndex, context.fractionHitIndex]
+            : context.hitIndices
+        let validHitIndices = hitIndices.filter { $0 != NSNotFound }
+        guard !validHitIndices.isEmpty else {
+            return true
+        }
+
+        for hitIndex in validHitIndices {
+            let lower = max(0, hitIndex - radius)
+            let upper = min(textStorage.length - 1, hitIndex + radius)
+            guard lower <= upper else { continue }
+            for index in lower...upper where sourceRevealAttributeMatches(
+                at: index,
+                in: textStorage,
+                includeInline: includeInline,
+                includeBlock: includeBlock
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func sourceRevealAttributeMatches(
+        at index: Int,
+        in textStorage: NSTextStorage,
+        includeInline: Bool,
+        includeBlock: Bool
+    ) -> Bool {
+        guard index >= 0, index < textStorage.length else { return false }
+        if includeBlock {
+            if textStorage.attribute(.markdownCodeBlock, at: index, effectiveRange: nil) != nil {
+                return true
+            }
+            if textStorage.attribute(.markdownSourcePreviewContainer, at: index, effectiveRange: nil) != nil {
+                return true
+            }
+            if textStorage.attribute(.markdownSourcePreviewLabel, at: index, effectiveRange: nil) != nil {
+                return true
+            }
+        }
+        if includeInline {
+            if textStorage.attribute(.wikiLinkID, at: index, effectiveRange: nil) != nil {
+                return true
+            }
+            if textStorage.attribute(.link, at: index, effectiveRange: nil) != nil {
+                return true
+            }
+            if let color = textStorage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor,
+               color.alphaComponent <= 0.01 {
+                return true
+            }
+            if let font = textStorage.attribute(.font, at: index, effectiveRange: nil) as? NSFont,
+               font.pointSize <= 0.5 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func sourceBlockClickContext(
         localPoint: CGPoint,
         visualPoint: CGPoint,
         containerPoint: CGPoint,
@@ -1023,6 +1377,15 @@ extension NativeTextView {
             return "\(range.location),\(range.length):text=\(textRect.map(formatSourceBlockDebugRect) ?? "nil")"
         }
         let suffix = ranges.count > summaries.count ? ",..." : ""
+        return "[" + summaries.joined(separator: ";") + suffix + "]"
+    }
+
+    private func sourceBlockRangeDebugSummary(_ candidates: [SourceBlockHitCandidate]) -> String {
+        if candidates.isEmpty { return "[]" }
+        let summaries = candidates.prefix(6).map { candidate in
+            "\(candidate.displayRange.location),\(candidate.displayRange.length):text=\(candidate.textRect.map(formatSourceBlockDebugRect) ?? "nil")"
+        }
+        let suffix = candidates.count > summaries.count ? ",..." : ""
         return "[" + summaries.joined(separator: ";") + suffix + "]"
     }
 
@@ -1242,9 +1605,10 @@ extension NativeTextView {
         for displayRange: NSRange,
         textContainer: NSTextContainer,
         bridge: LayoutBridge,
-        displayText: NSString
+        displayText: NSString,
+        cachedTextRect: CGRect? = nil
     ) -> CGRect? {
-        let textRect = sourceBlockTextRect(for: displayRange, using: bridge)
+        let textRect = cachedTextRect ?? sourceBlockTextRect(for: displayRange, using: bridge)
         var rect = textRect.flatMap { isUsableHitRect($0) ? $0 : nil }
             ?? viewRect(forCharacterRange: displayRange, using: bridge)
             ?? .zero
@@ -1282,9 +1646,10 @@ extension NativeTextView {
         for displayRange: NSRange,
         textContainer: NSTextContainer,
         bridge: LayoutBridge,
-        displayText: NSString
+        displayText: NSString,
+        cachedTextRect: CGRect? = nil
     ) -> CGRect? {
-        let textRect = sourceBlockTextRect(for: displayRange, using: bridge)
+        let textRect = cachedTextRect ?? sourceBlockTextRect(for: displayRange, using: bridge)
         var rect = textRect.flatMap { isUsableHitRect($0) ? $0 : nil }
             ?? viewRect(forCharacterRange: displayRange, using: bridge)
             ?? .zero

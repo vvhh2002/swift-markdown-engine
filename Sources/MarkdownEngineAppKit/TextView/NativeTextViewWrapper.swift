@@ -232,7 +232,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         if configuration.editingMode == .wysiwyg {
             context.coordinator.isProgrammaticEdit = true
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.setSelectedRangeIfNeeded(NSRange(location: 0, length: 0))
             context.coordinator.isProgrammaticEdit = false
             context.coordinator.selectionEntryOrigin = .programmatic
             textView.beginInitialWYSIWYGTopLock(
@@ -562,7 +562,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 )
             }
             context.coordinator.isProgrammaticEdit = true
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.setSelectedRangeIfNeeded(NSRange(location: 0, length: 0))
             context.coordinator.isProgrammaticEdit = false
             context.coordinator.selectionEntryOrigin = .programmatic
             context.coordinator.previousCaretLocation = 0
@@ -581,7 +581,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
            let displayState = context.coordinator.displayState {
             let topSelection = NSRange(location: 0, length: 0)
             context.coordinator.isProgrammaticEdit = true
-            textView.setSelectedRange(topSelection)
+            textView.setSelectedRangeIfNeeded(topSelection)
             context.coordinator.isProgrammaticEdit = false
             context.coordinator.selectionEntryOrigin = .programmatic
             context.coordinator.previousCaretLocation = 0
@@ -610,7 +610,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 length: min(max(0, displaySelection.length), max(0, displayLength - location))
             )
             context.coordinator.isProgrammaticEdit = true
-            textView.setSelectedRange(safeSelection)
+            textView.setSelectedRangeIfNeeded(safeSelection)
             context.coordinator.isProgrammaticEdit = false
             context.coordinator.syncEditorSession(
                 storageText: displayState.storage,
@@ -622,7 +622,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             let displayLength = (textView.string as NSString).length
             context.coordinator.isProgrammaticEdit = true
             textView.window?.makeFirstResponder(textView)
-            textView.setSelectedRange(NSRange(location: displayLength, length: 0))
+            textView.setSelectedRangeIfNeeded(NSRange(location: displayLength, length: 0))
             context.coordinator.isProgrammaticEdit = false
         }
         if let tv = nsView.documentView as? NativeTextView {

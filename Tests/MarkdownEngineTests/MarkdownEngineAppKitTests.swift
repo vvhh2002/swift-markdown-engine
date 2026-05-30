@@ -7,7 +7,12 @@ import MarkdownEngineCore
 import MarkdownEngineDiagrams
 @testable import MarkdownEngineAppKit
 
-@Suite("MarkdownEngineAppKit")
+@MainActor
+// Keep TextKit2 windows alive across direct-pointer tests; releasing synthetic
+// event windows mid-run can crash the Swift Testing helper on macOS.
+private var retainedDirectPointerTestWindows: [NSWindow] = []
+
+@Suite("MarkdownEngineAppKit", .serialized)
 struct MarkdownEngineAppKitTests {
     @Test func appKitStyleApplierMapsSemanticPlanToAttributes() {
         let baseFont = NSFont.systemFont(ofSize: 14)
@@ -847,6 +852,217 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPlainWysiwygMouseDownUsesDirectSelection() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            textView.directPointerSelectionSession = nil
+            window.makeFirstResponder(nil)
+            retainedDirectPointerTestWindows.append(window)
+        }
+        window.contentView = scrollView
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let targetRange = text.range(of: "Line 020")
+        #expect(targetRange.location != NSNotFound)
+        let line = try #require(bridge.lineFragments(for: targetRange).first)
+        let viewPoint = NSPoint(
+            x: line.usedRect.minX + textView.textContainerOrigin.x + 24,
+            y: line.usedRect.midY + textView.textContainerOrigin.y
+        )
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(viewPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        let context = try #require(textView.makePointerTextHitContext(event: event))
+        let outcome = textView.performDirectPointerSelectionIfEligible(
+            event: event,
+            context: context,
+            sourcePasteCooldownMS: nil,
+            clickScrollOrigin: nil,
+            clickStartScreenLocation: nil
+        )
+
+        #expect(outcome == "directSelection")
+        #expect(textView.lastPointerMouseDownPathDecision == .directSelection)
+        #expect(textView.selectedRange().location >= targetRange.location)
+        #expect(textView.selectedRange().location <= NSMaxRange(targetRange))
+        #expect(textView.directPointerSelectionSession != nil)
+
+        let mouseUp = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: event.locationInWindow,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 0
+        ))
+        textView.mouseUp(with: mouseUp)
+        #expect(textView.directPointerSelectionSession == nil)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygDirectDragExtendsSelection() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            textView.directPointerSelectionSession = nil
+            window.makeFirstResponder(nil)
+            retainedDirectPointerTestWindows.append(window)
+        }
+        window.contentView = scrollView
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+
+        let startRange = text.range(of: "Line 010")
+        let endRange = text.range(of: "Line 014")
+        #expect(startRange.location != NSNotFound)
+        #expect(endRange.location != NSNotFound)
+        let startLine = try #require(bridge.lineFragments(for: startRange).first)
+        let endLine = try #require(bridge.lineFragments(for: endRange).first)
+        let startPoint = NSPoint(
+            x: startLine.usedRect.minX + textView.textContainerOrigin.x + 24,
+            y: startLine.usedRect.midY + textView.textContainerOrigin.y
+        )
+        let endPoint = NSPoint(
+            x: endLine.usedRect.minX + textView.textContainerOrigin.x + 24,
+            y: endLine.usedRect.midY + textView.textContainerOrigin.y
+        )
+        let mouseDown = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(startPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let startContext = try #require(textView.makePointerTextHitContext(event: mouseDown))
+        let startIndex = try #require(textView.pointerStaticClickInsertionIndex(in: startContext))
+        textView.directPointerSelectionSession = NativeTextView.DirectPointerSelectionSession(
+            anchorLocation: startIndex,
+            startWindowPoint: mouseDown.locationInWindow,
+            startScreenLocation: NSPoint(x: 0, y: 0),
+            scrollOrigin: nil,
+            lastSelection: NSRange(location: startIndex, length: 0)
+        )
+        let mouseDragged = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: textView.convert(endPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        textView.mouseDragged(with: mouseDragged)
+
+        #expect(textView.lastPointerMouseDownPathDecision == .directDragSelection)
+        #expect(textView.selectedRange().length > 0)
+        #expect(textView.selectedRange().location >= startRange.location)
+        #expect(NSMaxRange(textView.selectedRange()) <= NSMaxRange(endRange) + 2)
+
+        let mouseUp = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: mouseDragged.locationInWindow,
+            modifierFlags: [],
+            timestamp: 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0
+        ))
+        textView.mouseUp(with: mouseUp)
+        #expect(textView.directPointerSelectionSession == nil)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygMarkedTextFallsBackFromDirectSelection() throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let text = fixture.text as NSString
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            textView.directPointerSelectionSession = nil
+            window.makeFirstResponder(nil)
+            retainedDirectPointerTestWindows.append(window)
+        }
+        window.contentView = scrollView
+        textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        textView.installSyntheticMarkedTextRange(NSRange(location: 0, length: 1))
+        defer { textView.clearSyntheticMarkedTextRange() }
+
+        let targetRange = text.range(of: "Line 020")
+        #expect(targetRange.location != NSNotFound)
+        let line = try #require(bridge.lineFragments(for: targetRange).first)
+        let viewPoint = NSPoint(
+            x: line.usedRect.minX + textView.textContainerOrigin.x + 24,
+            y: line.usedRect.midY + textView.textContainerOrigin.y
+        )
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: textView.convert(viewPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let context = try #require(textView.makePointerTextHitContext(event: event))
+
+        let fallbackReason = textView.directPointerSelectionFallbackReason(
+            event: event,
+            context: context,
+            sourcePasteCooldownMS: nil
+        )
+
+        #expect(fallbackReason == "hasMarkedText")
+    }
+
+    @MainActor
     @Test func appKitSourceBlockTrailingBlankDetectionUsesVisibleContentBottom() throws {
         let fixture = try makeCaretRevealFixture()
         let scrollView = fixture.scrollView
@@ -1505,6 +1721,29 @@ struct MarkdownEngineAppKitTests {
 
         #expect(!didScroll)
         #expect(abs(scrollView.contentView.bounds.origin.y - centeredY) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitNativeTextViewMinimalTypingRevealSkipsVisibleCaretWorkItem() throws {
+        let fixture = try makeCaretRevealFixture()
+        let textView = fixture.textView
+        let text = fixture.text
+
+        let selectedRange = (text as NSString).range(of: "Line 040")
+        #expect(selectedRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(selectedRange), length: 0))
+        #expect(textView.centerSelectionInVisibleRect(reason: "unit-test-center-first"))
+
+        let generationBefore = textView.pendingCaretRevealGeneration
+        textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "textDidChange")
+
+        #expect(textView.pendingCaretRevealWorkItem == nil)
+        #expect(textView.pendingCaretRevealGeneration == generationBefore)
+
+        textView.scheduleMinimalRevealSelectionInVisibleRect(reason: "unit-test-minimal-visible")
+        #expect(textView.pendingCaretRevealWorkItem != nil)
+        textView.pendingCaretRevealWorkItem?.cancel()
+        textView.pendingCaretRevealWorkItem = nil
     }
 
     @MainActor
@@ -3436,6 +3675,168 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitRepeatedNaturalWysiwygSelectionSkipsDuplicateDerivedWork() throws {
+        var storageText = "Before\n\nPlain paragraph\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let paragraphRange = (state.display as NSString).range(of: "Plain")
+        try #require(paragraphRange.location != NSNotFound)
+        let selection = NSRange(location: paragraphRange.location + 2, length: 0)
+        textView.setSelectedRange(selection)
+
+        coordinator.selectionEntryOrigin = .pointer
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        let generationAfterFirstSelection = coordinator.selectionDerivedWorkGeneration
+
+        coordinator.selectionStateRevision &+= 1
+        coordinator.lastSelectionFastPathKey = nil
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.selectionDerivedWorkGeneration == generationAfterFirstSelection)
+        #expect(coordinator.previousCaretLocation == selection.location)
+    }
+
+    @MainActor
+    @Test func appKitRepeatedPendingEditSelectionSkipsDuplicateDerivedWork() throws {
+        var storageText = "Before\n\nPlain paragraph\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let paragraphRange = (state.display as NSString).range(of: "Plain")
+        try #require(paragraphRange.location != NSNotFound)
+        let selection = NSRange(location: paragraphRange.location + 4, length: 0)
+        textView.setSelectedRange(selection)
+
+        coordinator.selectionEntryOrigin = .keyboard
+        coordinator.pendingEditedRange = NSRange(location: selection.location, length: 1)
+        coordinator.inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        let generationAfterFirstSelection = coordinator.selectionDerivedWorkGeneration
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.selectionDerivedWorkGeneration == generationAfterFirstSelection)
+        #expect(coordinator.previousCaretLocation == selection.location)
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextSelectionRecordsGuardAndSkipsDerivedWork() throws {
+        var storageText = "Before\n\nPlain paragraph\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = SelectionGuardTextView()
+        textView.string = state.display
+        let paragraphRange = (state.display as NSString).range(of: "Plain")
+        try #require(paragraphRange.location != NSNotFound)
+        let selection = NSRange(location: paragraphRange.location + 2, length: 0)
+        textView.setSelectedRange(selection)
+        textView.forcedHasMarkedText = true
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.lastSelectionFastPathGuardReason == .hasMarkedText)
+        #expect(coordinator.selectionDerivedWorkGeneration == 0)
+        #expect(coordinator.previousCaretLocation == selection.location)
+    }
+
+    @MainActor
+    @Test func appKitProgrammaticSelectionRecordsGuardAndSkipsDerivedWork() throws {
+        var storageText = "Before\n\nPlain paragraph\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = SelectionGuardTextView()
+        textView.string = state.display
+        let selection = NSRange(location: 3, length: 0)
+        textView.setSelectedRange(selection)
+        coordinator.isProgrammaticEdit = true
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.lastSelectionFastPathGuardReason == .programmatic)
+        #expect(coordinator.selectionDerivedWorkGeneration == 0)
+        #expect(coordinator.previousCaretLocation == selection.location)
+    }
+
+    @MainActor
+    @Test func appKitInvalidSelectionRecordsGuardAndSkipsDerivedWork() throws {
+        var storageText = "Before\n\nPlain paragraph\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = SelectionGuardTextView()
+        textView.string = state.display
+        textView.forcedSelectedRange = NSRange(location: NSNotFound, length: 0)
+
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(coordinator.lastSelectionFastPathGuardReason == .invalidSelection)
+        #expect(coordinator.selectionDerivedWorkGeneration == 0)
+        #expect(coordinator.previousCaretLocation == nil)
+    }
+
+    @MainActor
     @Test func appKitHeadingRangeSelectionIncludesRevealedSourceMarker() throws {
         var storageText = "# Markdown For Typora\n\nBody"
         var isWikiLinkActive = false
@@ -4607,6 +5008,140 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPointerMouseDownDefersSourceBlockRefresh() throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+        coordinator.selectionEntryOrigin = .pointer
+
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.string = activeState.display
+        let afterRange = (activeState.display as NSString).range(of: "After code block")
+        try #require(afterRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: afterRange.location, length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        textView.isHandlingPointerMouseDown = true
+
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+
+        #expect(coordinator.lastPointerSourceBlockRefreshDecision == .deferUntilMouseDownEnd)
+        #expect(coordinator.pendingPointerSourceBlockRefresh != nil)
+        #expect(textView.string == activeState.display)
+        #expect(coordinator.displayState?.activeTokenIndices == [codeIndex])
+    }
+
+    @MainActor
+    @Test func appKitPointerMouseDownEndAppliesDeferredSourceBlockRefresh() async throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: [codeIndex]
+        )
+        let collapsedState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = [codeIndex]
+        coordinator.lastSyncedText = storageText
+        coordinator.selectionEntryOrigin = .pointer
+
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.string = activeState.display
+        let afterRange = (activeState.display as NSString).range(of: "After code block")
+        try #require(afterRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: afterRange.location, length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        textView.isHandlingPointerMouseDown = true
+
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+        textView.isHandlingPointerMouseDown = false
+        coordinator.pointerMouseDownDidEnd(textView: textView)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        #expect(coordinator.pendingPointerSourceBlockRefresh == nil)
+        #expect(coordinator.displayState?.activeTokenIndices.isEmpty == true)
+        #expect(textView.string == collapsedState.display)
+    }
+
+    @MainActor
+    @Test func appKitPointerSelectionNearVisibleSourceBlockSkipsStickyCollapse() throws {
+        var storageText = "Before code block\n\n```swift\nlet sample = \"code block\"\nprint(sample)\n```\n\nAfter code block"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let tokens = MarkdownTokenizer.parseTokens(in: storageText)
+        let codeIndex = try #require(tokens.firstIndex { $0.kind == .codeBlock })
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealTokenIndices: [codeIndex]
+        )
+        coordinator.displayState = activeState
+        coordinator.activeTokenIndices = []
+        coordinator.lastSyncedText = storageText
+        coordinator.selectionEntryOrigin = .pointer
+
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.string = activeState.display
+        let displayRange = try #require(activeState.mergedDisplayRange(intersectingStorageRange: tokens[codeIndex].range))
+        let trailingBoundary = min((activeState.display as NSString).length, NSMaxRange(displayRange) + 1)
+        textView.setSelectedRange(NSRange(location: trailingBoundary, length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+
+        coordinator.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+        )
+
+        #expect(coordinator.lastPointerSourceBlockRefreshDecision == .skipStickySameBlock)
+        #expect(coordinator.pendingPointerSourceBlockRefresh == nil)
+        #expect(textView.string == activeState.display)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices == [codeIndex])
+    }
+
+    @MainActor
     @Test func appKitWysiwygProgrammaticSelectionRestoreDoesNotPublishOrRestyle() throws {
         var storageText = """
         Before
@@ -5657,6 +6192,19 @@ private final class TrackingTextView: NSTextView {
 
     override func scrollRangeToVisible(_ range: NSRange) {
         scrolledRange = range
+    }
+}
+
+private final class SelectionGuardTextView: NSTextView {
+    var forcedHasMarkedText = false
+    var forcedSelectedRange: NSRange?
+
+    override func hasMarkedText() -> Bool {
+        forcedHasMarkedText || super.hasMarkedText()
+    }
+
+    override func selectedRange() -> NSRange {
+        forcedSelectedRange ?? super.selectedRange()
     }
 }
 
