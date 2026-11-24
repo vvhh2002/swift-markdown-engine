@@ -41,9 +41,19 @@ struct MarkdownEngineCoreTests {
             packageRoot.appendingPathComponent("Sources/MarkdownEngineAppKit"),
             packageRoot.appendingPathComponent("Sources/MarkdownEngineUIKit")
         ]
+        // Paths are relative to the platform root, so a same-named file elsewhere
+        // cannot slip past the allow list.
         let allowedFiles: Set<String> = [
-            "AppKitRenderAdapter.swift",
+            "Styling/AppKitRenderAdapter.swift",
             "UIKitRenderAdapter.swift"
+        ]
+        // The plain typing batch shows a keystroke immediately and hands the edit to the
+        // editor session once typing settles. It is the only other place that may write
+        // the storage: one call site, and only while the session sync exists alongside it.
+        let narrowExemptions: [String: [String: (maxOccurrences: Int, evidence: String)]] = [
+            "TextView/Coordinator/PlainTypingBatch.swift": [
+                "textStorage?.replaceCharacters": (1, "editorSession.applyPrecomputedTextEdit(")
+            ]
         ]
         let forbiddenPatterns = [
             "textStorage?.replaceCharacters",
@@ -70,12 +80,19 @@ struct MarkdownEngineCoreTests {
                 includingPropertiesForKeys: nil
             )
             while let fileURL = enumerator?.nextObject() as? URL {
+                let relativePath = String(fileURL.path.dropFirst(root.path.count + 1))
                 guard fileURL.pathExtension == "swift",
-                      !allowedFiles.contains(fileURL.lastPathComponent) else { continue }
+                      !allowedFiles.contains(relativePath) else { continue }
                 let contents = try String(contentsOf: fileURL, encoding: .utf8)
-                let matches = forbiddenPatterns.filter { contents.contains($0) }
+                let exemptions = narrowExemptions[relativePath] ?? [:]
+                let matches = forbiddenPatterns.filter { pattern in
+                    let occurrences = contents.components(separatedBy: pattern).count - 1
+                    guard occurrences > 0 else { return false }
+                    guard let rule = exemptions[pattern] else { return true }
+                    return occurrences > rule.maxOccurrences || !contents.contains(rule.evidence)
+                }
                 if !matches.isEmpty {
-                    offendingFiles.append("\(fileURL.lastPathComponent): \(matches.joined(separator: ", "))")
+                    offendingFiles.append("\(relativePath): \(matches.joined(separator: ", "))")
                 }
             }
         }
@@ -1689,7 +1706,8 @@ struct MarkdownEngineCoreTests {
         let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
         let plans = MarkdownStylePlanner.makePlan(
             document: document,
-            activeTokenIndices: activeIndices
+            activeTokenIndices: activeIndices,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
         let nsText = text as NSString
         let quoteRange = nsText.range(of: "> Quote")
@@ -2447,7 +2465,7 @@ struct MarkdownEngineCoreTests {
         let state = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
         let display = state.display as NSString
         let codeRange = display.range(of: "// Some comments\nline 1 of code\nline 2 of code")
-        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+        let plans = MarkdownStylePlanner.makePlan(displayState: state, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(token.markerRanges.count == 3)
         #expect(codeNode.markerRanges.count == 3)
@@ -2465,7 +2483,7 @@ struct MarkdownEngineCoreTests {
             from: "# Title\n\n**bold** and [site](https://example.com)",
             mode: .wysiwyg
         )
-        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+        let plans = MarkdownStylePlanner.makePlan(displayState: state, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 5)
@@ -2488,7 +2506,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func stylePlannerEmitsBlockQuoteParagraphAndMarkerStyles() {
         let text = "> Quote"
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 7)
@@ -2539,7 +2557,7 @@ struct MarkdownEngineCoreTests {
 
         [id]: https://octodex.github.com/images/dojocat.jpg "The Dojocat"
         """
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let imageStyles = plans.flatMap(\.styles).compactMap { style -> MarkdownImageRequest? in
             if case .imageAttachment(.markdownImage(let request)) = style {
                 return request
@@ -2609,7 +2627,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func stylePlannerEmitsUnderscoreEmphasisAndStrikethroughStyles() {
         let text = "__bold__ _italic_ ***both*** ~~strike~~"
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 2, length: 4)
@@ -2636,7 +2654,8 @@ struct MarkdownEngineCoreTests {
         let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
         let plans = MarkdownStylePlanner.makePlan(
             document: document,
-            activeTokenIndices: activeIndices
+            activeTokenIndices: activeIndices,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
 
         let markerRanges = [
@@ -2659,7 +2678,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func stylePlannerEmitsRegularListParagraphAndMarkerStyles() {
         let text = "+ Parent\n  * Child\n57. Offset"
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 8)
@@ -2692,7 +2711,7 @@ struct MarkdownEngineCoreTests {
 
     @Test func stylePlannerEmitsHorizontalRuleStyleAtDocumentStart() {
         let text = "---\nBody"
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 0, length: 3)
@@ -2708,7 +2727,8 @@ struct MarkdownEngineCoreTests {
         let ruleIndex = try #require(document.tokens.firstIndex { $0.kind == .horizontalRule })
         let plans = MarkdownStylePlanner.makePlan(
             document: document,
-            activeTokenIndices: [ruleIndex]
+            activeTokenIndices: [ruleIndex],
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
 
         #expect(!plans.contains {
@@ -2743,7 +2763,8 @@ struct MarkdownEngineCoreTests {
         let activeIndices = Set(document.tokens.indices.filter { activeKinds.contains(document.tokens[$0].kind) })
         let plans = MarkdownStylePlanner.makePlan(
             document: document,
-            activeTokenIndices: activeIndices
+            activeTokenIndices: activeIndices,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
         let nsText = text as NSString
         let headingRange = nsText.range(of: "# Title")
@@ -2797,7 +2818,7 @@ struct MarkdownEngineCoreTests {
             from: "See [^note].\n\n[^note]: Body",
             mode: .wysiwyg
         )
-        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+        let plans = MarkdownStylePlanner.makePlan(displayState: state, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(plans.contains {
             $0.range == NSRange(location: 4, length: 4)
@@ -2817,7 +2838,7 @@ struct MarkdownEngineCoreTests {
             from: "| Name | Count |\n| :--- | ----: |\n| A | 1 |",
             mode: .wysiwyg
         )
-        let plans = MarkdownStylePlanner.makePlan(displayState: state)
+        let plans = MarkdownStylePlanner.makePlan(displayState: state, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(state.display == "\tName\tCount\n\tA\t1")
         #expect(plans.flatMap(\.styles).contains(.table(.columnLayout(columns: [
@@ -3634,6 +3655,7 @@ struct MarkdownEngineCoreTests {
 
         let plans = MarkdownStylePlanner.makePlan(
             displayState: state,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             wikiLinkIDProvider: { range in
                 range == NSRange(location: 0, length: 4) ? "node-id" : nil
             }
@@ -3692,14 +3714,54 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownListRules.indentLevel(from: "\t  ") == 2)
         #expect(MarkdownListRules.listContinuationPrefix(for: "\t1. item") == "\t2. ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "  • item") == "  • ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "- item") == "  • ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "+ item") == "  • ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "  * item") == "  • ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "  ◦ item") == "  • ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "    ▪ item") == "    • ")
+        // A continued bullet keeps its own marker and indentation, so the source stays a
+        // CommonMark list and the new item is a sibling rather than a nested one.
+        #expect(MarkdownListRules.listContinuationPrefix(for: "- item") == "- ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "+ item") == "+ ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "  * item") == "  * ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "  ◦ item") == "  - ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "    ▪ item") == "    - ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "57. foo") == "58. ")
-        #expect(MarkdownListRules.listContinuationPrefix(for: "- [x] item") == "  - [ ] ")
+        #expect(MarkdownListRules.listContinuationPrefix(for: "- [x] item") == "- [ ] ")
         #expect(MarkdownListRules.listContinuationPrefix(for: "3. [ ] item") == "4. [ ] ")
+    }
+
+    @Test func listItemStartBackspaceOutdentsOrUnlists() {
+        func edit(_ text: String, caret: Int) -> MarkdownTextEdit? {
+            MarkdownTypingRules.listItemStartBackspaceEdit(
+                for: text,
+                selectedRange: NSRange(location: caret, length: 0)
+            )
+        }
+        func applying(_ text: String, caret: Int) -> String? {
+            edit(text, caret: caret).map { change in
+                (text as NSString).replacingCharacters(in: change.range, with: change.replacement)
+            }
+        }
+
+        // Top-level items drop the whole marker; it is never edited character by character.
+        #expect(applying("- first\n- second", caret: 10) == "- first\nsecond")
+        #expect(edit("- first\n- second", caret: 10)?.selectedRange == NSRange(location: 8, length: 0))
+        #expect(applying("1. one\n2. two", caret: 10) == "1. one\ntwo")
+        #expect(applying("- [ ] todo", caret: 6) == "todo")
+        #expect(applying("* a\n* b", caret: 6) == "* a\nb")
+
+        // Nested items outdent one level at a time.
+        #expect(applying("- parent\n  - child", caret: 13) == "- parent\n- child")
+        #expect(edit("- parent\n  - child", caret: 13)?.selectedRange == NSRange(location: 11, length: 0))
+        #expect(applying("- parent\n    - child", caret: 15) == "- parent\n  - child")
+        #expect(applying("- parent\n\t- child", caret: 12) == "- parent\n- child")
+
+        // Anywhere else the caret keeps the plain Backspace behaviour.
+        #expect(edit("- first\n- second", caret: 11) == nil)   // inside the text
+        #expect(edit("- first\n- second", caret: 9) == nil)    // between marker and text
+        #expect(edit("plain paragraph", caret: 6) == nil)
+        #expect(edit("- first\n- second", caret: 0) == nil)
+        #expect(edit("```\n- not a list inside code\n```\n", caret: 19) == nil)
+        #expect(MarkdownTypingRules.listItemStartBackspaceEdit(
+            for: "- first\n- second",
+            selectedRange: NSRange(location: 10, length: 2)
+        ) == nil)
     }
 
     @Test func typingRulesMirrorSharedMarkdownShortcuts() throws {
@@ -3723,35 +3785,20 @@ struct MarkdownEngineCoreTests {
             selectedRange: NSRange(location: 2, length: 0)
         ))
 
-        #expect(try #require(MarkdownTypingRules.edit(
-            for: "-",
-            affectedRange: NSRange(location: 1, length: 0),
+        // A space after a lone marker at the line start is left as typed: "- " already is
+        // the Markdown marker, and "\t• " would read as an indented code block elsewhere.
+        for marker in ["-", "+", "*"] {
+            #expect(MarkdownTypingRules.edit(
+                for: marker,
+                affectedRange: NSRange(location: 1, length: 0),
+                replacement: " "
+            ) == nil)
+        }
+        #expect(MarkdownTypingRules.edit(
+            for: "1.",
+            affectedRange: NSRange(location: 2, length: 0),
             replacement: " "
-        )) == MarkdownTextEdit(
-            range: NSRange(location: 0, length: 1),
-            replacement: "\t• ",
-            selectedRange: NSRange(location: 3, length: 0)
-        ))
-
-        #expect(try #require(MarkdownTypingRules.edit(
-            for: "+",
-            affectedRange: NSRange(location: 1, length: 0),
-            replacement: " "
-        )) == MarkdownTextEdit(
-            range: NSRange(location: 0, length: 1),
-            replacement: "\t• ",
-            selectedRange: NSRange(location: 3, length: 0)
-        ))
-
-        #expect(try #require(MarkdownTypingRules.edit(
-            for: "*",
-            affectedRange: NSRange(location: 1, length: 0),
-            replacement: " "
-        )) == MarkdownTextEdit(
-            range: NSRange(location: 0, length: 1),
-            replacement: "\t• ",
-            selectedRange: NSRange(location: 3, length: 0)
-        ))
+        ) == nil)
 
         #expect(try #require(MarkdownTypingRules.edit(
             for: "```swift",
@@ -3769,8 +3816,8 @@ struct MarkdownEngineCoreTests {
             replacement: "\n"
         )) == MarkdownTextEdit(
             range: NSRange(location: 10, length: 0),
-            replacement: "\n  - [ ] ",
-            selectedRange: NSRange(location: 19, length: 0)
+            replacement: "\n- [ ] ",
+            selectedRange: NSRange(location: 17, length: 0)
         ))
 
         #expect(try #require(MarkdownTypingRules.edit(
@@ -4342,6 +4389,7 @@ struct MarkdownEngineCoreTests {
         """
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             wikiLinkResolver: resolver,
             syntaxHighlighter: highlighter
         )
@@ -4380,7 +4428,7 @@ struct MarkdownEngineCoreTests {
         """
         let tokens = MarkdownTokenizer.parseTokens(in: text)
         let token = try #require(tokens.first { $0.kind == .mermaidBlock })
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let allStyles = plans.flatMap(\.styles)
 
         #expect(MarkdownTokenizer.extractLanguage(from: token, in: text) == "mermaid")
@@ -4395,7 +4443,8 @@ struct MarkdownEngineCoreTests {
         let activePlans = MarkdownStylePlanner.makePlan(
             text: text,
             activeTokenIndices: [try #require(tokens.firstIndex(of: token))],
-            tokens: tokens
+            tokens: tokens,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
         let activeStyles = activePlans.flatMap(\.styles)
         #expect(activeStyles.contains(.codeBlockBackground))
@@ -4416,7 +4465,7 @@ struct MarkdownEngineCoreTests {
 
         [^note]: Footnote body
         """
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let allStyles = plans.flatMap(\.styles)
 
         #expect(allStyles.contains(.table(.table)))
@@ -4441,6 +4490,8 @@ struct MarkdownEngineCoreTests {
 
     @Test func stylingPerformancePolicySkipsExpensiveSyntaxHighlighting() {
         var configuration = MarkdownCoreConfiguration.default
+        // The default is source mode, which plans no styles at all.
+        configuration.editingMode = .wysiwyg
         configuration.performance.maxHighlightedCodeBlockLength = 4
         let highlighter = CountingSyntaxHighlighter()
         let text = """
@@ -4533,7 +4584,7 @@ struct MarkdownEngineCoreTests {
             from: "# Title\n\n**bold** and [site](https://example.com)",
             mode: .wysiwyg
         )
-        let plan = EditorRenderPipeline.makePlan(displayState: state)
+        let plan = EditorRenderPipeline.makePlan(displayState: state, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let nsDisplay = state.display as NSString
         let boldRange = nsDisplay.range(of: "bold")
         let linkRange = nsDisplay.range(of: "site")
@@ -4633,6 +4684,7 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
             scopedRanges: [scopedRange],
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             syntaxHighlighter: highlighter
         )
         let allStyles = plans.flatMap(\.styles)
@@ -4661,6 +4713,7 @@ struct MarkdownEngineCoreTests {
             activeTokenIndices: [codeIndex],
             tokens: tokens,
             scopedRanges: [scopedRange],
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
             syntaxHighlighter: highlighter
         )
         let allStyles = plans.flatMap(\.styles)
@@ -4678,7 +4731,8 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
             activeTokenIndices: [linkIndex],
-            tokens: tokens
+            tokens: tokens,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
         let allStyles = plans.flatMap(\.styles)
 
@@ -4707,7 +4761,8 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
             activeTokenIndices: [linkIndex, footnoteReferenceIndex],
-            tokens: tokens
+            tokens: tokens,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
 
         #expect(plans.contains {
@@ -4756,7 +4811,8 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
             activeTokenIndices: [inlineCodeIndex, mermaidIndex],
-            tokens: tokens
+            tokens: tokens,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
 
         #expect(plans.contains {
@@ -4826,7 +4882,8 @@ struct MarkdownEngineCoreTests {
         let plans = MarkdownStylePlanner.makePlan(
             text: text,
             activeTokenIndices: [imageIndex, embedIndex, inlineLatexIndex, blockLatexIndex],
-            tokens: tokens
+            tokens: tokens,
+        configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
         let allStyles = plans.flatMap(\.styles)
 

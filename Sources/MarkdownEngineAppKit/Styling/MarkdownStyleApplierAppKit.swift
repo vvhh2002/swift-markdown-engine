@@ -105,7 +105,14 @@ public enum MarkdownStyleApplierAppKit {
                 if let url {
                     attrs[.link] = url
                     attrs[.foregroundColor] = configuration.theme.link
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    if MarkdownStylePlanner.isFootnoteLink(url) {
+                        // A footnote marker reads as a raised label, not as an underlined
+                        // link glued to the word before it.
+                        attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
+                        attrs[.baselineOffset] = baseFont.pointSize * 0.34
+                    } else {
+                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    }
                 }
             case .wikiLink(let id, let exists, let active):
                 if let id {
@@ -164,6 +171,16 @@ public enum MarkdownStyleApplierAppKit {
                     attrs[.taskCheckbox] = checked
                     attrs[.foregroundColor] = NSColor.clear
                     attrs[.spellingState] = 0
+                    // The drawn box is wider than the single display glyph it replaces
+                    // and would sit flush against the label. Reserve the same breathing
+                    // room the source-mode styling gives task items. Revealed source
+                    // keeps its literal "[ ]" text, which is already wide enough.
+                    if range.length == 1 {
+                        attrs[.kern] = HeadingHelpers.checkboxExtraSpacing(
+                            font: baseFont,
+                            configuration: configuration.checkbox
+                        )
+                    }
                 }
                 if case .sourcePreviewLabel(let label) = role {
                     attrs[.markdownSourcePreviewLabel] = label

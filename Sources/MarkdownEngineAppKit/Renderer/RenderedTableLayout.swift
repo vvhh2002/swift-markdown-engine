@@ -130,8 +130,10 @@ struct RenderedTableLayoutRequest: Equatable {
             ?? coordinator?.configuration
             ?? (textView as? NativeTextView)?.configuration
             ?? .default
-        let resolvedFont = textView.font
-            ?? (textView as? NativeTextView)?.baseFont
+        // `textView.font` is the font at the caret (a heading font when the caret
+        // sits in a heading), so the editor's base font has to win.
+        let resolvedFont = (textView as? NativeTextView)?.baseFont
+            ?? textView.font
             ?? NSFont.systemFont(ofSize: 14)
 
         self.displayRange = displayRange
@@ -1020,8 +1022,10 @@ struct RenderedTableLayoutManager {
                   rowRect.height > 0 else {
                 return nil
             }
-            let resolvedFont = textView.font
-                ?? (textView as? NativeTextView)?.baseFont
+            // Keep in sync with RenderedTableLayoutRequest.init: never derive the
+            // table font from the caret's current font.
+            let resolvedFont = (textView as? NativeTextView)?.baseFont
+                ?? textView.font
                 ?? NSFont.systemFont(ofSize: 14)
             let effectiveRowRect = resolvedRowRect(CGRect(
                 x: rowRect.minX,

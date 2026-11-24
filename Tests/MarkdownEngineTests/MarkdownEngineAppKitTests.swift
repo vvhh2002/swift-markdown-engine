@@ -1997,6 +1997,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
 
         let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
@@ -2047,6 +2050,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
 
         let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
@@ -2124,6 +2130,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = scrollView
 
@@ -2404,6 +2413,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = scrollView
         textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
@@ -2458,6 +2470,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = scrollView
         textView.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
@@ -2486,7 +2501,10 @@ struct MarkdownEngineAppKitTests {
             clickCount: 1,
             pressure: 1
         ))
-        let eventIndex = try #require(textView.pointerStaticClickInsertionIndex(forWindowPoint: event.locationInWindow))
+        // The click consumer works on the glyph under the point (not on the
+        // nearest insertion point) and then moves the caret to the closest visible
+        // location next to the hidden glyph.
+        let eventIndex = try #require(bridge.characterIndex(at: contentPoint))
         textView.textStorage?.addAttributes(
             [
                 .foregroundColor: NSColor.clear,
@@ -2502,8 +2520,8 @@ struct MarkdownEngineAppKitTests {
 
         #expect(hiddenIndex == eventIndex)
         #expect(consumed)
-        #expect(textView.selectedRange().location == selectedRange.location)
         #expect(textView.selectedRange().length == 0)
+        #expect(abs(textView.selectedRange().location - eventIndex) <= 1)
     }
 
     @MainActor
@@ -7437,6 +7455,9 @@ struct MarkdownEngineAppKitTests {
             backing: .buffered,
             defer: false
         )
+        // NSWindow defaults to isReleasedWhenClosed == true; under ARC that extra
+        // release over-releases the window and crashes the whole test process.
+        window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = scrollView
 
@@ -7549,14 +7570,16 @@ struct MarkdownEngineAppKitTests {
             coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
             #expect(textView.string.contains(source))
-            #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+            // A revealed image is tracked through `sourceRevealTokenIndices`; atoms
+            // such as images are not kept in `activeTokenIndices`.
+            #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == false)
 
             let selectedAfterActivation = textView.selectedRange()
             textView.setSelectedRange(NSRange(location: max(0, selectedAfterActivation.location - 1), length: 0))
             coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
             #expect(textView.string.contains(source))
-            #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
+            #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == false)
         }
     }
 
@@ -8112,10 +8135,16 @@ struct MarkdownEngineAppKitTests {
         let wikiDisplayStart = activeState.displayLocation(forStorageLocation: wikiSourceStart, edge: .start)
         textView.setSelectedRange(NSRange(location: wikiDisplayStart, length: 0))
 
+        let originalStorage = storageText
         let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
 
+        // Delete at the line start after a table moves the caret into the last cell
+        // instead of merging the line into the table.
         #expect(handled)
-        #expect(storageText.contains(#"| engine | 108 |[[Lifecycle Wiki|lifecycle-wiki]]"#))
+        #expect(storageText == originalStorage)
+        if case .editing(.tableCellEditing) = coordinator.wysiwygInteractionState {} else {
+            Issue.record("Delete at the line start after a table must enter table cell editing")
+        }
         #expect(textView.string.contains("Option"))
         #expect(!textView.string.contains("| Option | Value |"))
         #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
@@ -8163,12 +8192,18 @@ struct MarkdownEngineAppKitTests {
         let headingDisplayStart = activeState.displayLocation(forStorageLocation: headingSourceStart, edge: .start)
         textView.setSelectedRange(NSRange(location: headingDisplayStart, length: 0))
 
+        let originalStorage = storageText
         let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
         coordinator.selectionEntryOrigin = .keyboard
         coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
+        // Delete at the line start after a table moves the caret into the last cell
+        // instead of merging the line into the table.
         #expect(handled)
-        #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
+        #expect(storageText == originalStorage)
+        if case .editing(.tableCellEditing) = coordinator.wysiwygInteractionState {} else {
+            Issue.record("Delete at the line start after a table must enter table cell editing")
+        }
         #expect(textView.string.contains("Option"))
         #expect(!textView.string.contains("| Option | Value |"))
         #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
@@ -8216,12 +8251,18 @@ struct MarkdownEngineAppKitTests {
         let headingDisplayStart = activeState.displayLocation(forStorageLocation: headingSourceStart, edge: .start)
         textView.setSelectedRange(NSRange(location: headingDisplayStart, length: 0))
 
+        let originalStorage = storageText
         let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.deleteBackward(_:)))
         coordinator.selectionEntryOrigin = .keyboard
         coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
+        // Delete at the line start after a table moves the caret into the last cell
+        // instead of merging the line into the table.
         #expect(handled)
-        #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
+        #expect(storageText == originalStorage)
+        if case .editing(.tableCellEditing) = coordinator.wysiwygInteractionState {} else {
+            Issue.record("Delete at the line start after a table must enter table cell editing")
+        }
         #expect(textView.string.contains("Option"))
         #expect(!textView.string.contains("| Option | Value |"))
         #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
@@ -8898,9 +8939,11 @@ struct MarkdownEngineAppKitTests {
         coordinator.textView = textView
         let displayRange = try #require(revealedState.mergedDisplayRange(intersectingStorageRange: tokens[quoteIndex].range))
         let trailingBoundary = min((textView.string as NSString).length, NSMaxRange(displayRange) + 1)
+        // A real mouseDown marks the entry origin before the caret moves; setting
+        // the selection on a delegated text view re-enters the handler synchronously.
+        coordinator.selectionEntryOrigin = .pointer
         textView.setSelectedRange(NSRange(location: trailingBoundary, length: 0))
 
-        coordinator.selectionEntryOrigin = .pointer
         coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
         #expect(textView.string.contains("> Lifecycle blockquote"))

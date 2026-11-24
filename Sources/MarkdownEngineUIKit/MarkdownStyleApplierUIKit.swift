@@ -14,6 +14,7 @@ public enum MarkdownStyleApplierUIKit {
         for plan in plans {
             let attrs = attributes(
                 for: plan.styles,
+                range: plan.range,
                 baseFont: baseFont,
                 codeFont: codeFont,
                 configuration: configuration,
@@ -32,8 +33,12 @@ public enum MarkdownStyleApplierUIKit {
         }
     }
 
+    /// - parameter range: Display range of the plan the styles belong to. Table
+    ///   row styles tag their row by this location; callers that only inspect
+    ///   style attributes may omit it.
     public static func attributes(
         for styles: [MarkdownStyleValue],
+        range: NSRange = NSRange(location: NSNotFound, length: 0),
         baseFont: UIFont,
         codeFont: UIFont,
         configuration: MarkdownEditorConfiguration,
@@ -55,7 +60,14 @@ public enum MarkdownStyleApplierUIKit {
                 if let url {
                     attrs[.link] = url
                     attrs[.foregroundColor] = configuration.theme.link
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    if MarkdownStylePlanner.isFootnoteLink(url) {
+                        // Keep in sync with the AppKit applier: footnote markers are
+                        // raised labels rather than underlined links.
+                        attrs[.font] = baseFont.withSize(max(1, baseFont.pointSize * 0.82))
+                        attrs[.baselineOffset] = baseFont.pointSize * 0.34
+                    } else {
+                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    }
                 }
             case .wikiLink(let id, let exists, let active):
                 if let id {

@@ -355,9 +355,18 @@ final class NativeTextView: NSTextView {
         let compositionReplacementRange = markedTextOriginalDisplayRange
         let committedMarkedRange = markedRange()
         clearSyntheticMarkedTextRange()
-        let effectiveRange = compositionReplacementRange
-            ?? sanitizedQueryRange(committedMarkedRange)
-            ?? effectiveInsertionRange(replacementRange)
+        let effectiveRange: NSRange
+        if isApplyingWYSIWYGMarkdownSourcePaste {
+            // A paste always targets the requested range. `markedRange()` reports a
+            // collapsed range at the end of the text when nothing is marked, which
+            // would otherwise move the paste to the end of the document.
+            effectiveRange = compositionReplacementRange
+                ?? effectiveInsertionRange(replacementRange)
+        } else {
+            effectiveRange = compositionReplacementRange
+                ?? sanitizedQueryRange(committedMarkedRange)
+                ?? effectiveInsertionRange(replacementRange)
+        }
         if wasCommittingMarkedText {
             super.unmarkText()
         }

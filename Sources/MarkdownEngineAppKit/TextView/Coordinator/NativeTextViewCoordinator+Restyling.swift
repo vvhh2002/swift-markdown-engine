@@ -1680,6 +1680,13 @@ extension NativeTextViewCoordinator {
         guard currentState.sourceRevealTokenIndices == plan.sourceRevealTokenIndices else {
             return false
         }
+        // The patch only swaps metadata; the display text was built from the
+        // current token sets. If the plan reveals different blocks (for example
+        // an active block is no longer active), the text has to be rebuilt.
+        guard currentState.activeTokenIndices.union(currentState.sourceRevealTokenIndices)
+                == plan.activeTokenIndices.union(plan.sourceRevealTokenIndices) else {
+            return false
+        }
 
         let changedRanges = currentState.sourceRevealRanges + plan.sourceRevealRanges
         for range in changedRanges where range.location != NSNotFound && range.length > 0 {

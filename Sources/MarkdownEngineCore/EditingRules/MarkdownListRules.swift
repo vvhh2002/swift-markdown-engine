@@ -47,12 +47,12 @@ public enum MarkdownListRules {
                 : "\(whitespace)\(nextNumber). "
         }
 
-        let bulletChar = hasCheckbox
-            ? trimmedMarker.first { "-+*•".contains($0) } ?? "-"
-            : "•"
-        let prefixIndent = whitespace.isEmpty ? "  " : whitespace
+        // Keep the item's own bullet character and indentation: the Markdown source stays a
+        // CommonMark list, and a continued item is a sibling of the one it follows.
+        // Nested display glyphs that only exist in rich text fall back to "-".
+        let bulletChar = trimmedMarker.first { "-+*•".contains($0) } ?? "-"
         return hasCheckbox
-            ? "\(prefixIndent)\(bulletChar) [ ] "
-            : "\(prefixIndent)\(bulletChar) "
+            ? "\(whitespace)\(bulletChar) [ ] "
+            : "\(whitespace)\(bulletChar) "
     }
 }

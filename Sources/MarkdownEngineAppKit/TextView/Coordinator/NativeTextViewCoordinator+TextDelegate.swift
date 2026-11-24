@@ -2813,7 +2813,14 @@ extension NativeTextViewCoordinator {
                 )
                 markInputPhase("typingRules")
             } else {
-                typingRuleEdit = nil
+                // The block boundary rule keys off the caret position, not the typed
+                // character, so it still has to run for plain characters.
+                typingRuleEdit = MarkdownTypingRules.blockBoundaryEdit(
+                    for: sourceText,
+                    affectedRange: storageRange,
+                    replacement: replacement,
+                    markup: parsed.markup
+                )
                 markInputPhase("typingRulesSkipped")
             }
             if let edit = typingRuleEdit {
@@ -2857,7 +2864,12 @@ extension NativeTextViewCoordinator {
                 configuration: configuration.coreConfiguration,
                 horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
             )
-            : nil
+            : MarkdownTypingRules.blockBoundaryEdit(
+                for: sourceText,
+                affectedRange: affectedCharRange,
+                replacement: sourceReplacement,
+                markup: parsed.markup
+            )
         if let edit = sourceTypingRuleEdit {
             _ = applySourceTextEdit(
                 edit,
@@ -4161,6 +4173,27 @@ extension NativeTextViewCoordinator {
                     affectedCharRange: affectedDisplayRange,
                     replacementString: nil
                 ) {
+                    return true
+                }
+                // Backspace at the start of a list item's text outdents or unlists it
+                // instead of deleting the marker one character at a time.
+                if let storageText = displayState?.storage,
+                   let listEdit = MarkdownTypingRules.listItemStartBackspaceEdit(
+                       for: storageText,
+                       selectedRange: storageSelectionRange(forDisplaySelection: displaySelection),
+                       configuration: configuration.coreConfiguration
+                   ) {
+                    _ = applyWYSIWYGStorageEdit(
+                        listEdit,
+                        to: textView,
+                        checksShouldChange: false,
+                        reassertSelectionAsync: true,
+                        preservesTouchedSourceReveal: shouldPreserveTouchedSourceReveal(
+                            for: affectedDisplayRange,
+                            displayText: textView.string
+                        ),
+                        suppressesTransientTypingReveal: true
+                    )
                     return true
                 }
                 if let edit = wysiwygLineStartBackspaceEdit(

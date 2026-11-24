@@ -825,25 +825,19 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                     length: lineFragment.characterRange.length
                 )
 
-                if continuousBackground {
-                    let extendedRect = continuousCodeBlockLineRect(
+                let lineRect = continuousBackground
+                    ? continuousCodeBlockLineRect(
                         for: lineFragment,
                         baseRect: bgRect,
                         blockLines: blockLines,
                         containerWidth: containerWidth,
                         scale: scale
                     )
-                    drawCodeBlockBackgroundRect(
-                        extendedRect,
-                        color: color,
-                        drawPoint: point,
-                        lineRange: lineRange
-                    )
-                    continue
-                }
-
+                    : bgRect
                 drawCodeBlockBackgroundRect(
-                    bgRect,
+                    NSMaxRange(lineRange) >= NSMaxRange(blockRange)
+                        ? codeBlockRectWithBottomPadding(lineRect, lineFragment: lineFragment, lineStart: lineRange.location, scale: scale)
+                        : lineRect,
                     color: color,
                     drawPoint: point,
                     lineRange: lineRange
@@ -851,6 +845,27 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             }
         }
     }
+
+    /// TextKit adds extra line height above the glyphs, which leaves the block's
+    /// first line with breathing room but puts its last line flush on the
+    /// background's bottom edge. Mirror that room below the last line.
+    private func codeBlockRectWithBottomPadding(
+        _ rect: CGRect,
+        lineFragment: NSTextLineFragment,
+        lineStart: Int,
+        scale: CGFloat
+    ) -> CGRect {
+        guard let font = textStorage?.attribute(.font, at: lineStart, effectiveRange: nil) as? NSFont else {
+            return rect
+        }
+        let glyphLineHeight = font.ascender - font.descender + font.leading
+        let slack = lineFragment.typographicBounds.height - glyphLineHeight
+        guard slack.isFinite, slack > 0 else { return rect }
+        let padding = min(ceil(slack * scale) / scale, Self.codeBlockBottomPaddingLimit)
+        return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + padding)
+    }
+
+    private static let codeBlockBottomPaddingLimit: CGFloat = 14
 
     private func drawCodeBlockBackgroundRect(
         _ bgRect: CGRect,

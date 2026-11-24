@@ -894,6 +894,12 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 }
 
 public enum MarkdownStylePlanner {
+    /// Whether a `.link` style targets a footnote definition instead of an
+    /// external destination. Platform appliers render those as superscript markers.
+    public static func isFootnoteLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "markdownengine-footnote"
+    }
+
     private static let linkDataDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )

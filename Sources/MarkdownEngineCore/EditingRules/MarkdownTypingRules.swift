@@ -25,7 +25,8 @@ public enum MarkdownTypingRules {
         affectedRange: NSRange,
         replacement: String,
         configuration: MarkdownCoreConfiguration = .default,
-        horizontalRuleFillColumnCount: Int? = nil
+        horizontalRuleFillColumnCount: Int? = nil,
+        markup: MarkdownMarkupNode? = nil
     ) -> MarkdownTextEdit? {
         let nsText = text as NSString
         guard affectedRange.location <= nsText.length else { return nil }
@@ -61,12 +62,13 @@ public enum MarkdownTypingRules {
             in: nsText,
             affectedRange: safeRange,
             replacement: replacement,
-            matches: { kind in
-                if case .latexBlock = kind { return true }
-                if case .imageEmbed = kind { return true }
-                if case .mermaidBlock = kind { return true }
+            matches: {
+                if case .latexBlock = $0 { return true }
+                if case .imageEmbed = $0 { return true }
+                if case .mermaidBlock = $0 { return true }
                 return false
-            }
+            },
+            markup: markup
         ) {
             return blockBoundaryEdit
         }
@@ -99,13 +101,9 @@ public enum MarkdownTypingRules {
             )
         }
 
-        if replacement == " " && !isInCodeBlock {
-            return listMarkerExpansionEdit(
-                in: nsText,
-                insertionLocation: insertionLocation,
-                configuration: configuration
-            )
-        }
+        // A space after a lone "-", "+", "*" or "N." at the line start is left as typed:
+        // that text already is the Markdown marker. Rewriting it to "\t• " / "\tN. "
+        // would turn the line into an indented code block for every other Markdown reader.
 
         if replacement == "\n" {
             if !isInCodeBlock,
@@ -203,14 +201,100 @@ public enum MarkdownTypingRules {
         return nil
     }
 
+    /// Backspace with the caret at the start of a list item's text. In WYSIWYG the
+    /// marker is not something the user can point at, so it must never be edited
+    /// character by character: a nested item outdents one level, a top-level item
+    /// drops its marker and becomes a plain paragraph.
+    public static func listItemStartBackspaceEdit(
+        for text: String,
+        selectedRange: NSRange,
+        configuration: MarkdownCoreConfiguration = .default
+    ) -> MarkdownTextEdit? {
+        guard configuration.lists.helpersEnabled,
+              selectedRange.length == 0,
+              selectedRange.location != NSNotFound,
+              selectedRange.location <= (text as NSString).length,
+              !MarkdownDetection.isInsideCodeBlock(location: selectedRange.location, in: text) else {
+            return nil
+        }
+
+        let nsText = text as NSString
+        let lineRange = nsText.lineRange(for: NSRange(location: selectedRange.location, length: 0))
+        let lineText = nsText.substring(with: lineRange)
+        guard let match = MarkdownListRules.listRegex.firstMatch(
+            in: lineText,
+            range: NSRange(location: 0, length: (lineText as NSString).length)
+        ) else {
+            return nil
+        }
+        let contentStart = lineRange.location + NSMaxRange(match.range)
+        guard contentStart == selectedRange.location else { return nil }
+
+        let leadingWhitespaceLength = match.range(at: 1).location
+        let leadingWhitespace = (lineText as NSString).substring(
+            with: NSRange(location: 0, length: leadingWhitespaceLength)
+        )
+        let outdent = outdentLength(of: leadingWhitespace)
+        if outdent > 0 {
+            return MarkdownTextEdit(
+                range: NSRange(location: lineRange.location, length: outdent),
+                replacement: "",
+                selectedRange: NSRange(location: contentStart - outdent, length: 0)
+            )
+        }
+        return MarkdownTextEdit(
+            range: NSRange(location: lineRange.location, length: NSMaxRange(match.range)),
+            replacement: "",
+            selectedRange: NSRange(location: lineRange.location, length: 0)
+        )
+    }
+
+    /// One indentation level is one tab or up to two spaces, as in `MarkdownListRules.indentLevel`.
+    private static func outdentLength(of leadingWhitespace: String) -> Int {
+        if leadingWhitespace.hasPrefix("\t") { return 1 }
+        return min(2, leadingWhitespace.filter { $0 == " " }.count)
+    }
+
+    /// Keeps typed text from gluing onto the edge of a block-level latex, image
+    /// embed or mermaid atom. This is the one rule inside `edit` that reacts to the
+    /// caret position rather than to the typed character, so callers that skip
+    /// `edit` for plain characters still need it. Pass the markup of an already
+    /// parsed document to avoid parsing the text a second time.
+    public static func blockBoundaryEdit(
+        for text: String,
+        affectedRange: NSRange,
+        replacement: String,
+        markup: MarkdownMarkupNode? = nil
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard affectedRange.location <= nsText.length else { return nil }
+        let safeRange = NSRange(
+            location: min(affectedRange.location, nsText.length),
+            length: min(affectedRange.length, max(0, nsText.length - min(affectedRange.location, nsText.length)))
+        )
+        return blockBoundaryEdit(
+            in: nsText,
+            affectedRange: safeRange,
+            replacement: replacement,
+            matches: {
+                if case .latexBlock = $0 { return true }
+                if case .imageEmbed = $0 { return true }
+                if case .mermaidBlock = $0 { return true }
+                return false
+            },
+            markup: markup
+        )
+    }
+
     private static func blockBoundaryEdit(
         in text: NSString,
         affectedRange: NSRange,
         replacement: String,
-        matches: (MarkdownMarkupKind) -> Bool
+        matches: (MarkdownMarkupKind) -> Bool,
+        markup: MarkdownMarkupNode? = nil
     ) -> MarkdownTextEdit? {
         guard !replacement.isEmpty, replacement != "\n" else { return nil }
-        let nodes = MarkdownMarkupParser.parse(text as String)
+        let nodes = (markup ?? MarkdownMarkupParser.parse(text as String))
             .descendants(includingSelf: true)
             .filter { matches($0.kind) }
 
@@ -349,45 +433,6 @@ public enum MarkdownTypingRules {
             range: NSRange(location: currentLineRange.location, length: 0),
             replacement: "\t",
             selectedRange: NSRange(location: insertionLocation + 1, length: 0)
-        )
-    }
-
-    private static func listMarkerExpansionEdit(
-        in text: NSString,
-        insertionLocation: Int,
-        configuration: MarkdownCoreConfiguration
-    ) -> MarkdownTextEdit? {
-        guard configuration.lists.helpersEnabled, insertionLocation > 0 else { return nil }
-        let previousCharRange = NSRange(location: insertionLocation - 1, length: 1)
-        let currentLineRange = text.lineRange(for: NSRange(location: insertionLocation - 1, length: 0))
-        let currentLine = text.substring(with: currentLineRange)
-        let fullLineRange = NSRange(location: 0, length: (currentLine as NSString).length)
-
-        if let match = MarkdownListRules.numberRegex.firstMatch(in: currentLine, range: fullLineRange) {
-            let number = (currentLine as NSString).substring(with: match.range(at: 1))
-            let markerRange = NSRange(
-                location: currentLineRange.location + match.range.location,
-                length: match.range.length
-            )
-            let replacement = "\t\(number). "
-            return MarkdownTextEdit(
-                range: markerRange,
-                replacement: replacement,
-                selectedRange: NSRange(location: markerRange.location + replacement.utf16.count, length: 0)
-            )
-        }
-
-        let previousChar = text.substring(with: previousCharRange)
-        guard ["-", "+", "*"].contains(previousChar) else { return nil }
-        let beforePreviousIndex = insertionLocation - 2
-        let isAtLineStart = beforePreviousIndex < 0
-            || text.substring(with: NSRange(location: beforePreviousIndex, length: 1)) == "\n"
-        guard isAtLineStart else { return nil }
-        let replacement = "\t• "
-        return MarkdownTextEdit(
-            range: previousCharRange,
-            replacement: replacement,
-            selectedRange: NSRange(location: previousCharRange.location + (replacement as NSString).length, length: 0)
         )
     }
 

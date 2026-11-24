@@ -60,8 +60,15 @@ struct MarkdownLists {
         func applyListMatches(_ matches: [NSTextCheckingResult]) {
             for match in matches {
                 let ps = NSMutableParagraphStyle()
-                ps.minimumLineHeight = defaultLineHeight + extraLineHeight
-                ps.maximumLineHeight = defaultLineHeight + extraLineHeight
+                // Same formula as the semantic `.list` paragraph style, so list
+                // items follow the paragraph line-height multiplier like body
+                // text and task items do.
+                let listLineHeight = configuration.paragraph.resolvedLineHeight(
+                    baseLineHeight: defaultLineHeight,
+                    extraSpacing: extraLineHeight
+                )
+                ps.minimumLineHeight = listLineHeight
+                ps.maximumLineHeight = listLineHeight
                 ps.lineSpacing = 0
                 ps.paragraphSpacing = defaultParagraphSpacing
                 ps.paragraphSpacingBefore = 0
@@ -227,33 +234,9 @@ struct MarkdownLists {
             return true
         }
 
-        // SPACE: convert "-" or "1." to proper markers (skip in code blocks)
-        if replacementString == " " && !isInCodeBlock {
-            guard listsEnabled else { return true }
-            let insertionLocation = affectedCharRange.location
-            if insertionLocation > 0 {
-                let nsText = textView.string as NSString
-                let prevCharRange = NSRange(location: insertionLocation - 1, length: 1)
-                let prevChar = nsText.substring(with: prevCharRange)
-                let currentLineRange = nsText.lineRange(for: NSRange(location: insertionLocation - 1, length: 0))
-                let currentLine = nsText.substring(with: currentLineRange)
-                if let match = MarkdownLists.numberRegex.firstMatch(in: currentLine, range: NSRange(location: 0, length: currentLine.utf16.count)) {
-                    let numberRange = match.range(at: 1)
-                    let numberString = (currentLine as NSString).substring(with: numberRange)
-                    let markerRange = NSRange(location: currentLineRange.location + match.range.location, length: match.range.length)
-                    MarkdownLists.performEdit(textView, replace: markerRange, with: "\t\(numberString). ")
-                    return false
-                }
-                if ["-", "+", "*"].contains(prevChar) {
-                    let beforePrevIndex = insertionLocation - 2
-                    let isAtLineStart: Bool = (beforePrevIndex < 0) || nsText.substring(with: NSRange(location: beforePrevIndex, length: 1)) == "\n"
-                    if isAtLineStart {
-                        MarkdownLists.performEdit(textView, replace: prevCharRange, with: "\t• ")
-                        return false
-                    }
-                }
-            }
-        }
+        // SPACE after a lone "-", "+", "*" or "N." at the line start: the text the user
+        // typed already is the Markdown marker. It used to be rewritten to "\t• " /
+        // "\tN. ", which CommonMark reads as an indented code block, so leave it alone.
 
         // ENTER: HR expansion and list continuation/outdent
         if replacementString == "\n" {
@@ -336,13 +319,10 @@ struct MarkdownLists {
                         newListItem = "\n" + leadingWhitespace + "\(number + 1). "
                     }
                 } else {
-                    let prefixIndent = leadingWhitespace.isEmpty ? "  " : leadingWhitespace
-                    if hasCheckbox {
-                        let bulletChar = marker.first { "-+*•".contains($0) } ?? "-"
-                        newListItem = "\n" + prefixIndent + "\(bulletChar) [ ] "
-                    } else {
-                        newListItem = "\n" + prefixIndent + "• "
-                    }
+                    // Same as MarkdownListRules.listContinuationPrefix: keep the item's own
+                    // bullet and indentation so the source stays a CommonMark list.
+                    let bulletChar = marker.first { "-+*•".contains($0) } ?? "-"
+                    newListItem = "\n" + leadingWhitespace + (hasCheckbox ? "\(bulletChar) [ ] " : "\(bulletChar) ")
                 }
                 MarkdownLists.performEdit(textView, replace: affectedCharRange, with: newListItem)
                 return false

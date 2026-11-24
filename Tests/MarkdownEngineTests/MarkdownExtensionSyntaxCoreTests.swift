@@ -118,7 +118,7 @@ struct MarkdownExtensionSyntaxCoreTests {
             if case .atom(.markdownImage(let request)) = segment.kind { return request }
             return nil
         }
-        let imageStyles = MarkdownStylePlanner.makePlan(text: text).flatMap(\.styles).compactMap { style -> MarkdownImageRequest? in
+        let imageStyles = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)).flatMap(\.styles).compactMap { style -> MarkdownImageRequest? in
             if case .imageAttachment(.markdownImage(let request)) = style { return request }
             return nil
         }
@@ -135,8 +135,8 @@ struct MarkdownExtensionSyntaxCoreTests {
     }
 
     @Test func standaloneImageParagraphsReceiveCenteredImageBlockStyle() {
-        let standalonePlans = MarkdownStylePlanner.makePlan(text: "![Alt](image.png)")
-        let inlinePlans = MarkdownStylePlanner.makePlan(text: "Before ![Alt](image.png) after")
+        let standalonePlans = MarkdownStylePlanner.makePlan(text: "![Alt](image.png)", configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
+        let inlinePlans = MarkdownStylePlanner.makePlan(text: "Before ![Alt](image.png) after", configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(standalonePlans.contains { $0.styles.contains(.paragraph(.imageBlock)) })
         #expect(!inlinePlans.contains { $0.styles.contains(.paragraph(.imageBlock)) })
@@ -164,7 +164,7 @@ struct MarkdownExtensionSyntaxCoreTests {
             if case .atom(.htmlMedia(let request)) = segment.kind { return request }
             return nil
         }
-        let mediaStyles = MarkdownStylePlanner.makePlan(text: text).flatMap(\.styles).compactMap { style -> MarkdownHTMLMediaRequest? in
+        let mediaStyles = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)).flatMap(\.styles).compactMap { style -> MarkdownHTMLMediaRequest? in
             if case .imageAttachment(.htmlMedia(let request)) = style { return request }
             return nil
         }
@@ -193,7 +193,7 @@ struct MarkdownExtensionSyntaxCoreTests {
             return false
         }
         let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let nsText = text as NSString
         let abbr = try #require(htmlInlineNodes.first {
             if case .htmlInline(let tagName) = $0.kind { return tagName == "abbr" }
@@ -370,7 +370,7 @@ struct MarkdownExtensionSyntaxCoreTests {
             $0.kind == .callout(kind: .warning, level: 1)
                 && (text as NSString).substring(with: $0.contentRange ?? NSRange(location: 0, length: 0)) == "Be careful"
         })
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
 
         #expect(tokens.count == 3)
@@ -564,7 +564,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let referenceURL = try #require(URL(string: "https://example.org/reference"))
         let collapsedURL = try #require(URL(string: "https://example.com/collapsed"))
         let shortcutURL = try #require(URL(string: "https://example.com/shortcut"))
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
 
         #expect(nsText.substring(with: reference.contentRange) == "Reference")
         #expect(nsText.substring(with: collapsed.contentRange) == "Collapsed")
@@ -592,7 +592,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let bareWWW = try #require(tokens.first { $0.range == nsText.range(of: "www.example.org/docs") })
         let bareURL = try #require(tokens.first { $0.range == nsText.range(of: "https://example.com/path") })
         let bareEmail = try #require(tokens.first { $0.range == nsText.range(of: "user@example.com") })
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let exampleDocsURL = try #require(URL(string: "https://example.org/docs"))
         let supportURL = try #require(URL(string: "mailto:support@example.com"))
         let wwwURL = try #require(URL(string: "https://www.example.org/docs"))
@@ -625,7 +625,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let subscriptText = try #require(tokens.first { $0.kind == .subscriptText })
         let superscriptText = try #require(tokens.first { $0.kind == .superscriptText })
         let inlineCode = try #require(tokens.first { $0.kind == .inlineCode })
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
 
         #expect(highlight.range == nsText.range(of: "==highlight=="))
@@ -659,7 +659,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let strikeTokens = tokens.filter { $0.kind == .strikethrough }
         let highlight = try #require(tokens.first { $0.kind == .highlight })
         let inlineCode = try #require(tokens.first { $0.kind == .inlineCode })
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
         let renderedLine = state.display.components(separatedBy: "\n\n").first ?? state.display
 
@@ -920,7 +920,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let document = MarkdownParsedDocument.parse(text)
         let mermaidTokens = document.tokens.filter { $0.kind == .mermaidBlock }
         let latexTokens = document.tokens.filter { $0.kind == .blockLatex }
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let imageRoles = plans.flatMap(\.styles).compactMap { style -> ImageRole? in
             if case .imageAttachment(let role) = style { return role }
             return nil
@@ -967,7 +967,7 @@ struct MarkdownExtensionSyntaxCoreTests {
         let inlineLatexTokens = document.tokens.filter { $0.kind == .inlineLatex }
         let blockLatexTokens = document.tokens.filter { $0.kind == .blockLatex }
         let inlineCodeTokens = document.tokens.filter { $0.kind == .inlineCode }
-        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens)
+        let plans = MarkdownStylePlanner.makePlan(text: text, tokens: document.tokens, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let imageRoles = plans.flatMap(\.styles).compactMap { style -> ImageRole? in
             if case .imageAttachment(let role) = style { return role }
             return nil
@@ -1045,7 +1045,7 @@ struct MarkdownExtensionSyntaxCoreTests {
 
         [========]
         """
-        let plans = MarkdownStylePlanner.makePlan(text: text)
+        let plans = MarkdownStylePlanner.makePlan(text: text, configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg))
         let styles = plans.flatMap(\.styles)
 
         #expect(styles.contains(.spellingSuppressed))

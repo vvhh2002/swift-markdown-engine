@@ -545,11 +545,22 @@ extension NativeTextViewCoordinator {
               selectionRange.length > 0 else {
             return []
         }
+        // Only the block the selection starts in switches to source (blocks that
+        // are already revealed stay that way). Revealing every block the selection
+        // passes through would rewrite the text under the pointer on each step of
+        // a drag.
+        let revealedTokenIndices = displayState.map {
+            $0.activeTokenIndices.union($0.sourceRevealTokenIndices)
+        } ?? []
         let ranges = parsed.markup.descendants(includingSelf: true).compactMap { node -> NSRange? in
             guard node.isSourceRevealWhenActive,
                   sourceRange(selectionRange, touches: node.range) else {
                 return nil
             }
+            let selectionStartsInNode = selectionRange.location >= node.range.location
+                && selectionRange.location < NSMaxRange(node.range)
+            let isAlreadyRevealed = node.tokenIndex.map(revealedTokenIndices.contains) ?? false
+            guard selectionStartsInNode || isAlreadyRevealed else { return nil }
             return node.contentRange ?? node.range
         }
         return normalizedSourceRevealRanges(ranges, parsed: parsed)

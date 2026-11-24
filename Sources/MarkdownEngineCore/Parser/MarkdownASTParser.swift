@@ -132,8 +132,11 @@ enum MarkdownASTParser {
         pattern: #"^```[ \t]*([A-Za-z0-9_+#.-]*?)[ \t]*\r?\n((?:(?!^```[ \t]*$)[\s\S])*?)^(```)[ \t]*$"#,
         options: [.anchorsMatchLines]
     )
+    /// CommonMark code spans: an opening backtick run is closed by the next run of
+    /// the same length, so ``a ` b`` keeps its inner backtick inside the span.
+    /// The content stays on one line.
     private static let inlineCodeRegex = try! NSRegularExpression(
-        pattern: "`([^`\\n]+)`"
+        pattern: #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"#
     )
     private static let blockLatexRegex = try! NSRegularExpression(
         pattern: #"(?s)(?<!\$)\$\$(.+?)\$\$"#
@@ -1536,13 +1539,14 @@ enum MarkdownASTParser {
 
         for match in inlineCodeRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
+            let openingMarker = match.range(at: 1)
             nodes.append(makeNode(
                 kind: .inlineCode,
                 range: full,
-                contentRange: match.range(at: 1),
+                contentRange: match.range(at: 2),
                 markerRanges: [
-                    NSRange(location: full.location, length: 1),
-                    NSRange(location: NSMaxRange(full) - 1, length: 1)
+                    openingMarker,
+                    NSRange(location: NSMaxRange(full) - openingMarker.length, length: openingMarker.length)
                 ],
                 sourceMap: sourceMap
             ))

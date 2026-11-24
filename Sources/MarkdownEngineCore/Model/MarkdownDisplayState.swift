@@ -606,7 +606,14 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitInline(_ node: MarkdownMarkupNode) {
-            guard !isSourceRevealRange(node.range) else { return }
+            if isSourceRevealRange(node.range) {
+                // A revealed wiki link still keeps its internal `|id` tail hidden.
+                if node.kind == .wikiLink,
+                   let idTail = wikiLinkIdentifierTailRange(for: node) {
+                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
+                }
+                return
+            }
             appendSourcePreviewIfNeeded(for: node)
             switch mode {
             case .source:

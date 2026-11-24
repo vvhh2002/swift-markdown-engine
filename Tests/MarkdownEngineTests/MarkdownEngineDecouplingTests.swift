@@ -118,13 +118,17 @@ struct MarkdownEngineDecouplingTests {
 
     @Test func stylerProducesAttributesWithDefaultServices() {
         let text = "# Heading\n\n**bold** and `code`"
+        // The default configuration is source mode, which produces no semantic styling
+        // by design; the styler is exercised here in WYSIWYG mode with default services.
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.editingMode = .wysiwyg
         let ranges = MarkdownStyler.styleAttributes(
             text: text,
             fontName: NSFont.systemFont(ofSize: 14).fontName,
             fontSize: 14,
             caretLocation: 0,
             activeTokenIndices: [],
-            configuration: .default
+            configuration: configuration
         )
         #expect(!ranges.isEmpty)
     }
