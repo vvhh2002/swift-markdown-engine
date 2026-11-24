@@ -538,6 +538,25 @@ public enum MarkdownTableEditingRules {
         )
     }
 
+    public static func insertCellSoftBreakEdit(
+        for text: String,
+        selectedRange: NSRange
+    ) -> MarkdownTextEdit? {
+        let nsText = text as NSString
+        guard selectedRange.location >= 0,
+              selectedRange.length >= 0,
+              NSMaxRange(selectedRange) <= nsText.length,
+              let located = locatedCell(for: text, selectedRange: selectedRange),
+              selection(selectedRange, isInside: located.cell) else {
+            return nil
+        }
+        return MarkdownTextEdit(
+            range: selectedRange,
+            replacement: "<br>",
+            selectedRange: NSRange(location: selectedRange.location + 4, length: 0)
+        )
+    }
+
     public static func insertRowAboveEdit(
         for text: String,
         selectedRange: NSRange

@@ -41,6 +41,10 @@ struct PerformancePhaseTimer {
         (CFAbsoluteTimeGetCurrent() - start) * 1_000
     }
 
+    var currentPhaseElapsedMS: Double {
+        (CFAbsoluteTimeGetCurrent() - phaseStart) * 1_000
+    }
+
     mutating func mark(_ name: String) {
         let now = CFAbsoluteTimeGetCurrent()
         let elapsedMS = (now - phaseStart) * 1_000

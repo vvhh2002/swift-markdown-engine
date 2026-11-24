@@ -192,17 +192,31 @@ public enum MarkdownStyleApplierAppKit {
                         configuration: configuration,
                         columns: columns
                     )
-                case .headerRow, .headerCell:
+                case .headerRow:
+                    attrs[.markdownTableRowKey] = range.location
                     attrs[.markdownTableHeader] = true
-                    attrs[.backgroundColor] = configuration.theme.tableHeaderBackground
+                    if configuration.editingMode != .wysiwyg {
+                        attrs[.backgroundColor] = configuration.theme.tableHeaderBackground
+                    }
+                    attrs[.font] = tableHeaderFont(baseFont: baseFont, configuration: configuration)
+                case .headerCell(let column, let alignment):
+                    attrs[.markdownTableCellColumn] = column
+                    attrs[.markdownTableCellAlignment] = alignment.rawValue
+                    attrs[.markdownTableHeader] = true
+                    if configuration.editingMode != .wysiwyg {
+                        attrs[.backgroundColor] = configuration.theme.tableHeaderBackground
+                    }
                     attrs[.font] = tableHeaderFont(baseFont: baseFont, configuration: configuration)
                 case .delimiterRow:
                     attrs[.foregroundColor] = configuration.theme.mutedText
                     attrs[.font] = codeFont
                 case .bodyRow(let row):
                     attrs[.markdownTableRowIndex] = row
-                case .bodyCell(let row, _, _):
+                    attrs[.markdownTableRowKey] = range.location
+                case .bodyCell(let row, let column, let alignment):
                     attrs[.markdownTableRowIndex] = row
+                    attrs[.markdownTableCellColumn] = column
+                    attrs[.markdownTableCellAlignment] = alignment.rawValue
                 }
             case .horizontalRule:
                 attrs[.horizontalRule] = true
@@ -777,7 +791,7 @@ public enum MarkdownStyleApplierAppKit {
         return style
     }
 
-    private static func tableParagraphStyle(
+    static func tableParagraphStyle(
         baseFont: NSFont,
         layoutBridge: LayoutBridge?,
         configuration: MarkdownEditorConfiguration,
@@ -791,6 +805,7 @@ public enum MarkdownStyleApplierAppKit {
         style.minimumLineHeight = lineHeight + 4
         style.maximumLineHeight = lineHeight + 4
         style.paragraphSpacing = 0
+        style.lineBreakMode = .byCharWrapping
         style.defaultTabInterval = tabInterval
         let alignmentByColumn = Dictionary(uniqueKeysWithValues: columns.map { ($0.index, $0.alignment) })
         let actualColumnCount = (columns.map(\.index).max() ?? -1) + 1

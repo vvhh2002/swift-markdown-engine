@@ -81,6 +81,17 @@
                ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "1A2B3C0000000000000015EE"
+               BuildableName = "MarkdownEngineTableRenderUITests.xctest"
+               BlueprintName = "MarkdownEngineTableRenderUITests"
+               ReferencedContainer = "container:MarkdownEngineDemo.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

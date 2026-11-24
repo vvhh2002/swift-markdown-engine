@@ -734,6 +734,9 @@ extension NativeTextView {
         coordinator _: NativeTextViewCoordinator,
         parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
+        guard displayStateHasVisibleSourceReveal(displayState) else {
+            return []
+        }
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
@@ -752,12 +755,17 @@ extension NativeTextView {
         coordinator: NativeTextViewCoordinator,
         parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [NSRange] {
+        guard displayStateHasVisibleSourceReveal(displayState) else {
+            return []
+        }
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
                   let tokenIndex = node.tokenIndex,
-                  (displayState.activeTokenIndices.contains(tokenIndex)
-                      || coordinator.activeTokenIndices.contains(tokenIndex)),
+                  (displayState.sourceRevealTokenIndices.contains(tokenIndex)
+                      || displayState.sourceRevealRanges.contains(where: {
+                          NSIntersectionRange($0, node.range).length > 0
+                      })),
                   let displayRange = displayState.mergedDisplayRange(intersectingStorageRange: node.range),
                   displayRange.length > 0 else {
                 return nil
@@ -1114,6 +1122,9 @@ extension NativeTextView {
         coordinator _: NativeTextViewCoordinator,
         parsed: NativeTextViewCoordinator.ParsedDocument
     ) -> [(displayRange: NSRange, tokenIndex: Int?)] {
+        guard displayStateHasVisibleSourceReveal(displayState) else {
+            return []
+        }
         return parsed.markup.descendants(includingSelf: true).compactMap { node in
             guard usesPointerSourceBlockActivation(node),
                   node.isSourceRevealBlockWhenActive,
@@ -1123,6 +1134,10 @@ extension NativeTextView {
             }
             return (displayRange, node.tokenIndex)
         }
+    }
+
+    private func displayStateHasVisibleSourceReveal(_ displayState: MarkdownDisplayState) -> Bool {
+        !displayState.sourceRevealTokenIndices.isEmpty || !displayState.sourceRevealRanges.isEmpty
     }
 
     private func visualSourceRevealBlockHitMatch(

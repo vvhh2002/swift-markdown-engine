@@ -114,6 +114,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingEditedRange: NSRange? = nil
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
+    var wysiwygInteractionState: WYSIWYGInteractionState = .viewing
+    var lastWYSIWYGTransitionReason: WYSIWYGEditingTransitionReason?
     var selectionEntryOrigin: SelectionEntryOrigin = .programmatic
     var selectionStateRevision: Int = 0
     var lastSelectionNotificationFastPathKey: SelectionNotificationFastPathKey?
@@ -130,7 +132,27 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPointerSourceBlockRefresh: PendingPointerSourceBlockRefresh?
     var pendingPointerSourceBlockRefreshGeneration = 0
     var pendingPointerSourceBlockRefreshWorkItem: DispatchWorkItem?
+    var pendingKeyboardSourceBlockRefresh: PendingPointerSourceBlockRefresh?
+    var pendingKeyboardSourceBlockRefreshGeneration = 0
+    var pendingKeyboardSourceBlockRefreshWorkItem: DispatchWorkItem?
     var lastPointerSourceBlockRefreshDecision: PointerSourceBlockRefreshDecision?
+    var lastKeyboardNavigationAt: Date?
+    var lastKeyboardCommandSelectorName: String?
+    var lastKeyboardCommandKeyCode: UInt16?
+    var lastKeyboardCommandCharacters: String?
+    var lastKeyboardCommandRecordedAt: CFAbsoluteTime = 0
+    var keyboardNavigationTraceID = 0
+    var lastKeyboardNavigationTraceID = 0
+    var lastKeyboardNavigationTraceStartedAt: CFAbsoluteTime = 0
+    var lastKeyboardNavigationTraceCommand: String?
+    var lastKeyboardNavigationTraceScrollBefore: CGPoint?
+    var lastKeyboardNavigationTraceDisplaySelection: NSRange?
+    var lastKeyboardNavigationTraceSourceSelection: NSRange?
+    var lastKeyboardNavigationTraceBoundary: String = "none"
+    var lastKeyboardNavigationTraceState: String = "none"
+    var lastScrollBoundsChangeAt: CFAbsoluteTime = 0
+    var lastScrollBoundsChangeTraceID = 0
+    var lastScrollBoundsChangeSummary: String = "none"
     var pendingSourcePasteBindingText: String?
     var pendingSourcePasteBindingGeneration = 0
     var deferredInitialStyleGeneration = 0
@@ -140,6 +162,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPlainTypingBatch: PendingPlainTypingBatch?
     var pendingPlainTypingFlushGeneration = 0
     var pendingPlainTypingFlushWorkItem: DispatchWorkItem?
+    var pendingRenderedTablePointerSourceSelection: RenderedTablePointerSourceSelection?
+    let renderedTableLayoutCache = RenderedTableLayoutCache()
     var lastPublishedCodeBlockSelectionsEmpty = true
     var typingSemanticRefreshGeneration = 0
     var typingSemanticRefreshWorkItem: DispatchWorkItem?
@@ -215,6 +239,12 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         let sourceLength: Int
         let sourceHash: Int
         let reason: String
+    }
+
+    struct RenderedTablePointerSourceSelection: Equatable {
+        let displaySelection: NSRange
+        let sourceSelection: NSRange
+        let createdAt: Date
     }
 
     enum PointerSourceBlockRefreshDecision: Equatable {

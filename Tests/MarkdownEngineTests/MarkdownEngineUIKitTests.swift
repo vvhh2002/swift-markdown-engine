@@ -376,6 +376,18 @@ struct MarkdownEngineUIKitTests {
         #expect(result.baselineOffset > 0)
     }
 
+    @Test func uiKitSwiftMathBridgeRendersNestedLatexDelimiters() throws {
+        let renderer = UIKitSwiftMathBridge()
+        let result = try #require(renderer.render(
+            latex: #"$$\(\sqrt{3x-1}+(1+x)^2\)$$"#,
+            fontSize: 16,
+            theme: .default
+        ))
+
+        #expect(result.image.size.width > 0)
+        #expect(result.size.height > 0)
+    }
+
     @Test func uiKitWikiLinkUsesURLSchemeAndIgnoresSpellingSuppression() throws {
         let attrs = MarkdownStyleApplierUIKit.attributes(
             for: [

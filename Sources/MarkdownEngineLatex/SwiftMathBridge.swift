@@ -68,10 +68,10 @@ public final class SwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRenderer, @u
         fontSize: CGFloat,
         theme: MarkdownEditorTheme
     ) -> LatexRenderResult? {
-        let normalizedLatex = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLatex = Self.normalizedLatexSource(latex)
         guard !normalizedLatex.isEmpty else { return nil }
 
-        let appearance = NSApp.keyWindow?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let appearance = NSApp?.keyWindow?.effectiveAppearance ?? NSApplication.shared.effectiveAppearance
         let isDarkMode = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let textColor = isDarkMode ? theme.latexDarkModeText : theme.latexLightModeText
         let key = CacheKey(
@@ -113,7 +113,7 @@ public final class SwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRenderer, @u
         displayMode: Bool,
         theme: MarkdownHTMLRenderTheme
     ) throws -> String {
-        let normalizedLatex = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLatex = Self.normalizedLatexSource(latex)
         guard !normalizedLatex.isEmpty else {
             throw MarkdownHTMLLatexImageRendererError.emptyLatex
         }
@@ -141,6 +141,26 @@ public final class SwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRenderer, @u
     }
 
     // MARK: - Private
+
+    private static func normalizedLatexSource(_ source: String) -> String {
+        var result = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = true
+        while changed {
+            changed = false
+            for (prefix, suffix) in [("\\(", "\\)"), ("\\[", "\\]"), ("$$", "$$"), ("$", "$")] {
+                guard result.hasPrefix(prefix),
+                      result.hasSuffix(suffix),
+                      result.count >= prefix.count + suffix.count else {
+                    continue
+                }
+                result = String(result.dropFirst(prefix.count).dropLast(suffix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+                break
+            }
+        }
+        return result
+    }
 
     /// Fold an `NSColor` to a 24-bit fingerprint that's good enough to
     /// bust the cache when the theme changes the LaTeX text color.

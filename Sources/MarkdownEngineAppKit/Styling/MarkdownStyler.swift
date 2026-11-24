@@ -219,6 +219,17 @@ enum MarkdownStyler {
             layoutBridge: layoutBridge,
             configuration: configuration
         )
+        if displayState?.mode == .wysiwyg {
+            result += renderedTableLayoutAttributes(
+                document: document,
+                displayState: displayState,
+                baseFont: baseFont,
+                fontName: fontName,
+                fontSize: fontSize,
+                layoutBridge: layoutBridge,
+                configuration: configuration
+            )
+        }
         let listsEnabled = configuration.lists.helpersEnabled
         result += MarkdownLists.paragraphAttributes(
             for: text,
@@ -254,6 +265,171 @@ enum MarkdownStyler {
 // MARK: - Shared helpers used by multiple styling extensions
 
 extension MarkdownStyler {
+
+    static func renderedTableLayoutAttributes(
+        document: MarkdownParsedDocument,
+        displayState: MarkdownDisplayState?,
+        baseFont: NSFont,
+        fontName: String,
+        fontSize: CGFloat,
+        layoutBridge: LayoutBridge?,
+        configuration: MarkdownEditorConfiguration
+    ) -> [StyledRange] {
+        RenderedTableLayoutManager(runtimeSettings: .appKitCurrent).styleAttributes(
+            document: document,
+            displayState: displayState,
+            baseFont: baseFont,
+            fontName: fontName,
+            fontSize: fontSize,
+            layoutBridge: layoutBridge,
+            configuration: configuration
+        )
+    }
+
+    static func renderedTableRowHeightAttributes(
+        text nsText: NSString,
+        plans: [StyledRangePlan],
+        displayState: MarkdownDisplayState?,
+        baseFont: NSFont,
+        layoutBridge: LayoutBridge?,
+        configuration: MarkdownEditorConfiguration
+    ) -> [StyledRange] {
+        guard displayState?.mode != .wysiwyg else {
+            return []
+        }
+        let planRanges = plans.compactMap { plan -> (range: NSRange, columns: [MarkdownTableColumn])? in
+            guard isTableRowPlan(plan),
+                  plan.range.location != NSNotFound,
+                  plan.range.length > 0,
+                  NSMaxRange(plan.range) <= nsText.length else {
+                return nil
+            }
+            return (plan.range, tableColumns(containing: plan.range, in: plans))
+        }
+        let fallbackRanges = displayState == nil
+            ? legacyNonWysiwygTabDelimitedRenderedTableRowRanges(in: nsText).map { (range: $0, columns: [MarkdownTableColumn]()) }
+            : []
+
+        return (planRanges + fallbackRanges).compactMap { row -> StyledRange? in
+            let plan = (range: row.range, columns: row.columns)
+            let rowText = nsText.substring(with: plan.range)
+            guard rowText.contains("\t"),
+                  !rowText.contains("\n"),
+                  !rowText.contains("\r") else {
+                return nil
+            }
+            let cells = renderedTableCells(in: rowText)
+            guard !cells.isEmpty else { return nil }
+
+            let lineCount = renderedTableVisualLineCount(
+                for: cells,
+                baseFont: baseFont,
+                layoutBridge: layoutBridge
+            )
+            guard lineCount > 1 else { return nil }
+
+            let paragraph = MarkdownStyleApplierAppKit.tableParagraphStyle(
+                baseFont: baseFont,
+                layoutBridge: layoutBridge,
+                configuration: configuration,
+                columns: plan.columns
+            ).mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            let singleLineHeight = max(paragraph.minimumLineHeight, ceil(baseFont.ascender - baseFont.descender + baseFont.leading) + 4)
+            let rowHeight = ceil(singleLineHeight * CGFloat(lineCount))
+            paragraph.minimumLineHeight = rowHeight
+            paragraph.maximumLineHeight = rowHeight
+            paragraph.paragraphSpacing = 0
+            return (plan.range, [
+                .paragraphStyle: paragraph,
+                .foregroundColor: NSColor.clear,
+                .spellingState: 0
+            ])
+        }
+    }
+
+    private static func legacyNonWysiwygTabDelimitedRenderedTableRowRanges(in nsText: NSString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var location = 0
+        while location < nsText.length {
+            let lineRange = nsText.lineRange(for: NSRange(location: location, length: 0))
+            let line = nsText.substring(with: lineRange)
+            let trimmedLine = line.trimmingCharacters(in: .newlines)
+            if trimmedLine.hasPrefix("\t"),
+               trimmedLine.dropFirst().contains("\t") {
+                ranges.append(NSRange(location: lineRange.location, length: (trimmedLine as NSString).length))
+            }
+            location = NSMaxRange(lineRange)
+            if lineRange.length == 0 {
+                location += 1
+            }
+        }
+        return ranges
+    }
+
+    private static func isTableRowPlan(_ plan: StyledRangePlan) -> Bool {
+        plan.styles.contains { style in
+            if case .table(let role) = style {
+                switch role {
+                case .headerRow, .bodyRow:
+                    return true
+                case .table, .columnLayout, .delimiterRow, .headerCell, .bodyCell:
+                    return false
+                }
+            }
+            return false
+        }
+    }
+
+    private static func tableColumns(
+        containing rowRange: NSRange,
+        in plans: [StyledRangePlan]
+    ) -> [MarkdownTableColumn] {
+        plans.first { plan in
+            plan.range.location <= rowRange.location &&
+                NSMaxRange(plan.range) >= NSMaxRange(rowRange) &&
+                plan.styles.contains { style in
+                    if case .table(.columnLayout) = style { return true }
+                    return false
+                }
+        }?.styles.compactMap { style -> [MarkdownTableColumn]? in
+            if case .table(.columnLayout(let columns)) = style { return columns }
+            return nil
+        }.first ?? []
+    }
+
+    private static func renderedTableCells(in rowText: String) -> [String] {
+        var parts = rowText
+            .split(separator: "\t", omittingEmptySubsequences: false)
+            .map(String.init)
+        if parts.first == "" {
+            parts.removeFirst()
+        }
+        while parts.last == "" {
+            parts.removeLast()
+        }
+        return parts
+    }
+
+    private static func renderedTableVisualLineCount(
+        for cells: [String],
+        baseFont: NSFont,
+        layoutBridge: LayoutBridge?
+    ) -> Int {
+        let tabInterval = max(128, ceil(baseFont.pointSize * 10))
+        let tableWidth = layoutBridge?.tableLayoutWidth ?? (tabInterval * CGFloat(max(1, cells.count)))
+        let columnWidth = max(48, min(tabInterval, tableWidth / CGFloat(max(1, cells.count))) - 24)
+        let sample = (String(repeating: "m", count: 12) as NSString).size(withAttributes: [.font: baseFont]).width / 12
+        let characterWidth = max(4, sample)
+        let characterLimit = max(8, Int(floor(columnWidth / characterWidth)))
+
+        return cells.map { cell in
+            let logicalLines = cell.components(separatedBy: .newlines)
+            return logicalLines.reduce(0) { partial, line in
+                let length = max(1, (line as NSString).length)
+                return partial + max(1, Int(ceil(Double(length) / Double(characterLimit))))
+            }
+        }.max() ?? 1
+    }
 
     static func appendSecondaryMarkers(
         for token: MarkdownToken,

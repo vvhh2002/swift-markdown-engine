@@ -258,18 +258,7 @@ extension NativeTextView {
 
     private func wrappingViewportWidth(in scrollView: NSScrollView) -> CGFloat? {
         let contentBounds = scrollView.contentView.bounds
-        var viewportWidth = contentBounds.width
-        if contentBounds.minX < 0 {
-            // With a vertical ruler, AppKit may keep the clip width unchanged and
-            // shift bounds.origin.x negative. The visible document region then
-            // ends at bounds.maxX, excluding the gutter.
-            viewportWidth += contentBounds.minX
-        } else {
-            // During early tiling the ruler can be visible before the negative
-            // origin is applied. In that state, subtract the active ruler width.
-            viewportWidth -= activeVerticalRulerWidth(in: scrollView)
-        }
-
+        let viewportWidth = contentBounds.width
         guard viewportWidth.isFinite, viewportWidth > 0 else { return nil }
         return viewportWidth
     }
@@ -284,7 +273,8 @@ extension NativeTextView {
     }
 
     private func syncWrapTextContainerWidth(to viewportWidth: CGFloat) {
-        let textContainerWidth = max(1, viewportWidth - textContainerInset.width * 2)
+        let lineNumberOffset = enclosingScrollView.map { activeVerticalRulerWidth(in: $0) } ?? 0
+        let textContainerWidth = max(1, viewportWidth - lineNumberOffset - textContainerInset.width * 2)
         let currentContainerSize = textContainer?.size ?? .zero
         guard abs(currentContainerSize.width - textContainerWidth) > 0.5 else { return }
         textContainer?.size = NSSize(
@@ -295,9 +285,11 @@ extension NativeTextView {
 
     override func scrollRangeToVisible(_ range: NSRange) {
         let before = enclosingScrollView?.contentView.bounds.origin
+        let keyboardTraceBefore = (delegate as? NativeTextViewCoordinator)?
+            .keyboardNavigationTraceDebugFields(textView: self, currentScroll: before) ?? "keyboardTraceID=0"
         if suppressAutoRevealOnce || isAutoRevealTemporarilySuppressed {
             markdownEditorLogger.debug(
-                "Auto reveal suppressed. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), scroll=\(before.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
+                "Auto reveal suppressed. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), scroll=\(before.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), \(keyboardTraceBefore, privacy: .public)"
             )
             suppressAutoRevealOnce = false
             return
@@ -307,8 +299,10 @@ extension NativeTextView {
         if let before,
            let after,
            (abs(before.x - after.x) > 0.5 || abs(before.y - after.y) > 0.5 || self.activePointerScrollLockOrigin != nil) {
+            let keyboardTraceAfter = (delegate as? NativeTextViewCoordinator)?
+                .keyboardNavigationTraceDebugFields(textView: self, currentScroll: after) ?? "keyboardTraceID=0"
             markdownEditorLogger.debug(
-                "Auto reveal applied. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), before=\(self.formatDebugPoint(before), privacy: .public), after=\(self.formatDebugPoint(after), privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public)"
+                "Auto reveal applied. range=(\(range.location, privacy: .public), \(range.length, privacy: .public)), before=\(self.formatDebugPoint(before), privacy: .public), after=\(self.formatDebugPoint(after), privacy: .public), pointerLock=\(self.activePointerScrollLockOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), \(keyboardTraceAfter, privacy: .public)"
             )
         }
     }
@@ -593,8 +587,10 @@ extension NativeTextView {
             scrollY: finalY,
             visibleHeight: visibleHeight
         )
+        let keyboardTrace = (delegate as? NativeTextViewCoordinator)?
+            .keyboardNavigationTraceDebugFields(textView: self, currentScroll: scrollView.contentView.bounds.origin) ?? "keyboardTraceID=0"
         markdownEditorLogger.debug(
-            "Caret revealed. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public)"
+            "Caret revealed. reason=\(reason, privacy: .public), policy=\(CaretRevealPlanner.debugName(for: policy), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), caretMidY=\(caretRect.midY, privacy: .public), fromY=\(currentY, privacy: .public), targetY=\(clampedY, privacy: .public), finalY=\(finalY, privacy: .public), visibleHeight=\(visibleHeight, privacy: .public), \(keyboardTrace, privacy: .public)"
         )
         return true
     }
@@ -627,6 +623,7 @@ extension NativeTextView {
         reason == "typing"
             || reason == "textDidChange"
             || reason == "textDidChange-sourceBlockRefresh"
+            || reason == "plainTypingFastPath"
             || reason == "wysiwygStorageEdit"
             || reason == "wysiwygStorageEdit-reassertSelection"
     }

@@ -34,7 +34,7 @@ final class MarkdownEngineArrowUpNavigationUITests: XCTestCase {
             for: firstElement,
             app: app,
             editor: editor,
-            tableExpectedState: .sourceMode
+            tableExpectedState: .cellSourceMode
         )
     }
 }

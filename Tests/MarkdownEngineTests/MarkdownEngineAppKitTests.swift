@@ -5,6 +5,7 @@ import Testing
 import SwiftUI
 import MarkdownEngineCore
 import MarkdownEngineDiagrams
+import MarkdownEngineLatex
 @testable import MarkdownEngineAppKit
 
 @MainActor
@@ -150,20 +151,26 @@ struct MarkdownEngineAppKitTests {
         #expect((attrs[3].attributes[.markdownTableBorderColor] as? NSColor)?.isEqual(NSColor.purple) == true)
         #expect((attrs[3].attributes[.markdownTableAlternateRowBackgroundColor] as? NSColor)?.isEqual(NSColor.yellow) == true)
         #expect(attrs[3].attributes[.markdownTableRowIndex] as? Int == 1)
+        #expect(attrs[3].attributes[.markdownTableRowKey] as? Int == 15)
         #expect((attrs[4].attributes[.markdownTableHeaderBackgroundColor] as? NSColor)?.isEqual(NSColor.green) == true)
         #expect((attrs[4].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.green) == true)
+        #expect(attrs[4].attributes[.markdownTableCellColumn] as? Int == 0)
+        #expect(attrs[4].attributes[.markdownTableCellAlignment] as? String == MarkdownTableAlignment.left.rawValue)
         #expect((attrs[5].attributes[.horizontalRuleColor] as? NSColor)?.isEqual(NSColor.blue) == true)
         #expect((attrs[6].attributes[.backgroundColor] as? NSColor)?.isEqual(NSColor.magenta) == true)
     }
 
     @Test func appKitStylerKeepsHeadingStyleWhenWysiwygHeadingShowsSource() throws {
         let source = "# Title"
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.editingMode = .wysiwyg
         let document = MarkdownParsedDocument.parse(source)
         let headingIndex = try #require(document.tokens.firstIndex { $0.kind == .heading })
         let displayState = MarkdownDisplayService.makeDisplayState(
             from: source,
             mode: .wysiwyg,
-            activeTokenIndices: [headingIndex]
+            sourceRevealTokenIndices: [headingIndex],
+            configuration: configuration.coreConfiguration
         )
         let baseFont = NSFont.systemFont(ofSize: 14)
         let headingRange = NSRange(location: 0, length: (displayState.display as NSString).length)
@@ -175,7 +182,7 @@ struct MarkdownEngineAppKitTests {
             activeTokenIndices: [headingIndex],
             precomputedDocument: document,
             displayState: displayState,
-            configuration: .default
+            configuration: configuration
         )
 
         #expect(displayState.display == source)
@@ -196,27 +203,29 @@ struct MarkdownEngineAppKitTests {
 
     @Test func appKitStylerKeepsCommonMarkListMarkersVisible() {
         let text = "+ First\n* Star\n57. Offset"
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.editingMode = .wysiwyg
         let ranges = MarkdownStyler.styleAttributes(
             text: text,
             fontName: NSFont.systemFont(ofSize: 14).fontName,
             fontSize: 14,
             caretLocation: 0,
             activeTokenIndices: [],
-            configuration: .default
+            configuration: configuration
         )
         let markerRanges = [
-            NSRange(location: 0, length: 2),
-            NSRange(location: 8, length: 2),
-            NSRange(location: 15, length: 4)
+            NSRange(location: 0, length: 1),
+            NSRange(location: 8, length: 1),
+            NSRange(location: 15, length: 3)
         ]
 
         for markerRange in markerRanges {
             #expect(ranges.contains {
-                $0.range == markerRange
+                NSIntersectionRange($0.range, markerRange).length > 0
                     && $0.attributes[.foregroundColor] is NSColor
             })
             #expect(!ranges.contains {
-                $0.range == markerRange
+                NSIntersectionRange($0.range, markerRange).length > 0
                     && $0.attributes[.kern] != nil
             })
         }
@@ -401,6 +410,7 @@ struct MarkdownEngineAppKitTests {
         let tabInterval = paragraph.defaultTabInterval
 
         #expect(tabStops.count >= 3)
+        #expect(paragraph.lineBreakMode == .byCharWrapping)
         #expect(tabStops[0].alignment == .left)
         #expect(tabStops[1].alignment == .center)
         #expect(tabStops[2].alignment == .right)
@@ -442,6 +452,1246 @@ struct MarkdownEngineAppKitTests {
         #expect(tabStops[1].alignment == .right)
         #expect(abs(tabStops[0].location - (tabInterval - 18)) < 0.5)
         #expect(abs(tabStops[1].location - (900 - 18)) < 0.5)
+    }
+
+    @Test func appKitStylerExpandsRenderedTableRowHeightForLongCellWithoutPrewrappingDisplay() throws {
+        let longCell = String(repeating: "abcdef", count: 20)
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | \(longCell) | ok |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let nsDisplay = displayState.display as NSString
+        let longRange = nsDisplay.range(of: longCell)
+        try #require(longRange.location != NSNotFound)
+        #expect(displayState.display.components(separatedBy: "\n").count == 2)
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+        let rowParagraphStyles = attrs.compactMap { styledRange -> NSParagraphStyle? in
+            guard NSIntersectionRange(styledRange.range, longRange).length > 0 else { return nil }
+            return styledRange.attributes[.paragraphStyle] as? NSParagraphStyle
+        }
+
+        #expect(rowParagraphStyles.contains { $0.minimumLineHeight > 60 })
+    }
+
+    @Test func appKitStylerDoesNotUseTabRowHeightFallbackForWysiwygRenderedTables() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | \(String(repeating: "abcdef", count: 20)) | ok |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.renderedTableRowHeightAttributes(
+            text: displayState.display as NSString,
+            plans: [],
+            displayState: displayState,
+            baseFont: font,
+            layoutBridge: nil,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        #expect(attrs.isEmpty)
+    }
+
+    @Test func appKitStylerMarksHTMLBreakTableCellContinuationAsSameRenderedRow() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let nsDisplay = displayState.display as NSString
+        let headerRange = nsDisplay.range(of: "Left")
+        let firstBodyRange = nsDisplay.range(of: "col 2 is")
+        let testRange = nsDisplay.range(of: "test")
+        try #require(headerRange.location != NSNotFound)
+        try #require(firstBodyRange.location != NSNotFound)
+        try #require(testRange.location != NSNotFound)
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        #expect(attrs.contains { styledRange in
+            NSIntersectionRange(styledRange.range, testRange).length > 0
+                && styledRange.attributes[.markdownTableRowKey] != nil
+                && styledRange.attributes[.markdownTableCellColumn] as? Int == 1
+        })
+        #expect(attrs.contains { styledRange in
+            NSIntersectionRange(styledRange.range, testRange).length > 0
+                && (styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString)?.string == "centered\ntest"
+        })
+        #expect(attrs.contains { styledRange in
+            NSIntersectionRange(styledRange.range, testRange).length > 0
+                && (styledRange.attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.clear) == true
+        })
+        #expect(attrs.contains { styledRange in
+            NSIntersectionRange(styledRange.range, headerRange).length > 0
+                && (styledRange.attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.clear) == true
+        })
+        #expect(attrs.contains { styledRange in
+            NSIntersectionRange(styledRange.range, firstBodyRange).length > 0
+                && (styledRange.attributes[.foregroundColor] as? NSColor)?.isEqual(NSColor.clear) == true
+        })
+    }
+
+    @Test func appKitStylerBuildsRenderedTableCellLayoutForInlineContent() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | **data**<br>`code` | [[Page]] |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let nsDisplay = displayState.display as NSString
+        let dataRange = nsDisplay.range(of: "datacode")
+        let pageRange = nsDisplay.range(of: "Page")
+        try #require(dataRange.location != NSNotFound)
+        try #require(pageRange.location != NSNotFound)
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        let dataContent = try #require(attrs.compactMap { styledRange -> NSAttributedString? in
+            guard NSIntersectionRange(styledRange.range, dataRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString
+        }.first)
+        let pageContent = try #require(attrs.compactMap { styledRange -> NSAttributedString? in
+            guard NSIntersectionRange(styledRange.range, pageRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString
+        }.first)
+
+        #expect(dataContent.string == "data\ncode")
+        #expect(pageContent.string == "Page")
+    }
+
+    @Test func appKitStylerBuildsRenderedTableCellLayoutForInlineLatexAtom() throws {
+        let source = """
+        | Formula | Value |
+        | --- | --- |
+        | $x^2$ | ok |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let latexDisplayRange = (displayState.display as NSString).range(
+            of: MarkdownDisplayService.objectReplacementCharacter
+        )
+        try #require(latexDisplayRange.location != NSNotFound)
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(latex: SwiftMathBridge()),
+            editingMode: .wysiwyg
+        )
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: configuration
+        )
+
+        let latexContent = try #require(attrs.compactMap { styledRange -> NSAttributedString? in
+            guard NSIntersectionRange(styledRange.range, latexDisplayRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString
+        }.first)
+
+        #expect(latexContent.string == MarkdownDisplayService.objectReplacementCharacter)
+        #expect(latexContent.attribute(.attachment, at: 0, effectiveRange: nil) != nil)
+    }
+
+    @Test func appKitRenderedTableLayoutCollectsDrawableCellsFromAttributes() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let textStorage = NSTextStorage(string: displayState.display)
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        textStorage.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: fullRange)
+
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+        for styledRange in attrs {
+            textStorage.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+
+        let testDisplayRange = (displayState.display as NSString).range(of: "test")
+        try #require(testDisplayRange.location != NSNotFound)
+        let rowRange = try #require(RenderedTableLayout.rowRanges(
+            intersecting: testDisplayRange,
+            in: textStorage
+        ).first)
+        let rows = RenderedTableLayout.rows(in: textStorage)
+        let cells = RenderedTableLayout.cells(in: rowRange, textStorage: textStorage)
+
+        #expect(rows.count == 2)
+        #expect(rows.last?.displayRange == rowRange)
+        #expect(rows.last?.cellCount == 3)
+        #expect(rows.last?.hasSoftBreak == true)
+        #expect(cells.map(\.column) == [0, 1, 2])
+        #expect(cells.map { $0.content.string } == ["col 2 is", "centered\ntest", "$12"])
+        #expect(cells[1].hasSoftBreak)
+        #expect(cells[1].displayMode == .renderedCell)
+        let centerSourceRange = (source as NSString).range(of: "centered<br>test")
+        try #require(centerSourceRange.location != NSNotFound)
+        #expect(RenderedTableLayout.sourceLocation(
+            forContentOffset: 8,
+            in: cells[1],
+            sourceText: source
+        ) == centerSourceRange.location + 8)
+        #expect(RenderedTableLayout.sourceLocation(
+            forContentOffset: 9,
+            in: cells[1],
+            sourceText: source
+        ) == centerSourceRange.location + 12)
+        #expect(RenderedTableLayout.contentOffset(
+            forSourceLocation: centerSourceRange.location + 12,
+            in: cells[1],
+            sourceText: source
+        ) == 9)
+        #expect(RenderedTableLayout.sourceLocation(
+            forContentOffset: cells[1].content.length,
+            in: cells[1],
+            sourceText: source
+        ) == NSMaxRange(centerSourceRange))
+
+        let rowRect = CGRect(x: 10, y: 20, width: 480, height: 96)
+        let columnCount = RenderedTableLayout.columnCount(
+            in: rowRange,
+            textStorage: textStorage,
+            fallback: cells.count
+        )
+        let cellRects = cells.map {
+            RenderedTableLayout.cellRect(
+                rowRect: rowRect,
+                rowLocation: rowRange.location,
+                column: $0.column,
+                columnCount: columnCount,
+                textStorage: textStorage
+            )
+        }
+        let cellFrames = RenderedTableLayout.cellFrames(
+            in: rowRange,
+            rowRect: rowRect,
+            textStorage: textStorage
+        )
+        let separators = RenderedTableLayout.separatorXPositions(
+            in: rowRange,
+            rowRect: rowRect,
+            textStorage: textStorage
+        )
+
+        #expect(columnCount == 3)
+        #expect(separators.count == 2)
+        #expect(cellRects[0].maxX < cellRects[1].minX)
+        #expect(cellRects[1].maxX < cellRects[2].minX)
+        #expect(cellRects[2].maxX <= rowRect.maxX)
+        #expect(cellFrames.map { $0.cell.column } == [0, 1, 2])
+        #expect(cellFrames[0].frameRect.minX == rowRect.minX)
+        #expect(cellFrames[2].frameRect.maxX == rowRect.maxX)
+        #expect(cellFrames[1].contentRect == cellRects[1])
+        #expect(RenderedTableLayout.displayOffset(forContentOffset: 8, in: cells[1]) == 8)
+        #expect(RenderedTableLayout.displayOffset(forContentOffset: 9, in: cells[1]) == 8)
+        #expect(RenderedTableLayout.displayOffset(forContentOffset: cells[1].content.length, in: cells[1]) == cells[1].displayRange.length)
+        #expect(cellFrames[1].cell.lineFragments.count >= 2)
+        let secondLineCaretRect = try #require(RenderedTableLayout.caretRect(
+            forContentOffset: 9,
+            in: cellFrames[1]
+        ))
+        #expect(secondLineCaretRect.minY > cellFrames[1].contentRect.minY)
+        #expect(secondLineCaretRect.midY <= cellFrames[1].contentRect.maxY)
+        #expect(RenderedTableLayout.characterOffset(
+            in: cellFrames[1],
+            at: CGPoint(x: secondLineCaretRect.minX + 1, y: secondLineCaretRect.midY)
+        ) == 9)
+
+        let secondCellPoint = CGPoint(
+            x: cellFrames[1].frameRect.midX,
+            y: cellFrames[1].frameRect.midY
+        )
+        #expect(RenderedTableLayout.cellFrame(
+            at: secondCellPoint,
+            in: rowRange,
+            rowRect: rowRect,
+            textStorage: textStorage
+        )?.cell.column == 1)
+
+        let row = try #require(rows.last)
+        let layout = RenderedTableLayout(
+            layoutID: "test-table",
+            rowFrames: [
+                RenderedTableLayout.RowFrame(
+                    layoutID: "test-row",
+                    row: row,
+                    rowRect: rowRect,
+                    columnRects: RenderedTableLayoutManager().columnRects(
+                        rowRect: rowRect,
+                        columnCount: columnCount
+                    ),
+                    cellFrames: cellFrames
+                )
+            ]
+        )
+        #expect(layout.summary.layoutID == "test-table")
+        #expect(layout.summary.rowCount == 1)
+        #expect(layout.summary.cellCount == 3)
+        #expect(layout.summary.columnCount == 3)
+        #expect(layout.summary.softBreakCount == 1)
+        #expect(layout.summary.wrappedCellCount >= 1)
+        #expect(layout.summary.cellLineFragmentCount >= 4)
+        #expect(layout.summary.debugFields.contains("tableLayoutID=test-table"))
+        #expect(layout.summary.debugFields.contains("cellLineFragmentCount="))
+    }
+
+    @Test func appKitRenderedTableLayoutManagerGroupsContiguousRowsIntoSingleTables() throws {
+        func rowFrame(
+            location: Int,
+            length: Int,
+            y: CGFloat
+        ) -> RenderedTableLayout.RowFrame {
+            let displayRange = NSRange(location: location, length: length)
+            let rect = CGRect(x: 16, y: y, width: 240, height: 22)
+            return RenderedTableLayout.RowFrame(
+                layoutID: "row-\(location)",
+                row: RenderedTableLayout.Row(
+                    key: location,
+                    displayRange: displayRange,
+                    cellCount: 3,
+                    hasSoftBreak: false,
+                    hasWrappedCell: false
+                ),
+                rowRect: rect,
+                columnRects: RenderedTableLayoutManager().columnRects(
+                    rowRect: rect,
+                    columnCount: 3
+                ),
+                cellFrames: []
+            )
+        }
+
+        let firstHeader = rowFrame(location: 0, length: 12, y: 0)
+        let firstBody = rowFrame(location: 12, length: 16, y: 22)
+        let secondTable = rowFrame(location: 80, length: 14, y: 110)
+        let allRows = [firstHeader, firstBody, secondTable]
+
+        let manager = RenderedTableLayoutManager()
+        let firstLayout = manager.layout(containing: firstHeader, among: allRows)
+        #expect(firstLayout.rowFrames.map(\.row.displayRange.location) == [0, 12])
+        #expect(firstLayout.tableRect?.height == 44)
+
+        let secondLayout = manager.layout(containing: secondTable, among: allRows)
+        #expect(secondLayout.rowFrames.map(\.row.displayRange.location) == [80])
+        #expect(secondLayout.tableRect == secondTable.rowRect)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableLayoutCacheReusesRequestAndInvalidatesOnTextChange() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        var bindingText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.displayState = displayState
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: displayState,
+            coordinator: coordinator
+        )
+        let textView = fixture.textView
+        let bridge = fixture.bridge
+        let displayRange = (displayState.display as NSString).range(of: "centeredtest")
+        try #require(displayRange.location != NSNotFound)
+
+        let request = RenderedTableLayoutRequest(
+            displayRange: displayRange,
+            textView: textView,
+            layoutBridge: bridge
+        )
+        let cache = RenderedTableLayoutCache()
+        let first = cache.layouts(for: request, textView: textView, layoutBridge: bridge)
+        let second = cache.layouts(for: request, textView: textView, layoutBridge: bridge)
+
+        #expect(!first.isEmpty)
+        #expect(second.map(\.layoutID) == first.map(\.layoutID))
+        #expect(cache.missCount == 1)
+        #expect(cache.hitCount == 1)
+
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: " ")
+        let textLayoutManager = try #require(fixture.textView.textLayoutManager)
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        let changedRequest = RenderedTableLayoutRequest(
+            displayRange: NSRange(location: displayRange.location + 1, length: displayRange.length),
+            textView: textView,
+            layoutBridge: bridge
+        )
+        _ = cache.layouts(for: changedRequest, textView: textView, layoutBridge: bridge)
+        #expect(cache.missCount == 2)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableLayoutManagerBuildsFromParsedDisplayStateWithoutCellAttributes() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownParsedDocument.parse(source, configuration: configuration.coreConfiguration)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: parsed,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 220))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.configuration = configuration
+        let font = NSFont.systemFont(ofSize: 14)
+        textView.baseFont = font
+        textView.font = font
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+        textView.string = displayState.display
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+
+        let fullRange = NSRange(location: 0, length: (displayState.display as NSString).length)
+        textView.textStorage?.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: fullRange)
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+        #expect(textView.textStorage?.attribute(.markdownRenderedTableCellContent, at: 0, effectiveRange: nil) == nil)
+
+        let displayRange = (displayState.display as NSString).range(of: "centeredtest")
+        try #require(displayRange.location != NSNotFound)
+        let request = RenderedTableLayoutRequest(
+            displayRange: nil,
+            textView: textView,
+            layoutBridge: bridge,
+            parsedDocument: parsed,
+            displayState: displayState,
+            configuration: configuration
+        )
+        let layouts = RenderedTableLayoutManager.default.layouts(
+            for: request,
+            textView: textView,
+            layoutBridge: bridge
+        )
+        let allCells = layouts.flatMap(\.cells)
+        let allRowFrames = layouts.flatMap(\.rowFrames)
+        let centerCell = try #require(allCells.first { $0.column == 1 && $0.content.string.contains("centered") })
+
+        #expect(allRowFrames.count == 2)
+        #expect(allCells.count == 6)
+        #expect(centerCell.content.string == "centered\ntest")
+        #expect(centerCell.hasSoftBreak)
+        #expect(centerCell.lineFragments.count >= 2)
+        #expect(layouts.reduce(0) { $0 + $1.summary.softBreakCount } == 1)
+        #expect(layouts.reduce(0) { $0 + $1.summary.cellCount } == 6)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableLayoutManagerBuildsStandardPastedPipeTable() throws {
+        let source = """
+        | First Header  | Second Header |
+        | ------------- | ------------- |
+        | Content Cell  | Content Cell  |
+        | Content Cell  | Content Cell  |
+        """
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownParsedDocument.parse(source, configuration: configuration.coreConfiguration)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: parsed,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        var bindingText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        coordinator.displayState = displayState
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: displayState,
+            coordinator: coordinator
+        )
+
+        let request = RenderedTableLayoutRequest(
+            displayRange: nil,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge,
+            parsedDocument: parsed,
+            displayState: displayState,
+            configuration: configuration
+        )
+        let layouts = RenderedTableLayoutManager.default.layouts(
+            for: request,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge
+        )
+        let layout = try #require(layouts.first)
+        let cells = layout.cells
+
+        #expect(displayState.display == "\tFirst Header\tSecond Header\n\tContent Cell\tContent Cell\n\tContent Cell\tContent Cell")
+        #expect(layouts.count == 1)
+        #expect(layout.rowFrames.count == 3)
+        #expect(layout.summary.columnCount == 2)
+        #expect(cells.count == 6)
+        #expect(cells.filter { $0.content.string == "Content Cell" }.count == 4)
+        #expect(cells.allSatisfy { !$0.content.string.isEmpty })
+        #expect(layout.summary.debugFields.contains("layoutRowCount=3"))
+        #expect(layout.summary.debugFields.contains("layoutCellCount=6"))
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableInsertedIntoExistingDocumentReservesParagraphHeight() throws {
+        let source = """
+        # inchNote Help
+
+        inchNote is a focused Markdown editor for writing, organizing, and exporting notes.
+
+        | First Header  | Second Header |
+        | ------------- | ------------- |
+        | Content Cell  | Content Cell  |
+        | Content Cell  | Content Cell  |
+
+        ## Start Writing
+
+        - Use bold, italic, inline code, tables, task lists, math, diagrams, and images.
+        - Switch between WYSIWYG and Source mode from the toolbar or View menu.
+        """
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownParsedDocument.parse(source, configuration: configuration.coreConfiguration)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: parsed,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        var bindingText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        coordinator.displayState = displayState
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: displayState,
+            coordinator: coordinator,
+            width: 900,
+            height: 640
+        )
+        let request = RenderedTableLayoutRequest(
+            displayRange: nil,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge,
+            parsedDocument: parsed,
+            displayState: displayState,
+            configuration: configuration
+        )
+        let layout = try #require(RenderedTableLayoutManager.default.layouts(
+            for: request,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge
+        ).first)
+        let tableRect = try #require(layout.tableRect)
+        let startWritingRange = (displayState.display as NSString).range(of: "Start Writing")
+        try #require(startWritingRange.location != NSNotFound)
+        let startWritingRect = try #require(fixture.textView.viewRect(
+            forCharacterRange: startWritingRange,
+            using: fixture.bridge
+        ))
+
+        #expect(layout.rowFrames.count == 3)
+        #expect(layout.cells.count == 6)
+        #expect(startWritingRect.minY >= tableRect.maxY - 1)
+    }
+
+    @Test func appKitRenderedTableCellContentRestoresVisibleForegroundWhenNestedStylingHidesEverything() throws {
+        let source = """
+        | A | B |
+        | --- | --- |
+        | 1 | 2 |
+        """
+        let font = NSFont.systemFont(ofSize: 14)
+        let content = RenderedTableLayoutManager.attributedCellContent(
+            source: source,
+            displayMode: .renderedCell,
+            isHeader: false,
+            baseFont: font,
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            alignment: .left,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        var hasVisibleForeground = false
+        content.enumerateAttributes(
+            in: NSRange(location: 0, length: content.length),
+            options: []
+        ) { attrs, range, stop in
+            let substring = (content.string as NSString).substring(with: range)
+            guard substring.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil else {
+                return
+            }
+            if let color = attrs[.foregroundColor] as? NSColor {
+                hasVisibleForeground = color.alphaComponent > 0.01
+            } else {
+                hasVisibleForeground = true
+            }
+            if hasVisibleForeground {
+                stop.pointee = true
+            }
+        }
+
+        #expect(content.string.contains("A"))
+        #expect(hasVisibleForeground)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableLayoutManagerDoesNotFallbackToStaleAttrsForWholeTableSourceReveal() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownParsedDocument.parse(source, configuration: configuration.coreConfiguration)
+        let renderedState = MarkdownDisplayService.makeDisplayState(
+            from: parsed,
+            mode: .wysiwyg,
+            configuration: configuration.coreConfiguration
+        )
+        var bindingText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        coordinator.displayState = renderedState
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: renderedState,
+            coordinator: coordinator
+        )
+        let textStorage = try #require(fixture.textView.textStorage)
+        #expect(!RenderedTableLayout.rows(in: textStorage).isEmpty)
+
+        let wholeTableRange = NSRange(location: 0, length: (source as NSString).length)
+        let sourceRevealState = MarkdownDisplayService.makeDisplayState(
+            from: parsed,
+            mode: .wysiwyg,
+            sourceRevealRanges: [wholeTableRange],
+            configuration: configuration.coreConfiguration
+        )
+        let request = RenderedTableLayoutRequest(
+            displayRange: nil,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge,
+            parsedDocument: parsed,
+            displayState: sourceRevealState,
+            configuration: configuration
+        )
+        let layouts = RenderedTableLayoutManager.default.layouts(
+            for: request,
+            textView: fixture.textView,
+            layoutBridge: fixture.bridge
+        )
+
+        #expect(layouts.isEmpty)
+        coordinator.displayState = sourceRevealState
+        let debugFields = coordinator.wysiwygRenderedTableLayoutDebugFields()
+        #expect(debugFields.contains("tableLayoutID=none"))
+        #expect(debugFields.contains("tableLayoutGroupCount=0"))
+        #expect(debugFields.contains("layoutRowCount=0"))
+        #expect(debugFields.contains("layoutCellCount=0"))
+        #expect(debugFields.contains("tableLayoutMissing=1"))
+    }
+
+    @Test func appKitRenderedTableLayoutManagerConstrainsColumnsAndOverflow() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | short | a very very very long centered value that must wrap inside the column | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let textStorage = NSTextStorage(string: displayState.display)
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        textStorage.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: fullRange)
+
+        for styledRange in MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        ) {
+            textStorage.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+
+        let longDisplayRange = (displayState.display as NSString).range(of: "very very")
+        let rowRange = try #require(RenderedTableLayout.rowRanges(
+            intersecting: longDisplayRange,
+            in: textStorage
+        ).first)
+        var settings = RenderedTableRuntimeSettings.default
+        settings.padding = RenderedTableCellPadding(top: 4, left: 6, bottom: 4, right: 6)
+        settings.rowHeightMode = .locked(24)
+        settings.defaultVerticalAlignment = .middle
+        let manager = RenderedTableLayoutManager(runtimeSettings: settings)
+        #expect(RenderedTableLayoutManager.default.contentWidth(columnCount: 3, tableWidth: 300) == 76)
+        #expect(manager.rowHeight(forMeasuredCellHeights: [120], minimumLineHeight: 18) == 24)
+        let rowRect = CGRect(x: 10, y: 20, width: 300, height: 72)
+        let frames = manager.cellFrames(in: rowRange, rowRect: rowRect, textStorage: textStorage)
+
+        #expect(frames.count == 3)
+        #expect(frames[0].frameRect.width == 100)
+        #expect(frames[1].frameRect.minX == 110)
+        #expect(frames[2].frameRect.maxX == 310)
+        #expect(frames.allSatisfy { $0.contentRect.minX >= $0.frameRect.minX })
+        #expect(frames.allSatisfy { $0.contentRect.maxX <= $0.frameRect.maxX })
+        #expect(frames[1].hasOverflow)
+        #expect(frames[1].cell.hasOverflow)
+        #expect(frames[1].cell.hasWrappedContent)
+        #expect(frames[1].cell.verticalAlignment == .middle)
+        #expect(frames[1].drawRect.minY >= frames[1].contentRect.minY)
+        #expect(frames[1].drawRect.maxY <= frames[1].contentRect.maxY)
+        #expect(manager.separatorXPositions(in: rowRange, rowRect: rowRect, textStorage: textStorage) == [110, 210])
+
+        let row = try #require(RenderedTableLayout.row(forKey: rowRange.location, in: textStorage))
+        let layout = RenderedTableLayout(
+            layoutID: "overflow-table",
+            rowFrames: [
+                RenderedTableLayout.RowFrame(
+                    layoutID: "overflow-row",
+                    row: row,
+                    rowRect: rowRect,
+                    columnRects: manager.columnRects(rowRect: rowRect, columnCount: 3),
+                    cellFrames: frames
+                )
+            ]
+        )
+        #expect(layout.summary.overflowCellCount == 1)
+        #expect(layout.summary.wrappedCellCount >= 1)
+        #expect(layout.summary.debugFields.contains("overflowCellCount=1"))
+    }
+
+    @Test func appKitRenderedTableLayoutManagerAppliesVerticalAlignmentForShortCell() throws {
+        let source = """
+        | Left | Center |
+        | --- | --- |
+        | short | value |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let textStorage = NSTextStorage(string: displayState.display)
+        textStorage.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: NSRange(location: 0, length: textStorage.length))
+        for styledRange in MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        ) {
+            textStorage.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+
+        let valueRange = (displayState.display as NSString).range(of: "value")
+        let rowRange = try #require(RenderedTableLayout.rowRanges(
+            intersecting: valueRange,
+            in: textStorage
+        ).first)
+        var middleSettings = RenderedTableRuntimeSettings.default
+        middleSettings.defaultVerticalAlignment = .middle
+        let middleFrame = try #require(RenderedTableLayoutManager(runtimeSettings: middleSettings)
+            .cellFrames(in: rowRange, rowRect: CGRect(x: 0, y: 0, width: 240, height: 96), textStorage: textStorage)
+            .first { $0.cell.column == 1 })
+
+        var bottomSettings = RenderedTableRuntimeSettings.default
+        bottomSettings.defaultVerticalAlignment = .bottom
+        let bottomFrame = try #require(RenderedTableLayoutManager(runtimeSettings: bottomSettings)
+            .cellFrames(in: rowRange, rowRect: CGRect(x: 0, y: 0, width: 240, height: 96), textStorage: textStorage)
+            .first { $0.cell.column == 1 })
+
+        #expect(middleFrame.drawRect.minY > middleFrame.contentRect.minY)
+        #expect(middleFrame.drawRect.maxY < middleFrame.contentRect.maxY)
+        #expect(bottomFrame.drawRect.maxY == bottomFrame.contentRect.maxY)
+        #expect(bottomFrame.drawRect.minY > middleFrame.drawRect.minY)
+        let middleCaret = try #require(RenderedTableLayout.caretRect(forContentOffset: 0, in: middleFrame))
+        let bottomCaret = try #require(RenderedTableLayout.caretRect(forContentOffset: 0, in: bottomFrame))
+        #expect(middleCaret.minY >= middleFrame.drawRect.minY)
+        #expect(bottomCaret.minY >= bottomFrame.drawRect.minY)
+    }
+
+    @Test func appKitRenderedTableCellLayoutKeepsHorizontalAlignmentForCaretAndHitTest() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | left | centered | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let textStorage = NSTextStorage(string: displayState.display)
+        textStorage.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: NSRange(location: 0, length: textStorage.length))
+        for styledRange in MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        ) {
+            textStorage.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+
+        let rightRange = (displayState.display as NSString).range(of: "$12")
+        let rowRange = try #require(RenderedTableLayout.rowRanges(
+            intersecting: rightRange,
+            in: textStorage
+        ).first)
+        let frames = RenderedTableLayout.cellFrames(
+            in: rowRange,
+            rowRect: CGRect(x: 0, y: 0, width: 360, height: 64),
+            textStorage: textStorage
+        )
+        let centerFrame = try #require(frames.first { $0.cell.column == 1 })
+        let rightFrame = try #require(frames.first { $0.cell.column == 2 })
+        let centerStart = try #require(RenderedTableLayout.caretRect(forContentOffset: 0, in: centerFrame))
+        let centerEnd = try #require(RenderedTableLayout.caretRect(forContentOffset: centerFrame.cell.content.length, in: centerFrame))
+        let rightEnd = try #require(RenderedTableLayout.caretRect(forContentOffset: rightFrame.cell.content.length, in: rightFrame))
+
+        #expect(centerStart.minX > centerFrame.contentRect.minX + 8)
+        #expect(centerEnd.maxX < centerFrame.contentRect.maxX - 8)
+        #expect(rightEnd.minX > rightFrame.contentRect.midX)
+        #expect(RenderedTableLayout.characterOffset(
+            in: rightFrame,
+            at: CGPoint(x: rightFrame.contentRect.maxX - 1, y: rightEnd.midY)
+        ) == rightFrame.cell.content.length)
+        #expect(RenderedTableLayout.characterOffset(
+            in: centerFrame,
+            at: CGPoint(x: centerFrame.contentRect.midX, y: centerStart.midY)
+        ) > 0)
+    }
+
+    @Test func appKitRenderedTableCellLayoutScalesImageAtomToCellWidth() throws {
+        let image = NSImage(size: NSSize(width: 200, height: 100))
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let content = NSMutableAttributedString(attachment: attachment)
+        content.addAttribute(
+            .font,
+            value: NSFont.systemFont(ofSize: 14),
+            range: NSRange(location: 0, length: content.length)
+        )
+
+        let result = RenderedTableCellLayoutEngine.layout(
+            content: content,
+            constrainedTo: 80
+        )
+        let scaledAttachment = try #require(result.content.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
+
+        #expect(scaledAttachment.bounds.width == 80)
+        #expect(scaledAttachment.bounds.height == 40)
+        #expect(abs(result.imageScale - 0.4) < 0.001)
+        #expect(result.runs.contains { run in
+            if case .atom(let size) = run {
+                return size.width <= 80
+            }
+            return false
+        })
+    }
+
+    @MainActor
+    @Test func appKitRenderedTablePointerHitUsesLayoutCellFrame() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 220))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.configuration = configuration
+        textView.baseFont = font
+        textView.font = font
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        var storageText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        coordinator.textView = textView
+        coordinator.displayState = displayState
+        textView.delegate = coordinator
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+        coordinator.layoutBridge = bridge
+        textView.string = displayState.display
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+
+        let fullRange = NSRange(location: 0, length: (displayState.display as NSString).length)
+        textView.textStorage?.setAttributes([
+            .font: font,
+            .foregroundColor: NSColor.textColor
+        ], range: fullRange)
+        let styledRanges = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            layoutBridge: bridge,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: configuration
+        )
+        for styledRange in styledRanges {
+            textView.textStorage?.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+
+        let centerDisplayRange = (displayState.display as NSString).range(of: "centeredtest")
+        try #require(centerDisplayRange.location != NSNotFound)
+        let parsed = MarkdownParsedDocument.parse(source, configuration: configuration.coreConfiguration)
+        let request = RenderedTableLayoutRequest(
+            displayRange: centerDisplayRange,
+            textView: textView,
+            layoutBridge: bridge,
+            parsedDocument: parsed,
+            displayState: displayState,
+            configuration: configuration
+        )
+        let layouts = RenderedTableLayoutManager.default.layouts(
+            for: request,
+            textView: textView,
+            layoutBridge: bridge
+        )
+        let layout = try #require(layouts.first)
+        let cachedLayouts = coordinator.renderedTableLayouts(intersecting: centerDisplayRange, in: textView)
+        let cachedLayout = try #require(cachedLayouts.first)
+        let fullTableLayout = try #require(coordinator.renderedTableLayout(in: textView))
+        let stateDebug = coordinator.wysiwygRenderedTableLayoutDebugFields()
+        let rowFrames = layout.rowFrames
+        let centerCellFrame = try #require(rowFrames.flatMap(\.cellFrames).first { $0.cell.column == 1 && $0.cell.content.string.contains("centered") })
+        #expect(rowFrames.count == 2)
+        #expect(rowFrames.allSatisfy { $0.cellFrames.count == 3 })
+        #expect(layout.layoutID.hasPrefix("table-"))
+        #expect(cachedLayout.layoutID == layout.layoutID)
+        #expect(cachedLayout.tableRect == layout.tableRect)
+        #expect(fullTableLayout.layoutID.hasPrefix("table-"))
+        let fullTableRect = try #require(fullTableLayout.tableRect)
+        let rowTableRect = try #require(layout.tableRect)
+        #expect(fullTableRect == rowTableRect)
+        #expect(stateDebug.contains("tableLayoutID=\(fullTableLayout.layoutID)"))
+        #expect(stateDebug.contains("layoutCellCount="))
+        #expect(layout.cells.count == 6)
+        #expect(RenderedTableLayoutManager.default.tableRect(
+            intersecting: centerDisplayRange,
+            textView: textView,
+            layoutBridge: bridge
+        ) == layout.tableRect)
+
+        let hit = try #require(textView.renderedTableHit(
+            at: CGPoint(x: centerCellFrame.contentRect.maxX - 2, y: centerCellFrame.contentRect.minY + 4),
+            visibleRange: nil
+        )?.cellHit)
+
+        #expect(hit.column == 1)
+        #expect(hit.displayRange == centerCellFrame.cell.displayRange)
+        #expect(hit.displayLocation > centerCellFrame.cell.displayRange.location)
+        #expect(hit.displayLocation <= NSMaxRange(centerCellFrame.cell.displayRange))
+        #expect(hit.sourceRange == centerCellFrame.cell.sourceRange)
+        let hitSourceLocation = try #require(hit.sourceLocation)
+        #expect(hit.contentCharacterOffset > 0)
+        #expect(hit.frameRect == centerCellFrame.frameRect)
+        #expect(hit.contentRect == centerCellFrame.contentRect)
+
+        coordinator.pendingRenderedTablePointerSourceSelection = NativeTextViewCoordinator.RenderedTablePointerSourceSelection(
+            displaySelection: NSRange(location: hit.displayLocation, length: 0),
+            sourceSelection: NSRange(location: hitSourceLocation, length: 0),
+            createdAt: Date()
+        )
+        let caretRect = try #require(textView.insertionPointRect(
+            forCollapsedSelection: NSRange(location: hit.displayLocation, length: 0)
+        ))
+        #expect(caretRect.minX >= centerCellFrame.contentRect.minX)
+        #expect(caretRect.midY >= centerCellFrame.contentRect.minY)
+        #expect(caretRect.midY <= centerCellFrame.contentRect.maxY)
+
+        coordinator.pendingRenderedTablePointerSourceSelection = nil
+        let keyboardLikeSelection = NSRange(location: centerCellFrame.cell.displayRange.location + 3, length: 0)
+        let keyboardCaretRect = try #require(textView.insertionPointRect(
+            forCollapsedSelection: keyboardLikeSelection
+        ))
+        #expect(keyboardCaretRect.minX >= centerCellFrame.contentRect.minX)
+        #expect(keyboardCaretRect.maxX <= centerCellFrame.contentRect.maxX + 1)
+        #expect(keyboardCaretRect.midY >= centerCellFrame.contentRect.minY)
+        #expect(keyboardCaretRect.midY <= centerCellFrame.contentRect.maxY)
+
+        var reportedSelection: TableSelection?
+        coordinator.onTableSelectionChange = { reportedSelection = $0 }
+        textView.setSelectedRange(keyboardLikeSelection)
+        coordinator.updateTableSelection(textView: textView)
+        let tableSelection = try #require(reportedSelection)
+        #expect(tableSelection.rect == fullTableRect)
+        #expect(tableSelection.context.tableRange.location == 0)
+    }
+
+    @MainActor
+    @Test func appKitPointerHitContextPrefersRenderedTableCellHitIndex() {
+        let tableHit = RenderedTablePointerCellHit(
+            column: 2,
+            displayRange: NSRange(location: 42, length: 3),
+            displayLocation: 44,
+            sourceRange: NSRange(location: 120, length: 8),
+            sourceLocation: 122,
+            contentCharacterOffset: 2,
+            frameRect: CGRect(x: 20, y: 30, width: 140, height: 44),
+            contentRect: CGRect(x: 32, y: 37, width: 116, height: 30)
+        )
+        let context = PointerTextHitContext(
+            windowPoint: .zero,
+            localPoint: .zero,
+            clipPoint: nil,
+            viewportPoint: nil,
+            visualPoint: .zero,
+            containerPoint: .zero,
+            viewportContentPoint: nil,
+            scrollOffset: .zero,
+            fractionHitIndex: 4,
+            caretHitIndex: 5,
+            nearestCaretIndex: 6,
+            viewportFractionHitIndex: NSNotFound,
+            viewportCaretHitIndex: NSNotFound,
+            fraction: 0,
+            viewportFraction: 0,
+            hitIndices: [44, 6, 5, 4],
+            visibleRange: nil,
+            displayLength: 80,
+            displayText: "placeholder" as NSString,
+            renderedTableHit: nil,
+            renderedTableCellHit: tableHit
+        )
+        let textView = NativeTextView()
+
+        #expect(context.chosenDisplayIndex == 44)
+        #expect(textView.pointerStaticClickInsertionIndex(in: context) == 44)
+    }
+
+    @MainActor
+    @Test func appKitStorageSelectionUsesRenderedTablePointerSourceOverride() throws {
+        let source = """
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | col 2 is | centered<br>test | $12 |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let centerDisplayRange = (displayState.display as NSString).range(of: "centeredtest")
+        let centerSourceRange = (source as NSString).range(of: "centered<br>test")
+        try #require(centerDisplayRange.location != NSNotFound)
+        try #require(centerSourceRange.location != NSNotFound)
+
+        var storageText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.displayState = displayState
+
+        let displaySelection = NSRange(location: centerDisplayRange.location + 8, length: 0)
+        let sourceSelection = NSRange(location: centerSourceRange.location + 12, length: 0)
+
+        coordinator.pendingRenderedTablePointerSourceSelection = NativeTextViewCoordinator.RenderedTablePointerSourceSelection(
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection,
+            createdAt: Date()
+        )
+
+        #expect(coordinator.storageSelectionRange(forDisplaySelection: displaySelection) == sourceSelection)
+    }
+
+    @Test func appKitStylerUsesSourceTextForTableCellSourceReveal() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        let cellSourceRange = (source as NSString).range(of: "**data**")
+        try #require(cellSourceRange.location != NSNotFound)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg,
+            sourceRevealRanges: [cellSourceRange]
+        )
+        let cellDisplayRange = displayState.displayRange(forStorageRange: cellSourceRange)
+        try #require(cellDisplayRange.location != NSNotFound)
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        let cellContent = try #require(attrs.compactMap { styledRange -> NSAttributedString? in
+            guard NSIntersectionRange(styledRange.range, cellDisplayRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString
+        }.first)
+        let cellMode = try #require(attrs.compactMap { styledRange -> String? in
+            guard NSIntersectionRange(styledRange.range, cellDisplayRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellDisplayMode] as? String
+        }.first)
+
+        #expect(cellContent.string == "**data**")
+        #expect(cellMode == RenderedTableLayout.CellDisplayMode.cellSourceReveal.rawValue)
+    }
+
+    @Test func appKitStylerDoesNotBuildRenderedLayoutForWholeTableSourceReveal() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        let wholeTableRange = NSRange(location: 0, length: (source as NSString).length)
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: source,
+            mode: .wysiwyg,
+            sourceRevealRanges: [wholeTableRange]
+        )
+
+        let font = NSFont.systemFont(ofSize: 14)
+        let attrs = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+
+        #expect(!attrs.contains { $0.attributes[.markdownRenderedTableCellContent] is NSAttributedString })
+        #expect(!attrs.contains { $0.attributes[.markdownRenderedTableCellDisplayMode] != nil })
+    }
+
+    @Test func appKitSwiftMathBridgeRendersNestedLatexDelimiters() throws {
+        let renderer = SwiftMathBridge()
+        let result = try #require(renderer.render(
+            latex: #"$$\(\sqrt{3x-1}+(1+x)^2\)$$"#,
+            fontSize: 16,
+            theme: .default
+        ))
+
+        #expect(result.image.size.width > 0)
+        #expect(result.size.height > 0)
+        #expect(result.baselineOffset >= 0)
     }
 
     @MainActor
@@ -786,6 +2036,52 @@ struct MarkdownEngineAppKitTests {
             startScreenLocation: NSEvent.mouseLocation
         )
 
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
+    @Test func appKitTypingViewportAnchorRestoresDelayedTopReset() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 320, height: 1_400)
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = (1...120)
+            .map { String(format: "Line %03d", $0) }
+            .joined(separator: "\n")
+
+        window.contentView = scrollView
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+        textView.recalcOverscroll(for: scrollView)
+
+        let original = NSPoint(x: 0, y: 520)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.setSelectedRange(NSRange(location: 100, length: 0))
+
+        textView.preserveTypingScrollDuringMutation(reason: "plainTypingFastPath") {}
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let restored = textView.restoreTypingViewportAnchorBoundsChangeIfNeeded(
+            previousOrigin: original,
+            currentOrigin: .zero,
+            currentEvent: nil
+        )
+
+        #expect(restored)
         #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
     }
 
@@ -1315,6 +2611,30 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitKeyboardDistantSelectionScrollLockRestoresOrigin() async throws {
+        let fixture = try makeCaretRevealFixture()
+        let scrollView = fixture.scrollView
+        let textView = fixture.textView
+
+        let original = NSPoint(x: 0, y: 900)
+        scrollView.contentView.scroll(to: original)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.preserveKeyboardScrollIfSelectionIsDistant(
+            reason: "unit-test",
+            selection: NSRange(location: 0, length: 0),
+            duration: 0.18
+        )
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(abs(scrollView.contentView.bounds.origin.y - original.y) < 0.5)
+    }
+
+    @MainActor
     @Test func appKitWysiwygStorageEditReassertRevealSuppressionKeepsScrollPosition() throws {
         let fixture = try makeCaretRevealFixture()
         let scrollView = fixture.scrollView
@@ -1620,12 +2940,14 @@ struct MarkdownEngineAppKitTests {
         scrollView.tile()
 
         let rawClipWidth = scrollView.contentView.bounds.width
-        let expectedEditorWidth = rawClipWidth - gutterWidth
+        let expectedEditorWidth = rawClipWidth
+        let expectedTextContainerWidth = rawClipWidth - gutterWidth - 48
         textView.syncManagedWidth(to: scrollView)
 
         #expect(abs(rawClipWidth - 320) <= 0.5)
         #expect(abs(textView.frame.width - expectedEditorWidth) <= 0.5)
-        #expect(abs((textView.textContainer?.size.width ?? 0) - (expectedEditorWidth - 48)) <= 0.5)
+        #expect(abs((textView.textContainer?.size.width ?? 0) - expectedTextContainerWidth) <= 0.5)
+        #expect(abs(textView.textContainerOrigin.x - (gutterWidth + 24)) <= 0.5)
 
         let text = String(repeating: "a b c d e f g h ", count: 20)
         textView.textStorage?.setAttributedString(NSAttributedString(
@@ -1649,7 +2971,7 @@ struct MarkdownEngineAppKitTests {
             return true
         }
 
-        #expect(maxLineRight <= expectedEditorWidth + 0.5)
+        #expect(maxLineRight <= rawClipWidth - 24 + 0.5)
     }
 
     @MainActor
@@ -2420,6 +3742,50 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitWysiwygTypingApplyReappliesStateMachineSourceRevealPlan() throws {
+        var storageText = "Hello world\n\nNext paragraph"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        let result = coordinator.editorSession.dispatch(.insertText("x", replacing: nil, source: .typing))
+        #expect(coordinator.applyEditorSessionResult(result, to: textView, reason: "typing"))
+
+        let sourceRevealRanges = try #require(coordinator.displayState?.sourceRevealRanges)
+        #expect(!sourceRevealRanges.isEmpty)
+        #expect(sourceRevealRanges.first?.location == 0)
+        #expect(coordinator.editorSession.state.displayState.sourceRevealRanges == sourceRevealRanges)
+        #expect(coordinator.wysiwygInteractionState.editStateDescription.hasPrefix("nonTableEditing"))
+    }
+
+    @MainActor
     @Test func appKitStructuralWysiwygTypingCancelsDeferredSemanticRefresh() throws {
         var storageText = "Hello world"
         var isWikiLinkActive = false
@@ -2637,6 +4003,120 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitPlainWysiwygFastPathAllowsActiveSourceRevealInsertion() throws {
+        var storageText = "Hello `world`"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownDocumentQuery.snapshot(
+            for: storageText,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        let sourceRevealIndex = try #require(parsed.markup.descendants(includingSelf: true).first {
+            if case .inlineCode = $0.kind { return true }
+            return false
+        }?.tokenIndex)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: parsed.document,
+            mode: .wysiwyg,
+            activeTokenIndices: [sourceRevealIndex],
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let wordRange = (state.display as NSString).range(of: "world")
+        let insertion = NSRange(location: wordRange.location + 2, length: 0)
+        textView.setSelectedRange(insertion)
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+        coordinator.activeTokenIndices = [sourceRevealIndex]
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: textView.selectedRange(),
+            replacementString: "x"
+        ))
+
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(storageText == "Hello `woxrld`")
+        #expect(textView.string == "Hello `woxrld`")
+        #expect(coordinator.editorSession.state.sourceText == "Hello `world`")
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathAllowsActiveSourceRevealDeletion() throws {
+        var storageText = "Hello `world`"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = MarkdownDocumentQuery.snapshot(
+            for: storageText,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        let sourceRevealIndex = try #require(parsed.markup.descendants(includingSelf: true).first {
+            if case .inlineCode = $0.kind { return true }
+            return false
+        }?.tokenIndex)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: parsed.document,
+            mode: .wysiwyg,
+            activeTokenIndices: [sourceRevealIndex],
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let wordRange = (state.display as NSString).range(of: "world")
+        let deleteRange = NSRange(location: wordRange.location + 1, length: 1)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(deleteRange), length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+        coordinator.activeTokenIndices = [sourceRevealIndex]
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: deleteRange,
+            replacementString: ""
+        ))
+
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(storageText == "Hello `wrld`")
+        #expect(textView.string == "Hello `wrld`")
+        #expect(coordinator.editorSession.state.sourceText == "Hello `world`")
+    }
+
+    @MainActor
     @Test func appKitPlainWysiwygFastPathDropsStaleFlushWithoutSessionMutation() throws {
         var storageText = "Hello world"
         var isWikiLinkActive = false
@@ -2745,6 +4225,65 @@ struct MarkdownEngineAppKitTests {
         #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
         #expect(coordinator.editorSession.state.sourceText == "Hello abcworld")
         #expect(coordinator.pendingPlainTypingBatch == nil)
+    }
+
+    @MainActor
+    @Test func appKitPlainWysiwygFastPathCoalescesReplacementInsidePendingBatch() throws {
+        var storageText = "Hello world"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NativeTextView()
+        textView.configuration = coordinator.configuration
+        textView.delegate = coordinator
+        textView.string = state.display
+        let insertion = (state.display as NSString).range(of: "world")
+        textView.setSelectedRange(NSRange(location: insertion.location, length: 0))
+        coordinator.textView = textView
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: textView.selectedRange()
+        )
+
+        for character in ["a", "b", "c"] {
+            #expect(!coordinator.textView(
+                textView,
+                shouldChangeTextIn: textView.selectedRange(),
+                replacementString: character
+            ))
+        }
+        let batchID = try #require(coordinator.pendingPlainTypingBatch?.id)
+        let replaceC = NSRange(location: textView.selectedRange().location - 1, length: 1)
+
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: replaceC,
+            replacementString: "XY"
+        ))
+
+        #expect(coordinator.pendingPlainTypingBatch?.id == batchID)
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == "abXY")
+        #expect(storageText == "Hello abXYworld")
+        #expect(textView.string == "Hello abXYworld")
+        #expect(coordinator.editorSession.state.sourceText == "Hello world")
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: textView))
+        #expect(coordinator.editorSession.state.sourceText == "Hello abXYworld")
     }
 
     @MainActor
@@ -3773,6 +5312,1319 @@ struct MarkdownEngineAppKitTests {
         #expect(textView.string.contains("| Name | Count |"))
         #expect(textView.string.contains("| --- | --- |"))
         #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == false)
+        if case .editing(.wholeTableSourceEditing(let tableRange)) = coordinator.wysiwygInteractionState {
+            #expect(tableRange.location == 0)
+        } else {
+            Issue.record("Expected whole-table source editing state")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygKeyboardTableCellEditingDoesNotRevealWholeTableSource() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | **A** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        let cellRange = (state.display as NSString).range(of: "A")
+        try #require(cellRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: cellRange.location, length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.selectionEntryOrigin = .keyboard
+
+        let handled = coordinator.activateWYSIWYGTableCellSourceEditing(in: textView)
+
+        #expect(handled)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == true)
+        #expect(coordinator.displayState?.sourceRevealRanges.isEmpty == false)
+        #expect(textView.string.contains("**A**"))
+        #expect(!textView.string.contains("| --- | --- |"))
+        if case .editing(.tableCellEditing(let tableRange, let editedCellRange)) = coordinator.wysiwygInteractionState {
+            #expect(tableRange.location == 0)
+            #expect(editedCellRange.length >= 0)
+        } else {
+            Issue.record("Expected table-cell editing state")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygInteractionStateTransitionMatrixMatchesEditingModel() throws {
+        var storageText = """
+        Before **bold** after
+
+        | Name | Count |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let strongNode = try #require(parsed.markup.descendants(includingSelf: true).first { $0.kind == MarkdownMarkupKind.strong })
+        let dataRange = (storageText as NSString).range(of: "**data**")
+        try #require(dataRange.location != NSNotFound)
+        let tableContext = try #require(MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: dataRange
+        ))
+        let beforeSelection = NSRange(location: 1, length: 0)
+        let strongSelection = NSRange(location: strongNode.contentRange?.location ?? strongNode.range.location, length: 0)
+        let tableSelection = NSRange(location: dataRange.location + 2, length: 0)
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: beforeSelection,
+            sourceSelection: beforeSelection,
+            parsed: parsed,
+            reason: .pointerClick,
+            entryOrigin: .pointer
+        ) == .viewing)
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: strongSelection,
+            sourceSelection: strongSelection,
+            parsed: parsed,
+            reason: .keyboardInput,
+            entryOrigin: .keyboard
+        ) == .editing(.nonTableEditing(targetRange: strongNode.range)))
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: NSRange(location: strongSelection.location, length: 2),
+            sourceSelection: NSRange(location: strongSelection.location, length: 2),
+            parsed: parsed,
+            reason: .shiftSelection,
+            entryOrigin: .keyboard
+        ) == .editing(.nonTableSelection(selectionRange: NSRange(location: strongSelection.location, length: 2))))
+
+        if case .editing(.tableSelection(let tableRange, _)) = coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: tableSelection,
+            sourceSelection: tableSelection,
+            parsed: parsed,
+            reason: .pointerClick,
+            entryOrigin: .pointer
+        ) {
+            #expect(tableRange == tableContext.tableRange)
+        } else {
+            Issue.record("Expected pointer table selection state")
+        }
+
+        if case .editing(.tableCellEditing(let tableRange, let cellRange)) = coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: tableSelection,
+            sourceSelection: tableSelection,
+            parsed: parsed,
+            reason: .keyboardInput,
+            entryOrigin: .keyboard
+        ) {
+            #expect(tableRange == tableContext.tableRange)
+            #expect(NSIntersectionRange(cellRange, dataRange).length > 0)
+        } else {
+            Issue.record("Expected keyboard table cell editing state")
+        }
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: tableSelection,
+            sourceSelection: tableSelection,
+            parsed: parsed,
+            reason: .wholeTableSourceCommand,
+            entryOrigin: .explicitCommand
+        ) == .editing(.wholeTableSourceEditing(tableRange: tableContext.tableRange)))
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: tableSelection,
+            sourceSelection: tableSelection,
+            parsed: parsed,
+            reason: .escape,
+            entryOrigin: .keyboard
+        ) == .viewing)
+
+        #expect(coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: tableSelection,
+            sourceSelection: tableSelection,
+            parsed: parsed,
+            reason: .focusLoss,
+            entryOrigin: .programmatic
+        ) == .viewing)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellSourceRevealOnlyExpandsCurrentCellContent() throws {
+        let storageText = """
+        | Name | Count |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        let cellSourceRange = (storageText as NSString).range(of: "**data**")
+        try #require(cellSourceRange.location != NSNotFound)
+
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [cellSourceRange]
+        )
+
+        #expect(state.display.contains("**data**"))
+        #expect(!state.display.contains("| --- | --- |"))
+        #expect(!state.display.contains("| Name | Count |"))
+        #expect(state.sourceRevealTokenIndices.isEmpty)
+        #expect(state.sourceRevealRanges == [cellSourceRange])
+    }
+
+    @MainActor
+    @Test func appKitTableCellSourceEditingUsesSelectionContextAtTableEndBoundary() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        | left | zz |
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let lastCellRange = (storageText as NSString).range(of: "zz")
+        try #require(lastCellRange.location != NSNotFound)
+        let tableContext = try #require(MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: lastCellRange
+        ))
+        let renderedState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = renderedState
+
+        let textView = NSTextView()
+        textView.string = renderedState.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let tableEndSelection = NSRange(location: NSMaxRange(tableContext.tableRange), length: 0)
+        textView.setSelectedRange(renderedState.displayRange(forStorageRange: tableEndSelection))
+
+        let handled = coordinator.activateWYSIWYGTableCellSourceEditing(
+            tableRange: tableContext.tableRange,
+            sourceSelection: tableEndSelection,
+            in: textView
+        )
+
+        #expect(handled)
+        if case .editing(.tableCellEditing(let tableRange, let cellRange)) = coordinator.wysiwygInteractionState {
+            #expect(tableRange == tableContext.tableRange)
+            #expect(cellRange == lastCellRange)
+        } else {
+            Issue.record("Expected table end boundary to activate the nearest last cell")
+        }
+    }
+
+    @MainActor
+    @Test func appKitTableCellSourceSelectionKeepsInstalledRevealDisplayStable() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        | left | zz |
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let lastCellRange = (storageText as NSString).range(of: "zz")
+        try #require(lastCellRange.location != NSNotFound)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [lastCellRange]
+        )
+        coordinator.displayState = state
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.selectionEntryOrigin = .keyboard
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: state.displayRange(forStorageRange: NSRange(location: lastCellRange.location, length: 0))
+        )
+
+        let targetSelection = NSRange(location: lastCellRange.location, length: 0)
+        let handled = coordinator.applyWYSIWYGSourceSelection(
+            targetSelection,
+            entryOrigin: .keyboard,
+            to: textView
+        )
+
+        #expect(handled)
+        #expect(textView.string == state.display)
+        #expect(coordinator.displayState?.display == state.display)
+        #expect(coordinator.displayState?.sourceRevealRanges == [lastCellRange])
+        #expect(coordinator.editorSession.state.selection.storageRange == targetSelection)
+    }
+
+    @MainActor
+    @Test func appKitTableCellLeftArrowAtCellStartMovesToPreviousVisibleCell() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let nsSource = storageText as NSString
+        let previousCellRange = nsSource.range(of: "one")
+        let currentCellRange = nsSource.range(of: "two")
+        try #require(previousCellRange.location != NSNotFound)
+        try #require(currentCellRange.location != NSNotFound)
+
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [currentCellRange]
+        )
+        coordinator.displayState = state
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let initialDisplayRange = state.displayRange(forStorageRange: NSRange(location: currentCellRange.location, length: 0))
+        let initialDisplaySelection = NSRange(location: initialDisplayRange.location, length: 0)
+        textView.setSelectedRange(initialDisplaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialDisplaySelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveLeft(_:)))
+
+        #expect(handled)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == NSMaxRange(previousCellRange))
+        #expect(coordinator.displayState?.sourceRevealRanges == [previousCellRange])
+        #expect(textView.selectedRange() != initialDisplaySelection)
+    }
+
+    @MainActor
+    @Test func appKitTableCellRightArrowAtCellEndMovesToNextVisibleCell() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let nsSource = storageText as NSString
+        let currentCellRange = nsSource.range(of: "one")
+        let nextCellRange = nsSource.range(of: "two")
+        try #require(currentCellRange.location != NSNotFound)
+        try #require(nextCellRange.location != NSNotFound)
+
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [currentCellRange]
+        )
+        coordinator.displayState = state
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let initialDisplayRange = state.displayRange(forStorageRange: NSRange(location: NSMaxRange(currentCellRange), length: 0))
+        let initialDisplaySelection = NSRange(location: initialDisplayRange.location, length: 0)
+        textView.setSelectedRange(initialDisplaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialDisplaySelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveRight(_:)))
+
+        #expect(handled)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == nextCellRange.location)
+        #expect(coordinator.displayState?.sourceRevealRanges == [nextCellRange])
+        #expect(textView.selectedRange() != initialDisplaySelection)
+    }
+
+    @MainActor
+    @Test func appKitTableCellRightArrowAtTableEndMovesAfterTable() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let nsSource = storageText as NSString
+        let lastCellRange = nsSource.range(of: "two")
+        try #require(lastCellRange.location != NSNotFound)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let tableContext = try #require(MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: lastCellRange
+        ))
+
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [lastCellRange]
+        )
+        coordinator.displayState = state
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let tableEndSelection = NSRange(location: NSMaxRange(tableContext.tableRange), length: 0)
+        let initialDisplaySelection = state.displayRange(forStorageRange: tableEndSelection)
+        textView.setSelectedRange(initialDisplaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialDisplaySelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveRight(_:)))
+
+        #expect(handled)
+        let expectedSourceLocation = min(nsSource.length, NSMaxRange(tableContext.tableRange) + 1)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == expectedSourceLocation)
+        let finalState = try #require(coordinator.displayState)
+        let expectedDisplaySelection = finalState.displayRange(
+            forStorageRange: NSRange(location: expectedSourceLocation, length: 0)
+        )
+        #expect(textView.selectedRange() == expectedDisplaySelection)
+        #expect(textView.selectedRange() != initialDisplaySelection)
+    }
+
+    @MainActor
+    @Test func appKitTableCellLeftArrowAtTableEndMovesIntoVisibleCellContent() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        After
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let nsSource = storageText as NSString
+        let lastCellRange = nsSource.range(of: "two")
+        try #require(lastCellRange.location != NSNotFound)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let tableContext = try #require(MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: lastCellRange
+        ))
+
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [lastCellRange]
+        )
+        coordinator.displayState = state
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let tableEndSelection = NSRange(location: NSMaxRange(tableContext.tableRange), length: 0)
+        let initialDisplaySelection = state.displayRange(forStorageRange: tableEndSelection)
+        textView.setSelectedRange(initialDisplaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialDisplaySelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveLeft(_:)))
+
+        #expect(handled)
+        let expectedSourceLocation = max(lastCellRange.location, NSMaxRange(lastCellRange) - 1)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == expectedSourceLocation)
+        let expectedDisplaySelection = state.displayRange(
+            forStorageRange: NSRange(location: expectedSourceLocation, length: 0)
+        )
+        #expect(textView.selectedRange() == expectedDisplaySelection)
+        #expect(textView.selectedRange() != initialDisplaySelection)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableSelectionEmptyPlanClearsStaleSuppression() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | data | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let tableContext = try #require(MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: (storageText as NSString).range(of: "data")
+        ))
+        coordinator.displayState = MarkdownDisplayState(
+            mode: .wysiwyg,
+            storage: storageText,
+            display: storageText,
+            segments: [],
+            sourcePreviewSuppressedTokenIndices: [42]
+        )
+        coordinator.setWYSIWYGInteractionState(
+            .editing(.tableSelection(
+                tableRange: tableContext.tableRange,
+                selectionRange: NSRange(location: tableContext.tableRange.location, length: 0)
+            )),
+            reason: .pointerClick
+        )
+
+        let plan = coordinator.currentWYSIWYGStateDisplayPlan(
+            parsed: parsed,
+            activeTokenIndices: []
+        )
+
+        #expect(plan.sourceRevealRanges.isEmpty)
+        #expect(plan.sourceRevealTokenIndices.isEmpty)
+        #expect(plan.sourcePreviewSuppressedTokenIndices.isEmpty)
+    }
+
+    @MainActor
+    @Test func appKitKeyboardDebugFieldsIncludeRecordedSelectorAndKey() throws {
+        var storageText = "Text"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.lastKeyboardCommandSelectorName = NSStringFromSelector(#selector(NSResponder.moveLeft(_:)))
+        coordinator.lastKeyboardCommandKeyCode = 123
+        coordinator.lastKeyboardCommandCharacters = "\u{F702}"
+        coordinator.lastKeyboardCommandRecordedAt = CFAbsoluteTimeGetCurrent()
+
+        let fields = coordinator.keyboardEventDebugFields(event: nil)
+
+        #expect(fields.contains("selector=moveLeft:"))
+        #expect(fields.contains("commandKeyCode=123"))
+        #expect(fields.contains("commandChars=U+F702"))
+    }
+
+    @MainActor
+    @Test func appKitPlainTypingFastPathAppliesInsideTableCellSourceReveal() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let renderedState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = renderedState
+
+        let textView = NSTextView()
+        textView.string = renderedState.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let dataDisplayRange = (renderedState.display as NSString).range(of: "data")
+        try #require(dataDisplayRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: dataDisplayRange.location + dataDisplayRange.length, length: 0))
+        coordinator.selectionEntryOrigin = .keyboard
+
+        let activated = coordinator.activateWYSIWYGTableCellSourceEditing(in: textView)
+        #expect(activated)
+        let sourceDisplayRange = (textView.string as NSString).range(of: "data")
+        try #require(sourceDisplayRange.location != NSNotFound)
+        let insertLocation = sourceDisplayRange.location + sourceDisplayRange.length
+        textView.setSelectedRange(NSRange(location: insertLocation, length: 0))
+
+        let handled = coordinator.tryApplyPlainTypingFastPath(
+            textView: textView,
+            affectedDisplayRange: NSRange(location: insertLocation, length: 0),
+            replacement: "x"
+        )
+
+        #expect(handled)
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(textView.string.contains("**datax**"))
+        #expect(storageText.contains("**datax**"))
+        if case .editing(.tableCellEditing) = coordinator.wysiwygInteractionState {
+            // Expected state.
+        } else {
+            Issue.record("Expected plain typing to preserve table cell editing state")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygNonTableEditingDisplayPlanRevealsParagraphRange() throws {
+        var storageText = "Before **bold** after\nNext"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let sourceSelection = NSRange(location: 2, length: 0)
+
+        let nextState = coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: sourceSelection,
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            reason: .keyboardInput,
+            entryOrigin: .keyboard
+        )
+        let targetRange = (storageText as NSString).lineRange(for: sourceSelection)
+        #expect(nextState == .editing(.nonTableEditing(targetRange: targetRange)))
+
+        let plan = coordinator.currentWYSIWYGStateDisplayPlan(
+            parsed: parsed,
+            activeTokenIndices: []
+        )
+        #expect(plan.sourceRevealRanges == [targetRange])
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: plan.activeTokenIndices,
+            sourceRevealTokenIndices: plan.sourceRevealTokenIndices,
+            sourceRevealRanges: plan.sourceRevealRanges,
+            sourcePreviewSuppressedTokenIndices: plan.sourcePreviewSuppressedTokenIndices
+        )
+
+        #expect(displayState.display.contains("**bold**"))
+        let snapshot = coordinator.currentWYSIWYGDebugSnapshot(
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            entryOrigin: .keyboard
+        )
+        #expect(snapshot.interactionState.contains("nonTableEditing"))
+        #expect(snapshot.derivedDisplayState.contains("sourceReveal"))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDoubleClickActivatesNonTableSourceReveal() throws {
+        var storageText = "Before **bold** after"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let displayRange = (state.display as NSString).range(of: "bold")
+        try #require(displayRange.location != NSNotFound)
+
+        let handled = coordinator.activateWYSIWYGDoubleClickEditing(
+            atDisplayLocation: displayRange.location + 1,
+            in: textView
+        )
+
+        #expect(handled)
+        #expect(textView.string.contains("**bold**"))
+        #expect(coordinator.displayState?.sourceRevealRanges.isEmpty == false)
+        if case .editing(.nonTableEditing(let targetRange)) = coordinator.wysiwygInteractionState {
+            let parsed = coordinator.parsedDocument(for: storageText)
+            let strongNode = try #require(parsed.markup.descendants(includingSelf: true).first { $0.kind == MarkdownMarkupKind.strong })
+            #expect(targetRange == strongNode.range)
+        } else {
+            Issue.record("Expected double-click non-table editing state")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygEscapeCollapsesEditingStateToRenderedViewing() throws {
+        var storageText = "Before **bold** after"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let strongNode = try #require(parsed.markup.descendants(includingSelf: true).first { $0.kind == MarkdownMarkupKind.strong })
+        coordinator.setWYSIWYGInteractionState(
+            .editing(.nonTableEditing(targetRange: strongNode.range)),
+            reason: .keyboardInput
+        )
+        let plan = coordinator.currentWYSIWYGStateDisplayPlan(
+            parsed: parsed,
+            activeTokenIndices: []
+        )
+        let sourceRevealState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: plan.activeTokenIndices,
+            sourceRevealTokenIndices: plan.sourceRevealTokenIndices,
+            sourceRevealRanges: plan.sourceRevealRanges,
+            sourcePreviewSuppressedTokenIndices: plan.sourcePreviewSuppressedTokenIndices
+        )
+        coordinator.displayState = sourceRevealState
+        let textView = NSTextView()
+        textView.string = sourceRevealState.display
+        textView.setSelectedRange(NSRange(location: min(10, (sourceRevealState.display as NSString).length), length: 0))
+        textView.delegate = coordinator
+        coordinator.textView = textView
+
+        let collapsed = coordinator.collapseWYSIWYGEditingState(reason: .escape, textView: textView)
+
+        #expect(collapsed)
+        #expect(coordinator.wysiwygInteractionState == .viewing)
+        #expect(coordinator.displayState?.sourceRevealRanges.isEmpty == true)
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.isEmpty == true)
+        #expect(!textView.string.contains("**bold**"))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDebugSnapshotExposesStateTransitionFields() throws {
+        var storageText = "Before **bold** after"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let strongNode = try #require(parsed.markup.descendants(includingSelf: true).first { $0.kind == MarkdownMarkupKind.strong })
+        let sourceSelection = NSRange(location: strongNode.range.location + 2, length: 0)
+        coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: NSRange(location: 8, length: 0),
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            reason: .keyboardInput,
+            entryOrigin: .keyboard
+        )
+
+        let snapshot = coordinator.currentWYSIWYGDebugSnapshot(
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            entryOrigin: .keyboard
+        )
+
+        #expect(snapshot.interactionState.contains("nonTableEditing"))
+        #expect(snapshot.editState.contains("nonTableEditing"))
+        #expect(snapshot.derivedDisplayState.contains("sourceReveal"))
+        #expect(snapshot.transitionReason == "keyboardInput")
+        #expect(snapshot.selectionEntryOrigin == "keyboard")
+    }
+
+    @MainActor
+    @Test func appKitWysiwygDebugFieldsExposeRenderedTableLayoutState() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let tableNode = try #require(parsed.markup.descendants(includingSelf: true).first {
+            if case .table = $0.kind { return true }
+            return false
+        })
+        let cellRange = (storageText as NSString).range(of: "**data**")
+        try #require(cellRange.location != NSNotFound)
+        coordinator.setWYSIWYGInteractionState(
+            .editing(.tableCellEditing(tableRange: tableNode.range, cellRange: cellRange)),
+            reason: .keyboardInput
+        )
+        let plan = coordinator.currentWYSIWYGStateDisplayPlan(parsed: parsed, activeTokenIndices: [])
+        let displayState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            activeTokenIndices: plan.activeTokenIndices,
+            sourceRevealTokenIndices: plan.sourceRevealTokenIndices,
+            sourceRevealRanges: plan.sourceRevealRanges,
+            sourcePreviewSuppressedTokenIndices: plan.sourcePreviewSuppressedTokenIndices
+        )
+        coordinator.displayState = displayState
+
+        _ = try makeRenderedTableNativeTextViewFixture(
+            state: displayState,
+            coordinator: coordinator
+        )
+
+        let debugFields = coordinator.wysiwygDebugFields(
+            sourceSelection: NSRange(location: cellRange.location + 2, length: 0),
+            parsed: parsed,
+            plan: plan
+        )
+
+        #expect(debugFields.contains("tableDisplayMode=structuredEdit"))
+        #expect(debugFields.contains("cellDisplayMode=cellSourceReveal"))
+        #expect(debugFields.contains("tableRange=(\(tableNode.range.location),\(tableNode.range.length))"))
+        #expect(debugFields.contains("cellRange=(\(cellRange.location),\(cellRange.length))"))
+        #expect(debugFields.contains("layoutRowCount=2"))
+        #expect(debugFields.contains("layoutCellCount=4"))
+        #expect(debugFields.contains("layoutColumnCount=2"))
+        #expect(debugFields.contains("cellSourceRevealCount=1"))
+        #expect(debugFields.contains("cellLineFragmentCount="))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellNewlineInsertsSoftBreak() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | A | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let displayRange = (state.display as NSString).range(of: "A")
+        try #require(displayRange.location != NSNotFound)
+        textView.setSelectedRange(NSRange(location: NSMaxRange(displayRange), length: 0))
+
+        let handled = coordinator.handleNewlineCommand(in: textView)
+
+        #expect(handled)
+        #expect(storageText.contains("A<br>"))
+        #expect(coordinator.displayState?.storage == storageText)
+        let editingState = try #require(coordinator.displayState)
+        #expect(editingState.sourceRevealRanges.isEmpty == false)
+        let renderedState = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        let renderedStorage = NSTextStorage(string: renderedState.display)
+        let fullRange = NSRange(location: 0, length: renderedStorage.length)
+        renderedStorage.setAttributes([
+            .font: NSFont.systemFont(ofSize: 14),
+            .foregroundColor: NSColor.textColor
+        ], range: fullRange)
+        for styledRange in MarkdownStyler.styleAttributes(
+            text: renderedState.display,
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: renderedState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        ) {
+            renderedStorage.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+        let tableRows = RenderedTableLayout.rows(in: renderedStorage)
+        #expect(tableRows.contains { $0.hasSoftBreak })
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableCellEditing"))
+        #expect(coordinator.wysiwygRenderedTableLayoutDebugFields().contains("tableDisplayMode=structuredEdit"))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellTabMovesToNextCell() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | A | 1 |
+        """
+        let originalStorageText = storageText
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let source = storageText as NSString
+        let firstCellRange = source.range(of: "A")
+        let nextCellRange = source.range(of: "1")
+        try #require(firstCellRange.location != NSNotFound)
+        try #require(nextCellRange.location != NSNotFound)
+        let displayRange = state.displayRange(forStorageRange: firstCellRange)
+        textView.setSelectedRange(displayRange)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: displayRange
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.insertTab(_:)))
+
+        #expect(handled)
+        #expect(storageText == originalStorageText)
+        #expect(coordinator.editorSession.state.selection.storageRange == nextCellRange)
+        #expect(coordinator.displayState?.sourceRevealRanges.isEmpty == true)
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableSelection"))
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Tab navigation must not enter whole-table source editing")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellBacktabMovesToPreviousCell() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | A | 1 |
+        """
+        let originalStorageText = storageText
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let source = storageText as NSString
+        let previousCellRange = source.range(of: "A")
+        let currentCellRange = source.range(of: "1")
+        try #require(previousCellRange.location != NSNotFound)
+        try #require(currentCellRange.location != NSNotFound)
+        let displayRange = state.displayRange(forStorageRange: currentCellRange)
+        textView.setSelectedRange(displayRange)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: displayRange
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.insertBacktab(_:)))
+
+        #expect(handled)
+        #expect(storageText == originalStorageText)
+        #expect(coordinator.editorSession.state.selection.storageRange == previousCellRange)
+        #expect(coordinator.displayState?.sourceRevealRanges.isEmpty == true)
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableSelection"))
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Backtab navigation must not enter whole-table source editing")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellMoveDownUsesRenderedLayoutForSameColumn() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | alpha | one |
+        | beta | two |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let source = storageText as NSString
+        let currentCellRange = source.range(of: "one")
+        let targetCellRange = source.range(of: "two")
+        try #require(currentCellRange.location != NSNotFound)
+        try #require(targetCellRange.location != NSNotFound)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [currentCellRange]
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: state,
+            coordinator: coordinator
+        )
+        let sourceSelection = NSRange(location: NSMaxRange(currentCellRange), length: 0)
+        let displaySelection = state.displayRange(forStorageRange: sourceSelection)
+        fixture.textView.setSelectedRange(displaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: displaySelection
+        )
+
+        let handled = coordinator.textView(fixture.textView, doCommandBy: #selector(NSResponder.moveDown(_:)))
+
+        #expect(handled)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == NSMaxRange(targetCellRange))
+        #expect(coordinator.displayState?.sourceRevealRanges == [targetCellRange])
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableCellEditing"))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellMoveUpUsesRenderedLayoutForSameColumn() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | alpha | one |
+        | beta | two |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let source = storageText as NSString
+        let targetCellRange = source.range(of: "one")
+        let currentCellRange = source.range(of: "two")
+        try #require(targetCellRange.location != NSNotFound)
+        try #require(currentCellRange.location != NSNotFound)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [currentCellRange]
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: state,
+            coordinator: coordinator
+        )
+        let sourceSelection = NSRange(location: currentCellRange.location, length: 0)
+        let displaySelection = state.displayRange(forStorageRange: sourceSelection)
+        fixture.textView.setSelectedRange(displaySelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: displaySelection
+        )
+
+        let handled = coordinator.textView(fixture.textView, doCommandBy: #selector(NSResponder.moveUp(_:)))
+
+        #expect(handled)
+        #expect(coordinator.editorSession.state.selection.storageRange.location == targetCellRange.location)
+        #expect(coordinator.displayState?.sourceRevealRanges == [targetCellRange])
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableCellEditing"))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellTabAtLastCellAppendsRow() throws {
+        var storageText = """
+        | Name | Value |
+        | --- | --- |
+        | A | 1 |
+        """
+        let originalSource = storageText as NSString
+        let bodyRowRange = originalSource.range(of: "| A | 1 |")
+        let lastCellRange = originalSource.range(of: "1")
+        try #require(bodyRowRange.location != NSNotFound)
+        try #require(lastCellRange.location != NSNotFound)
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let displayRange = state.displayRange(forStorageRange: lastCellRange)
+        textView.setSelectedRange(displayRange)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: displayRange
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.insertTab(_:)))
+
+        #expect(handled)
+        #expect(storageText.contains("\n|  |  |"))
+        #expect(coordinator.editorSession.state.sourceText == storageText)
+        #expect(coordinator.editorSession.state.selection.storageRange == NSRange(
+            location: NSMaxRange(bodyRowRange) + 4,
+            length: 0
+        ))
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Tab navigation must not enter whole-table source editing")
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygSourceRevealPolicySeparatesPointerAndExplicitSourceBlockActivation() throws {
+        var storageText = """
+        Before
+
+        ```swift
+        let sample = "code"
+        ```
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let codeNode = try #require(parsed.markup.descendants(includingSelf: true).first { node in
+            if case .codeBlock = node.kind { return true }
+            return false
+        })
+
+        coordinator.setWYSIWYGInteractionState(
+            WYSIWYGInteractionState.viewing,
+            reason: WYSIWYGEditingTransitionReason.pointerClick
+        )
+        #expect(coordinator.sourceRevealPolicy(
+            for: codeNode,
+            entryOrigin: NativeTextViewCoordinator.SelectionEntryOrigin.pointer
+        ) == .rendered)
+
+        coordinator.setWYSIWYGInteractionState(
+            WYSIWYGInteractionState.editing(WYSIWYGEditState.nonTableEditing(targetRange: codeNode.range)),
+            reason: WYSIWYGEditingTransitionReason.sourceBlockActivation
+        )
+        #expect(coordinator.sourceRevealPolicy(
+            for: codeNode,
+            entryOrigin: NativeTextViewCoordinator.SelectionEntryOrigin.pointer
+        ) == .sourceReveal)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygPointerClickKeepsAtomBlocksRenderedEvenWithStaleRevealRange() throws {
+        var storageText = "Before\n\n![Lifecycle image](https://example.com/image.png \"Lifecycle image\")\n\n***\n\nAfter"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let imageNode = try #require(parsed.markup.descendants(includingSelf: true).first { node in
+            switch node.kind {
+            case .image:
+                return true
+            default:
+                return false
+            }
+        })
+        let horizontalRuleNode = try #require(parsed.markup.descendants(includingSelf: true).first { node in
+            switch node.kind {
+            case .thematicBreak:
+                return true
+            default:
+                return false
+            }
+        })
+        coordinator.displayState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [imageNode.range, horizontalRuleNode.range],
+            configuration: coordinator.configuration.coreConfiguration
+        )
+        for node in [imageNode, horizontalRuleNode] {
+            coordinator.setWYSIWYGInteractionState(
+                WYSIWYGInteractionState.viewing,
+                reason: WYSIWYGEditingTransitionReason.programmatic
+            )
+
+            let next = coordinator.transitionWYSIWYGInteractionState(
+                sourceText: storageText,
+                displaySelection: NSRange(location: node.range.location, length: 0),
+                sourceSelection: NSRange(location: node.range.location, length: 0),
+                parsed: parsed,
+                reason: WYSIWYGEditingTransitionReason.pointerClick,
+                entryOrigin: NativeTextViewCoordinator.SelectionEntryOrigin.pointer
+            )
+
+            #expect(next == .viewing)
+        }
+    }
+
+    @MainActor
+    @Test func appKitWysiwygKeyboardInlineSpanEntersSourceRevealState() throws {
+        var storageText = "Before **bold** after"
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let strongNode = try #require(parsed.markup.descendants(includingSelf: true).first { $0.kind == MarkdownMarkupKind.strong })
+        let sourceSelection = NSRange(location: strongNode.contentRange?.location ?? strongNode.range.location + 2, length: 0)
+
+        coordinator.transitionWYSIWYGInteractionState(
+            sourceText: storageText,
+            displaySelection: NSRange(location: 8, length: 0),
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            reason: WYSIWYGEditingTransitionReason.keyboardInput,
+            entryOrigin: NativeTextViewCoordinator.SelectionEntryOrigin.keyboard
+        )
+
+        #expect(coordinator.sourceRevealPolicy(
+            for: strongNode,
+            entryOrigin: NativeTextViewCoordinator.SelectionEntryOrigin.keyboard
+        ) == .sourceReveal)
     }
 
     @MainActor
@@ -3838,6 +6690,27 @@ struct MarkdownEngineAppKitTests {
         textView.string = state.display
         scrollView.documentView = textView
         textView.syncManagedWidth(to: scrollView)
+        let fullRange = NSRange(location: 0, length: (state.display as NSString).length)
+        textView.textStorage?.setAttributes(
+            [
+                .font: font,
+                .foregroundColor: NSColor.textColor
+            ],
+            range: fullRange
+        )
+        let styledRanges = MarkdownStyler.styleAttributes(
+            text: state.display,
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            layoutBridge: bridge,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: state,
+            configuration: coordinator.configuration
+        )
+        for styledRange in styledRanges {
+            textView.textStorage?.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
         textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
 
         let displaySelection = (state.display as NSString).range(of: "A")
@@ -3846,12 +6719,103 @@ struct MarkdownEngineAppKitTests {
         coordinator.updateTableSelection(textView: textView)
 
         let tableSelection = try #require(reportedSelection)
+        let tableDisplayRange = state.mergedDisplayRange(intersectingStorageRange: tableSelection.context.tableRange)
+            ?? tableSelection.context.tableRange
+        let layout = try #require(coordinator.renderedTableLayout(
+            intersecting: tableDisplayRange,
+            in: textView
+        ))
         #expect(tableSelection.columnCount == 2)
         #expect(tableSelection.bodyRowCount == 1)
         #expect(tableSelection.selectedColumnIndex == 0)
         #expect(tableSelection.currentColumnAlignment == .left)
         #expect(tableSelection.rect.width > 0)
         #expect(tableSelection.rect.height > 0)
+        #expect(tableSelection.rect == layout.tableRect)
+    }
+
+    @MainActor
+    @Test func appKitCoordinatorReportsTableSelectionForWrappedRenderedTableToolbar() throws {
+        let longCell = String(repeating: "wrapped content ", count: 10)
+        var storageText = """
+        | Name | Count |
+        | :--- | ---: |
+        | First<br>Second | \(longCell) |
+        """
+        var isWikiLinkActive = false
+        var reportedSelection: TableSelection?
+        let configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = configuration
+        coordinator.onTableSelectionChange = { reportedSelection = $0 }
+
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+
+        let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: 260, height: 180))
+        let textView = NativeTextView(usingTextLayoutManager: true)
+        textView.baseFont = font
+        textView.font = font
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        let textLayoutManager = try #require(textView.textLayoutManager)
+        let bridge = LayoutBridge(textLayoutManager)
+        textView.layoutBridge = bridge
+        coordinator.layoutBridge = bridge
+        textView.string = state.display
+        scrollView.documentView = textView
+        textView.syncManagedWidth(to: scrollView)
+
+        let fullRange = NSRange(location: 0, length: (state.display as NSString).length)
+        textView.textStorage?.setAttributes(
+            [
+                .font: font,
+                .foregroundColor: NSColor.textColor
+            ],
+            range: fullRange
+        )
+        let styledRanges = MarkdownStyler.styleAttributes(
+            text: state.display,
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            layoutBridge: bridge,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: state,
+            configuration: configuration
+        )
+        for styledRange in styledRanges {
+            textView.textStorage?.addAttributes(styledRange.attributes, range: styledRange.range)
+        }
+        textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+
+        let displaySelection = (state.display as NSString).range(of: "Second")
+        #expect(displaySelection.location != NSNotFound)
+        textView.setSelectedRange(displaySelection)
+        coordinator.updateTableSelection(textView: textView)
+
+        let tableSelection = try #require(reportedSelection)
+        let tableDisplayRange = state.mergedDisplayRange(intersectingStorageRange: tableSelection.context.tableRange)
+            ?? tableSelection.context.tableRange
+        let layout = try #require(coordinator.renderedTableLayout(
+            intersecting: tableDisplayRange,
+            in: textView
+        ))
+        #expect(tableSelection.columnCount == 2)
+        #expect(tableSelection.bodyRowCount == 1)
+        #expect(tableSelection.rect.width > 0)
+        #expect(tableSelection.rect.height > layoutBridgeDefaultLineHeight(for: font) * 1.5)
+        #expect(tableSelection.rect == layout.tableRect)
     }
 
     @MainActor
@@ -5110,7 +8074,7 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
-    @Test func appKitWysiwygDeleteCommandAtActiveWikiLinkLineStartAfterTableRevealsTableSource() throws {
+    @Test func appKitWysiwygDeleteCommandAtActiveWikiLinkLineStartAfterTableDoesNotRevealWholeTableSource() throws {
         var storageText = """
         | Option | Value |
         | :----- | ----: |
@@ -5152,13 +8116,16 @@ struct MarkdownEngineAppKitTests {
 
         #expect(handled)
         #expect(storageText.contains(#"| engine | 108 |[[Lifecycle Wiki|lifecycle-wiki]]"#))
-        #expect(textView.string.contains("| Option | Value |"))
-        #expect(!textView.string.contains("\tOption\tValue"))
-        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+        #expect(textView.string.contains("Option"))
+        #expect(!textView.string.contains("| Option | Value |"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Delete keyboard path must not enter whole-table source editing")
+        }
     }
 
     @MainActor
-    @Test func appKitWysiwygDeleteCommandAtActiveHeadingLineStartAfterTableRevealsTableSource() throws {
+    @Test func appKitWysiwygDeleteCommandAtActiveHeadingLineStartAfterTableDoesNotRevealWholeTableSource() throws {
         var storageText = """
         | Option | Value |
         | :----- | ----: |
@@ -5202,13 +8169,16 @@ struct MarkdownEngineAppKitTests {
 
         #expect(handled)
         #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
-        #expect(textView.string.contains("| Option | Value |"))
-        #expect(!textView.string.contains("\tOption\tValue"))
-        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+        #expect(textView.string.contains("Option"))
+        #expect(!textView.string.contains("| Option | Value |"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Delete keyboard path must not enter whole-table source editing")
+        }
     }
 
     @MainActor
-    @Test func appKitWysiwygDeleteCommandInNavigationFixtureAfterTableRevealsTableSource() throws {
+    @Test func appKitWysiwygDeleteCommandInNavigationFixtureAfterTableDoesNotRevealWholeTableSource() throws {
         var storageText = Self.navigationDeleteFixture(for: "heading1")
         var isWikiLinkActive = false
         let coordinator = NativeTextViewCoordinator(
@@ -5252,9 +8222,12 @@ struct MarkdownEngineAppKitTests {
 
         #expect(handled)
         #expect(storageText.contains(#"| engine | 108 |# Lifecycle H1 Heading"#))
-        #expect(textView.string.contains("| Option | Value |"))
-        #expect(!textView.string.contains("\tOption\tValue"))
-        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) == true)
+        #expect(textView.string.contains("Option"))
+        #expect(!textView.string.contains("| Option | Value |"))
+        #expect(coordinator.displayState?.sourceRevealTokenIndices.contains(tableIndex) != true)
+        if case .editing(.wholeTableSourceEditing) = coordinator.wysiwygInteractionState {
+            Issue.record("Delete keyboard path must not enter whole-table source editing")
+        }
     }
 
     @MainActor
@@ -5684,7 +8657,6 @@ struct MarkdownEngineAppKitTests {
 
         let textView = NSTextView()
         textView.string = activeState.display
-        textView.delegate = coordinator
         coordinator.textView = textView
         let tokenState = NativeTextViewCoordinator.SourceBlockRefreshTokenState(
             sourceVisibleTokens: activeState.activeTokenIndices,
@@ -5714,6 +8686,96 @@ struct MarkdownEngineAppKitTests {
 
         #expect(distantSkip)
         #expect(!codeSkip)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygSourceRevealRangeCollapseIsNotSkippedWhenPlanClearsTableCellReveal() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let parsed = coordinator.parsedDocument(for: storageText)
+        let cellRange = (storageText as NSString).range(of: "**data**")
+        try #require(cellRange.location != NSNotFound)
+        let activeState = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [cellRange]
+        )
+        coordinator.displayState = activeState
+        coordinator.lastSyncedText = storageText
+
+        let textView = NSTextView()
+        textView.string = activeState.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let tokenState = NativeTextViewCoordinator.SourceBlockRefreshTokenState(
+            sourceVisibleTokens: [],
+            explicitSourceRevealTokens: [],
+            sourcePreviewSuppressedTokens: []
+        )
+
+        let skip = coordinator.shouldSkipUnchangedSourceRevealDisplayRefresh(
+            textView: textView,
+            sourceSelection: NSRange(location: 0, length: 0),
+            parsed: parsed,
+            tokenState: tokenState,
+            currentState: activeState,
+            sourceRevealRanges: []
+        )
+
+        #expect(!skip)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygTableCellStorageEditSkipsRevealWhenCaretWasOffscreen() throws {
+        var storageText = """
+        | Name | Count |
+        | --- | --- |
+        | **data** | 1 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.setWYSIWYGInteractionState(
+            .editing(.tableCellEditing(
+                tableRange: NSRange(location: 0, length: (storageText as NSString).length),
+                cellRange: (storageText as NSString).range(of: "**data**")
+            )),
+            reason: .keyboardInput
+        )
+
+        let offscreen = coordinator.shouldScheduleWYSIWYGStorageEditReveal(
+            suppressesTransientTypingReveal: true,
+            preMutationDisplaySelection: NSRange(location: 120, length: 0),
+            preMutationVisibleDisplayRange: NSRange(location: 0, length: 40)
+        )
+        let visible = coordinator.shouldScheduleWYSIWYGStorageEditReveal(
+            suppressesTransientTypingReveal: true,
+            preMutationDisplaySelection: NSRange(location: 20, length: 0),
+            preMutationVisibleDisplayRange: NSRange(location: 0, length: 40)
+        )
+
+        #expect(!offscreen)
+        #expect(visible)
     }
 
     @MainActor
@@ -6824,6 +9886,57 @@ private func makeCaretRevealFixture() throws -> (
     textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
     textView.recalcOverscroll(for: scrollView)
     return (scrollView, textView, bridge, text)
+}
+
+@MainActor
+private func makeRenderedTableNativeTextViewFixture(
+    state: MarkdownDisplayState,
+    coordinator: NativeTextViewCoordinator,
+    width: CGFloat = 360,
+    height: CGFloat = 220
+) throws -> (
+    scrollView: ClampedScrollView,
+    textView: NativeTextView,
+    bridge: LayoutBridge
+) {
+    let font = NSFont.systemFont(ofSize: 14)
+    let scrollView = ClampedScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+    let textView = NativeTextView(usingTextLayoutManager: true)
+    textView.configuration = coordinator.configuration
+    textView.baseFont = font
+    textView.font = font
+    textView.textContainerInset = NSSize(width: 12, height: 12)
+    textView.textContainer?.lineFragmentPadding = 0
+    textView.textContainer?.widthTracksTextView = true
+    let textLayoutManager = try #require(textView.textLayoutManager)
+    let bridge = LayoutBridge(textLayoutManager)
+    textView.layoutBridge = bridge
+    coordinator.layoutBridge = bridge
+    textView.string = state.display
+    textView.delegate = coordinator
+    coordinator.textView = textView
+    scrollView.documentView = textView
+    textView.syncManagedWidth(to: scrollView)
+
+    let fullRange = NSRange(location: 0, length: (state.display as NSString).length)
+    textView.textStorage?.setAttributes([
+        .font: font,
+        .foregroundColor: NSColor.textColor
+    ], range: fullRange)
+    for styledRange in MarkdownStyler.styleAttributes(
+        text: state.display,
+        fontName: font.fontName,
+        fontSize: font.pointSize,
+        layoutBridge: bridge,
+        caretLocation: 0,
+        activeTokenIndices: [],
+        displayState: state,
+        configuration: coordinator.configuration
+    ) {
+        textView.textStorage?.addAttributes(styledRange.attributes, range: styledRange.range)
+    }
+    textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+    return (scrollView, textView, bridge)
 }
 
 private func onePixelPNGData() throws -> Data {

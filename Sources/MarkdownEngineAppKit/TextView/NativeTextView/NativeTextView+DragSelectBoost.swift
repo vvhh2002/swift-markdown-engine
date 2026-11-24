@@ -13,6 +13,7 @@ import MarkdownEngineCore
 
 private struct PointerStaticClickSelectionCorrection {
     let selectionRange: NSRange
+    let sourceSelectionRange: NSRange?
     let viewPoint: CGPoint
 }
 
@@ -80,8 +81,11 @@ extension NativeTextView {
         )
         if let pointerHitContext {
             let chosen = pointerStaticClickInsertionIndex(in: pointerHitContext) ?? NSNotFound
+            let tableCellHit = pointerHitContext.renderedTableCellHit.map {
+                "column:\($0.column),display:\($0.displayRange.location),\($0.displayRange.length),location:\($0.displayLocation),contentOffset:\($0.contentCharacterOffset)"
+            } ?? "none"
             markdownEditorUITestLog(
-                "Pointer static click hit-test. chosen=\(chosen), nearestCaret=\(pointerHitContext.nearestCaretIndex), caretHit=\(pointerHitContext.caretHitIndex), fractionHit=\(pointerHitContext.fractionHitIndex), visibleRange=\(formatDebugRange(pointerHitContext.visibleRange))"
+                "Pointer static click hit-test. chosen=\(chosen), nearestCaret=\(pointerHitContext.nearestCaretIndex), caretHit=\(pointerHitContext.caretHitIndex), fractionHit=\(pointerHitContext.fractionHitIndex), tableCellHit=\(tableCellHit), visibleRange=\(formatDebugRange(pointerHitContext.visibleRange))"
             )
         }
 
@@ -94,7 +98,10 @@ extension NativeTextView {
         ) {
             let totalMS = (CFAbsoluteTimeGetCurrent() - mouseDownStart) * 1_000
             let handlerSummary = handlerTimer.phaseSummary()
-            let message = "Pointer mouseDown complete. outcome=\(outcome), totalMS=\(totalMS), ensureLayoutMS=\(ensureLayoutMS), hitContextMS=\(hitContextMS), debugSnapshotMS=\(debugSnapshotMS), correctionPreflightMS=\(correctionPreflightMS), superMS=\(superMS), correctionApplyMS=\(correctionApplyMS), directSelectionMS=\(directSelectionMS), cooldownMS=\(sourcePasteCooldownMS ?? 0), superFallbackReason=\(superFallbackReason), handlers=\(handlerSummary)"
+            let stateDebug = coordinator.map {
+                "interactionState=\($0.wysiwygInteractionState.description), editState=\($0.wysiwygInteractionState.editStateDescription), transitionReason=\($0.lastWYSIWYGTransitionReason?.rawValue ?? "none"), selectionEntryOrigin=\($0.selectionEntryOrigin.rawValue), sourceRevealRangesCount=\($0.displayState?.sourceRevealRanges.count ?? 0), sourcePreviewSuppressedTokens=\($0.displayState?.sourcePreviewSuppressedTokenIndices.count ?? 0)"
+            } ?? "interactionState=unknown, editState=unknown, transitionReason=none, selectionEntryOrigin=unknown, sourceRevealRangesCount=0, sourcePreviewSuppressedTokens=0"
+            let message = "Pointer mouseDown complete. outcome=\(outcome), totalMS=\(totalMS), ensureLayoutMS=\(ensureLayoutMS), hitContextMS=\(hitContextMS), debugSnapshotMS=\(debugSnapshotMS), correctionPreflightMS=\(correctionPreflightMS), superMS=\(superMS), correctionApplyMS=\(correctionApplyMS), directSelectionMS=\(directSelectionMS), cooldownMS=\(sourcePasteCooldownMS ?? 0), superFallbackReason=\(superFallbackReason), handlers=\(handlerSummary), \(stateDebug)"
             markdownEditorLogger.debug("\(message, privacy: .public)")
             markdownEditorUITestLog(message)
         }
@@ -134,6 +141,21 @@ extension NativeTextView {
             publishPointerClickDebug(clickDebug, outcome: "trailingBlank")
             return
         }
+        if let pointerHitContext,
+           measurePointerHandler("renderedTable", {
+               activateRenderedTablePointerSelectionIfHit(
+                   event: event,
+                   context: pointerHitContext,
+                   sourcePasteCooldownMS: sourcePasteCooldownMS,
+                   clickScrollOrigin: clickScrollOrigin,
+                   clickStartScreenLocation: clickStartScreenLocation
+               )
+           }) {
+            finishPointerClickScrollPreservation()
+            logPointerMouseDownComplete(outcome: "renderedTableSelection")
+            publishPointerClickDebug(clickDebug, outcome: "renderedTableSelection")
+            return
+        }
         if measurePointerHandler("invisibleText", { consumeWYSIWYGInvisibleTextClickIfHit(event: event) }) {
             finishPointerClickScrollPreservation(armMomentumSuppression: false)
             logPointerMouseDownComplete(outcome: "invisibleText")
@@ -155,6 +177,20 @@ extension NativeTextView {
             return
         }
         if let pointerHitContext {
+            if event.clickCount == 2,
+               sourcePasteCooldownMS == nil,
+               let displayLocation = pointerStaticClickInsertionIndex(in: pointerHitContext),
+               measurePointerHandler("doubleClick", {
+                   coordinator?.activateWYSIWYGDoubleClickEditing(
+                       atDisplayLocation: displayLocation,
+                       in: self
+                   ) ?? false
+               }) {
+                finishPointerClickScrollPreservation()
+                logPointerMouseDownComplete(outcome: "doubleClick")
+                publishPointerClickDebug(clickDebug, outcome: "doubleClick")
+                return
+            }
             let directStart = CFAbsoluteTimeGetCurrent()
             if let directOutcome = performDirectPointerSelectionIfEligible(
                 event: event,
@@ -287,6 +323,7 @@ extension NativeTextView {
         suppressAutoRevealOnce = true
         suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
         let beforeSelection = selectedRange()
+        installRenderedTablePointerSourceSelectionOverride(from: context, displaySelection: targetRange)
         let result = setSelectedRangeIfNeeded(targetRange)
         markdownEditorUITestLog(
             "WYSIWYG pointer selection fast path. displaySelection=(\(targetRange.location), \(targetRange.length)), before=(\(beforeSelection.location), \(beforeSelection.length))"
@@ -295,6 +332,13 @@ extension NativeTextView {
             refreshInsertionPointAfterPointerSelectionCorrection(
                 from: beforeSelection,
                 to: targetRange
+            )
+        }
+        if context.renderedTableHit != nil || displaySelectionTouchesRenderedTable(targetRange) {
+            (delegate as? NativeTextViewCoordinator)?.applyRenderedTablePointerSelection(
+                textView: self,
+                displaySelection: targetRange,
+                sourceSelection: context.renderedTableCellHit.flatMap(renderedTableSourceSelection(from:))
             )
         }
         directPointerSelectionSession = DirectPointerSelectionSession(
@@ -334,6 +378,108 @@ extension NativeTextView {
             return nil
         }
         return layoutBridge.clampedDisplayRange(NSRange(location: index, length: 0))
+    }
+
+    private func renderedTableSourceSelection(from hit: RenderedTablePointerCellHit) -> NSRange? {
+        if let sourceLocation = hit.sourceLocation {
+            return NSRange(location: sourceLocation, length: 0)
+        }
+        if let sourceRange = hit.sourceRange {
+            return NSRange(location: sourceRange.location, length: 0)
+        }
+        return nil
+    }
+
+    private func activateRenderedTablePointerSelectionIfHit(
+        event: NSEvent,
+        context: PointerTextHitContext,
+        sourcePasteCooldownMS: Double?,
+        clickScrollOrigin: NSPoint?,
+        clickStartScreenLocation: NSPoint?
+    ) -> Bool {
+        guard sourcePasteCooldownMS == nil,
+              configuration.editingMode == .wysiwyg,
+              event.clickCount == 1,
+              event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
+              !hasMarkedText(),
+              let tableHit = context.renderedTableHit,
+              let coordinator = delegate as? NativeTextViewCoordinator else {
+            return false
+        }
+        if shouldForwardDirectPointerEventToInputContext(event),
+           inputContext?.handleEvent(event) == true {
+            directPointerSelectionSession = nil
+            lastPointerMouseDownPathDecision = .specialHandler(outcome: "inputContext")
+            return true
+        }
+
+        window?.makeFirstResponder(self)
+        coordinator.selectionEntryOrigin = .pointer
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
+
+        let displayLocation = tableHit.cellHit?.displayLocation
+            ?? tableHit.displayRange.location
+        let displaySelection = layoutBridge?.clampedDisplayRange(NSRange(location: displayLocation, length: 0))
+            ?? NSRange(location: min(max(0, displayLocation), (string as NSString).length), length: 0)
+        let sourceSelection = tableHit.cellHit.flatMap(renderedTableSourceSelection(from:))
+            ?? tableHit.sourceRange.map { NSRange(location: $0.location, length: 0) }
+        let beforeSelection = selectedRange()
+        installRenderedTablePointerSourceSelectionOverride(
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection
+        )
+        let result = setSelectedRangeIfNeeded(displaySelection)
+        if result == .applied {
+            refreshInsertionPointAfterPointerSelectionCorrection(
+                from: beforeSelection,
+                to: displaySelection
+            )
+        }
+        coordinator.applyRenderedTablePointerSelection(
+            textView: self,
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection
+        )
+        directPointerSelectionSession = DirectPointerSelectionSession(
+            anchorLocation: displaySelection.location,
+            startWindowPoint: event.locationInWindow,
+            startScreenLocation: clickStartScreenLocation ?? NSEvent.mouseLocation,
+            scrollOrigin: clickScrollOrigin,
+            lastSelection: displaySelection
+        )
+        lastPointerMouseDownPathDecision = .specialHandler(outcome: "renderedTableSelection")
+        markdownEditorUITestLog(
+            "Rendered table pointer selection consumed. displaySelection=(\(displaySelection.location), \(displaySelection.length)), sourceSelection=\(sourceSelection.map { "\($0.location),\($0.length)" } ?? "nil"), tableDisplayRange=\(tableHit.displayRange.location),\(tableHit.displayRange.length), tableRect=\(formatDebugRect(tableHit.tableRect))"
+        )
+        return true
+    }
+
+    private func displaySelectionTouchesRenderedTable(_ selection: NSRange) -> Bool {
+        guard configuration.editingMode == .wysiwyg,
+              let textStorage,
+              textStorage.length > 0,
+              selection.location != NSNotFound else {
+            return false
+        }
+        let location = min(max(0, selection.location), textStorage.length - 1)
+        let probeRange: NSRange
+        if selection.length > 0 {
+            probeRange = NSIntersectionRange(
+                selection,
+                NSRange(location: 0, length: textStorage.length)
+            )
+        } else {
+            probeRange = NSRange(location: location, length: 1)
+        }
+        guard probeRange.length > 0 else { return false }
+        var found = false
+        textStorage.enumerateAttribute(.markdownRenderedTableLayoutID, in: probeRange, options: []) { value, _, stop in
+            guard value != nil else { return }
+            found = true
+            stop.pointee = true
+        }
+        return found
     }
 
     private func directPointerMovementSinceStart(
@@ -378,7 +524,12 @@ extension NativeTextView {
         guard let context else {
             return "Pointer click: hitContext=nil beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
         }
-        return "Pointer click: window=\(formatDebugPoint(context.windowPoint)) local=\(formatDebugPoint(context.localPoint)) clip=\(context.clipPoint.map(formatDebugPoint) ?? "nil") viewport=\(context.viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(context.containerPoint)) viewportContent=\(context.viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(context.scrollOffset)) contentHitIndex=\(context.fractionHitIndex) contentCaretIndex=\(context.caretHitIndex) nearestCaretIndex=\(context.nearestCaretIndex) contentFraction=\(formatDebugNumber(context.fraction)) viewportHitIndex=\(context.viewportFractionHitIndex) viewportCaretIndex=\(context.viewportCaretHitIndex) viewportFraction=\(formatDebugNumber(context.viewportFraction)) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
+        let tableHit = context.renderedTableCellHit.map {
+            let sourceRange = $0.sourceRange.map { "\($0.location),\($0.length)" } ?? "none"
+            let sourceLocation = $0.sourceLocation.map(String.init) ?? "none"
+            return "tableCellHit=column:\($0.column),display:\($0.displayRange.location),\($0.displayRange.length),location:\($0.displayLocation),source:\(sourceRange),sourceLocation:\(sourceLocation),contentOffset:\($0.contentCharacterOffset),frame:\(formatDebugRect($0.frameRect)),content:\(formatDebugRect($0.contentRect))"
+        } ?? "tableCellHit=none"
+        return "Pointer click: window=\(formatDebugPoint(context.windowPoint)) local=\(formatDebugPoint(context.localPoint)) clip=\(context.clipPoint.map(formatDebugPoint) ?? "nil") viewport=\(context.viewportPoint.map(formatDebugPoint) ?? "nil") content=\(formatDebugPoint(context.containerPoint)) viewportContent=\(context.viewportContentPoint.map(formatDebugPoint) ?? "nil") scroll=\(formatDebugPoint(context.scrollOffset)) contentHitIndex=\(context.fractionHitIndex) contentCaretIndex=\(context.caretHitIndex) nearestCaretIndex=\(context.nearestCaretIndex) contentFraction=\(formatDebugNumber(context.fraction)) viewportHitIndex=\(context.viewportFractionHitIndex) viewportCaretIndex=\(context.viewportCaretHitIndex) viewportFraction=\(formatDebugNumber(context.viewportFraction)) \(tableHit) beforeSelection=\(beforeSelection.location),\(beforeSelection.length)"
     }
 
     private func sourcePastePointerCooldownRemainingMilliseconds(now: Date = Date()) -> Double? {
@@ -446,6 +597,9 @@ extension NativeTextView {
         }
         return PointerStaticClickSelectionCorrection(
             selectionRange: NSRange(location: index, length: 0),
+            sourceSelectionRange: context.renderedTableCellHit?.sourceLocation.map {
+                NSRange(location: $0, length: 0)
+            },
             viewPoint: context.localPoint
         )
     }
@@ -479,6 +633,10 @@ extension NativeTextView {
         }
         suppressAutoRevealOnce = true
         suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
+        installRenderedTablePointerSourceSelectionOverride(
+            displaySelection: correction.selectionRange,
+            sourceSelection: correction.sourceSelectionRange
+        )
         setSelectedRangeIfNeeded(correction.selectionRange)
         refreshInsertionPointAfterPointerSelectionCorrection(
             from: currentRange,
@@ -509,6 +667,39 @@ extension NativeTextView {
         }
 
         return false
+    }
+
+    private func installRenderedTablePointerSourceSelectionOverride(
+        from context: PointerTextHitContext,
+        displaySelection: NSRange
+    ) {
+        let sourceSelection = context.renderedTableCellHit?.sourceLocation.map {
+            NSRange(location: $0, length: 0)
+        }
+        installRenderedTablePointerSourceSelectionOverride(
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection
+        )
+    }
+
+    private func installRenderedTablePointerSourceSelectionOverride(
+        displaySelection: NSRange,
+        sourceSelection: NSRange?
+    ) {
+        guard displaySelection.length == 0,
+              let sourceSelection,
+              let coordinator = delegate as? NativeTextViewCoordinator else {
+            (delegate as? NativeTextViewCoordinator)?.pendingRenderedTablePointerSourceSelection = nil
+            return
+        }
+        coordinator.pendingRenderedTablePointerSourceSelection = NativeTextViewCoordinator.RenderedTablePointerSourceSelection(
+            displaySelection: displaySelection,
+            sourceSelection: sourceSelection,
+            createdAt: Date()
+        )
+        markdownEditorUITestLog(
+            "Rendered table pointer source selection override. displaySelection=(\(displaySelection.location), \(displaySelection.length)), sourceSelection=(\(sourceSelection.location), \(sourceSelection.length))"
+        )
     }
 
     private func shouldDeferPointerStaticClickSelectionCorrection(at index: Int) -> Bool {
@@ -888,10 +1079,12 @@ extension NativeTextView {
         }
 
         let origin = scrollView.contentView.bounds.origin
-        suppressAutoRevealOnce = true
-        suppressAutoRevealUntil = Date().addingTimeInterval(0.18)
-        suppressTypingRevealUntil = Date().addingTimeInterval(0.18)
-        typingRevealScrollOrigin = origin
+        beginTypingViewportAnchor(
+            origin: origin,
+            selection: selectedRange(),
+            reason: reason,
+            duration: reason == "plainTypingFastPath" ? 0.9 : 0.28
+        )
         let mutationStart = CFAbsoluteTimeGetCurrent()
         let result = mutation()
         let elapsedMS = (CFAbsoluteTimeGetCurrent() - mutationStart) * 1_000
@@ -912,6 +1105,240 @@ extension NativeTextView {
             )
         }
         return result
+    }
+
+    func beginTypingViewportAnchor(
+        origin: NSPoint,
+        selection: NSRange,
+        reason: String,
+        duration: TimeInterval
+    ) {
+        let startedAt = Date()
+        let deadline = startedAt.addingTimeInterval(duration)
+        typingViewportAnchorOrigin = origin
+        typingViewportAnchorSelection = selection
+        typingViewportAnchorStartedAt = startedAt
+        typingViewportAnchorUntil = deadline
+        typingViewportAnchorReason = reason
+        typingViewportAnchorCaretWasVisible = typingScrollPreserveCaretIsVisible()
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = deadline
+        suppressTypingRevealUntil = deadline
+        typingRevealScrollOrigin = origin
+        if isSourcePasteDiagnosticsActive {
+            markdownEditorLogger.debug(
+                "Typing viewport anchor armed. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(origin), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), durationMS=\(duration * 1_000, privacy: .public), caretVisible=\(self.typingViewportAnchorCaretWasVisible, privacy: .public)"
+            )
+        }
+    }
+
+    func restoreTypingViewportAnchorBoundsChangeIfNeeded(
+        previousOrigin: NSPoint,
+        currentOrigin: NSPoint,
+        currentEvent event: NSEvent?
+    ) -> Bool {
+        guard let origin = activeTypingViewportAnchorOrigin,
+              let deadline = typingViewportAnchorUntil,
+              let startedAt = typingViewportAnchorStartedAt,
+              let scrollView = enclosingScrollView else {
+            return false
+        }
+
+        if event?.type == .scrollWheel {
+            clearTypingViewportAnchor(reason: "scrollWheel", expectedDeadline: nil)
+            return false
+        }
+        if didReceiveScrollWheel(since: startedAt) {
+            clearTypingViewportAnchor(reason: "userScroll", expectedDeadline: nil)
+            return false
+        }
+
+        guard abs(currentOrigin.x - origin.x) > 0.5 || abs(currentOrigin.y - origin.y) > 0.5 else {
+            return false
+        }
+
+        let visibleHeight = max(scrollView.contentView.bounds.height, 1)
+        let presentationOrigin = scrollView.contentView.layer?.presentation()?.bounds.origin
+        let previousMatchesAnchor = abs(previousOrigin.x - origin.x) <= 2
+            && abs(previousOrigin.y - origin.y) <= 2
+        let presentationMatchesAnchor = presentationOrigin.map {
+            abs($0.x - origin.x) <= 2 && abs($0.y - origin.y) <= 2
+        } ?? false
+        let resetToTop = currentOrigin.y <= 1 && origin.y > max(visibleHeight, 100)
+        let largeJump = abs(currentOrigin.y - origin.y) > max(visibleHeight * 0.75, 240)
+        let protectedTypingReset = largeJump
+            && (previousMatchesAnchor || presentationMatchesAnchor || typingViewportAnchorCaretWasVisible)
+
+        guard resetToTop || protectedTypingReset else {
+            if isSourcePasteDiagnosticsActive {
+                markdownEditorLogger.debug(
+                    "Typing viewport anchor observed non-reset bounds change. reason=\(self.typingViewportAnchorReason ?? "unknown", privacy: .public), previous=\(self.formatDebugPoint(previousOrigin), privacy: .public), current=\(self.formatDebugPoint(currentOrigin), privacy: .public), anchor=\(self.formatDebugPoint(origin), privacy: .public), presentation=\(presentationOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), caretWasVisible=\(self.typingViewportAnchorCaretWasVisible, privacy: .public), \(self.debugScrollEventDescription(event), privacy: .public)"
+                )
+            }
+            return false
+        }
+
+        restorePointerStaticClickScrollPosition(to: origin, in: scrollView)
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = deadline
+        suppressTypingRevealUntil = deadline
+        typingRevealScrollOrigin = origin
+        let selectedRange = selectedRange()
+        markdownEditorLogger.debug(
+            "Typing viewport anchor restored. reason=\(self.typingViewportAnchorReason ?? "unknown", privacy: .public), previous=\(self.formatDebugPoint(previousOrigin), privacy: .public), current=\(self.formatDebugPoint(currentOrigin), privacy: .public), restored=\(self.formatDebugPoint(origin), privacy: .public), presentation=\(presentationOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), resetToTop=\(resetToTop, privacy: .public), protectedTypingReset=\(protectedTypingReset, privacy: .public), caretWasVisible=\(self.typingViewportAnchorCaretWasVisible, privacy: .public), selected=(\(selectedRange.location, privacy: .public), \(selectedRange.length, privacy: .public)), \(self.debugScrollEventDescription(event), privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "Typing viewport anchor restored. reason=\(self.typingViewportAnchorReason ?? "unknown"), previous=\(self.formatDebugPoint(previousOrigin)), current=\(self.formatDebugPoint(currentOrigin)), restored=\(self.formatDebugPoint(origin)), presentation=\(presentationOrigin.map { self.formatDebugPoint($0) } ?? "nil"), resetToTop=\(resetToTop), protectedTypingReset=\(protectedTypingReset), caretWasVisible=\(self.typingViewportAnchorCaretWasVisible), selected=(\(selectedRange.location), \(selectedRange.length)), \(self.debugScrollEventDescription(event))"
+        )
+        return true
+    }
+
+    private var activeTypingViewportAnchorOrigin: NSPoint? {
+        guard let origin = typingViewportAnchorOrigin,
+              let deadline = typingViewportAnchorUntil else {
+            return nil
+        }
+        guard Date() < deadline else {
+            clearTypingViewportAnchor(reason: "expired", expectedDeadline: deadline)
+            return nil
+        }
+        return origin
+    }
+
+    private func clearTypingViewportAnchor(reason: String, expectedDeadline: Date?) {
+        guard typingViewportAnchorOrigin != nil || typingViewportAnchorUntil != nil else {
+            return
+        }
+        let shouldLog = isSourcePasteDiagnosticsActive || reason != "expired"
+        if shouldLog {
+            markdownEditorLogger.debug(
+                "Typing viewport anchor cleared. reason=\(reason, privacy: .public), origin=\(self.typingViewportAnchorOrigin.map { self.formatDebugPoint($0) } ?? "nil", privacy: .public), selection=\(self.typingViewportAnchorSelection.map { "\($0.location),\($0.length)" } ?? "nil", privacy: .public), expectedDeadlineMatch=\(expectedDeadline == nil || expectedDeadline == self.typingViewportAnchorUntil, privacy: .public)"
+            )
+        }
+        typingViewportAnchorOrigin = nil
+        typingViewportAnchorSelection = nil
+        typingViewportAnchorStartedAt = nil
+        typingViewportAnchorUntil = nil
+        typingViewportAnchorReason = nil
+        typingViewportAnchorCaretWasVisible = false
+    }
+
+    func preserveKeyboardScrollIfSelectionIsDistant(
+        reason: String,
+        selection requestedSelection: NSRange? = nil,
+        duration: TimeInterval = 0.38
+    ) {
+        func traceFields(currentScroll: CGPoint? = nil) -> String {
+            (delegate as? NativeTextViewCoordinator)?.keyboardNavigationTraceDebugFields(
+                textView: self,
+                currentScroll: currentScroll
+            ) ?? "keyboardTraceID=0"
+        }
+        func shouldLogKeyboardDecision() -> Bool {
+            guard let coordinator = delegate as? NativeTextViewCoordinator,
+                  coordinator.lastKeyboardNavigationTraceID > 0 else {
+                return isSourcePasteDiagnosticsActive
+            }
+            return isSourcePasteDiagnosticsActive
+                || CFAbsoluteTimeGetCurrent() - coordinator.lastKeyboardNavigationTraceStartedAt < 1.5
+        }
+        func logDecision(
+            _ decision: String,
+            selection: NSRange,
+            visibleRange: NSRange?,
+            distance: Int? = nil,
+            threshold: Int? = nil
+        ) {
+            guard shouldLogKeyboardDecision() else { return }
+            markdownEditorLogger.debug(
+                "Keyboard scroll preserve decision. reason=\(reason, privacy: .public), decision=\(decision, privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), visibleRange=\(self.formatDebugRange(visibleRange), privacy: .public), distance=\(distance.map(String.init) ?? "nil", privacy: .public), threshold=\(threshold.map(String.init) ?? "nil", privacy: .public), \(traceFields(), privacy: .public), visibility={\(self.keyboardNavigationVisibilitySnapshot(reason: "scrollPreserve.\(decision)", selection: selection), privacy: .public)}"
+            )
+        }
+
+        let selection = requestedSelection ?? selectedRange()
+        guard let scrollView = enclosingScrollView else {
+            logDecision("missingScrollView", selection: selection, visibleRange: nil)
+            return
+        }
+        guard let visibleRange = layoutBridge?.visibleDisplayRange(in: visibleRect),
+              visibleRange.location != NSNotFound,
+              visibleRange.length > 0 else {
+            logDecision("missingVisibleRange", selection: selection, visibleRange: nil)
+            return
+        }
+        guard selection.location != NSNotFound else {
+            logDecision("invalidSelection", selection: selection, visibleRange: visibleRange)
+            return
+        }
+        if selection.length > 0,
+           NSIntersectionRange(selection, visibleRange).length > 0 {
+            logDecision("selectionIntersectsVisibleRange", selection: selection, visibleRange: visibleRange)
+            return
+        }
+
+        let selectionStart = selection.location
+        let selectionEnd = max(selection.location, NSMaxRange(selection))
+        let distance: Int
+        if selectionEnd < visibleRange.location {
+            distance = visibleRange.location - selectionEnd
+        } else if selectionStart > NSMaxRange(visibleRange) {
+            distance = selectionStart - NSMaxRange(visibleRange)
+        } else {
+            logDecision("selectionWithinVisibleRange", selection: selection, visibleRange: visibleRange)
+            return
+        }
+
+        let threshold = max(600, visibleRange.length * 2)
+        guard distance > threshold else {
+            logDecision(
+                "distanceBelowThreshold",
+                selection: selection,
+                visibleRange: visibleRange,
+                distance: distance,
+                threshold: threshold
+            )
+            return
+        }
+
+        let origin = scrollView.contentView.bounds.origin
+        let startedAt = Date()
+        let deadline = startedAt.addingTimeInterval(duration)
+        let lockOrigin = clampedPointerScrollOrigin(origin, in: scrollView)
+        pointerScrollLockOrigin = lockOrigin
+        pointerScrollLockUntil = deadline
+        suppressAutoRevealOnce = true
+        suppressAutoRevealUntil = deadline
+        suppressTypingRevealUntil = deadline
+        markdownEditorLogger.debug(
+            "Keyboard distant selection scroll lock armed. reason=\(reason, privacy: .public), origin=\(self.formatDebugPoint(lockOrigin), privacy: .public), selection=(\(selection.location, privacy: .public), \(selection.length, privacy: .public)), visibleRange=(\(visibleRange.location, privacy: .public), \(visibleRange.length, privacy: .public)), distance=\(distance, privacy: .public), threshold=\(threshold, privacy: .public), \(traceFields(currentScroll: lockOrigin), privacy: .public), visibility={\(self.keyboardNavigationVisibilitySnapshot(reason: "scrollPreserve.armed", selection: selection), privacy: .public)}"
+        )
+
+        for delay in [0, 16, 50, 120, 220, 360] where Double(delay) <= duration * 1_000 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak scrollView] in
+                guard let self,
+                      let scrollView else {
+                    return
+                }
+                if self.didReceiveScrollWheel(since: startedAt) {
+                    self.clearPointerScrollLock(reason: "\(reason)-userScroll", expectedDeadline: deadline)
+                    return
+                }
+                guard let activeOrigin = self.activePointerScrollLockOrigin,
+                      self.isSameScrollOrigin(activeOrigin, lockOrigin) else {
+                    return
+                }
+                self.restorePointerStaticClickScrollPosition(to: lockOrigin, in: scrollView)
+                if self.isSourcePasteDiagnosticsActive || shouldLogKeyboardDecision() {
+                    markdownEditorLogger.debug(
+                        "Keyboard distant selection scroll lock tick. reason=\(reason, privacy: .public), delayMS=\(delay, privacy: .public), origin=\(self.formatDebugPoint(lockOrigin), privacy: .public), \(traceFields(currentScroll: scrollView.contentView.bounds.origin), privacy: .public), visibility={\(self.keyboardNavigationVisibilitySnapshot(reason: "scrollPreserve.tick.\(delay)", selection: selection), privacy: .public)}"
+                    )
+                }
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { [weak self] in
+            self?.clearPointerScrollLock(reason: "\(reason)-deadline", expectedDeadline: deadline)
+        }
     }
 
     private func typingScrollPreserveCaretIsVisible() -> Bool {
@@ -1142,6 +1569,106 @@ extension NativeTextView {
         }.joined(separator: ";")
 
         return "reason=\(reason), scroll=\(formatDebugPoint(clipBounds.origin)), clip=\(formatDebugRect(clipBounds)), visible=\(formatDebugRect(visible)), frame=\(formatDebugRect(frame)), bounds=\(formatDebugRect(bounds)), containerOrigin=\(formatDebugPoint(textContainerOrigin)), containerInset=\(formatDebugSize(textContainerInset)), containerSize=\(formatDebugSize(textContainerSize)), scrollableHeight=\(formatDebugNumber(scrollableContentHeight)), baseHeight=\(formatDebugNumber(baseContentHeight)), overscroll=\(formatDebugNumber(activeBottomOverscroll)), visibleRange=\(formatDebugRange(visibleRange)), probes=(top:\(topProbe), mid:\(midProbe), bottom:\(bottomProbe)), selected=(\(selected.location), \(selected.length)), textLength=\(textLength), ranges=[\(rangeSummaries)]"
+    }
+
+    func keyboardNavigationVisibilitySnapshot(
+        reason: String,
+        selection requestedSelection: NSRange? = nil,
+        ranges: [(String, NSRange)] = []
+    ) -> String {
+        let nsText = string as NSString
+        let textLength = nsText.length
+        let scrollView = enclosingScrollView
+        let clipBounds = scrollView?.contentView.bounds ?? .zero
+        let visible = visibleRect
+        let selection = requestedSelection ?? selectedRange()
+        let visibleDisplayRange = layoutBridge?.visibleDisplayRange(in: visible)
+        let visibleCharacterRange = layoutBridge?.visibleCharacterRange(in: visible)
+        let caretRect = selection.length == 0 ? insertionPointRect(forCollapsedSelection: selection) : nil
+        let caretViewportRect = caretRect.map {
+            CGRect(
+                x: $0.origin.x - clipBounds.origin.x,
+                y: $0.origin.y - clipBounds.origin.y,
+                width: $0.width,
+                height: $0.height
+            )
+        }
+        let caretVisibleByRect = caretRect.map { rect in
+            guard !rect.isNull, !rect.isInfinite, rect.height > 0 else { return false }
+            return (rect.maxY >= visible.minY && rect.minY <= visible.maxY)
+                || (rect.maxY >= clipBounds.minY && rect.minY <= clipBounds.maxY)
+        } ?? false
+        let caretVisibleByDisplayRange = visibleDisplayRange.map { range in
+            guard range.location != NSNotFound else { return false }
+            return selection.location >= range.location && selection.location <= NSMaxRange(range)
+        } ?? false
+        let caretVerticalDistance = caretRect.map { rect -> String in
+            "above=\(formatDebugNumber(rect.minY - visible.minY)),below=\(formatDebugNumber(visible.maxY - rect.maxY))"
+        } ?? "nil"
+        let indicator = subviews.first { String(describing: type(of: $0)) == "NSTextInsertionIndicator" }
+        let indicatorFrame = indicator.map { formatDebugRect($0.frame) } ?? "nil"
+        let indicatorViewportFrame = indicator.map {
+            formatDebugRect(
+                CGRect(
+                    x: $0.frame.origin.x - clipBounds.origin.x,
+                    y: $0.frame.origin.y - clipBounds.origin.y,
+                    width: $0.frame.width,
+                    height: $0.frame.height
+                )
+            )
+        } ?? "nil"
+        let indicatorHidden = indicator?.isHidden ?? false
+        let rangeSummaries = ranges.map {
+            pointerRangeGeometryDebugSummary(name: $0.0, range: $0.1, scrollOrigin: clipBounds.origin)
+        }.joined(separator: ";")
+        let visualViewport = keyboardVisualViewportSnapshot(
+            reason: reason,
+            selection: selection
+        )
+
+        return "reason=\(reason), scroll=\(formatDebugPoint(clipBounds.origin)), clip=\(formatDebugRect(clipBounds)), visible=\(formatDebugRect(visible)), selection=(\(selection.location),\(selection.length)), textLength=\(textLength), visibleDisplayRange=\(formatDebugRange(visibleDisplayRange)), visibleCharacterRange=\(formatDebugRange(visibleCharacterRange)), caretRect=\(caretRect.map(formatDebugRect) ?? "nil"), caretViewport=\(caretViewportRect.map(formatDebugRect) ?? "nil"), caretVisibleByRect=\(caretVisibleByRect), caretVisibleByDisplayRange=\(caretVisibleByDisplayRange), caretVerticalDistance=(\(caretVerticalDistance)), insertionIndicatorFrame=\(indicatorFrame), insertionIndicatorViewport=\(indicatorViewportFrame), insertionIndicatorHidden=\(indicatorHidden), visualViewport={\(visualViewport)}, ranges=[\(rangeSummaries)]"
+    }
+
+    func keyboardVisualViewportSnapshot(
+        reason: String,
+        selection requestedSelection: NSRange? = nil
+    ) -> String {
+        let scrollView = enclosingScrollView
+        let clipView = scrollView?.contentView
+        let selection = requestedSelection ?? selectedRange()
+        let visible = visibleRect
+        let windowVisible = convert(visible, to: nil)
+        let screenVisible = window?.convertToScreen(windowVisible)
+        let textPresentationFrame = layer?.presentation()?.frame
+        let textPresentationBounds = layer?.presentation()?.bounds
+        let clipPresentationBounds = clipView?.layer?.presentation()?.bounds
+        let documentView = scrollView?.documentView
+        let textContainerSize = textContainer?.size ?? .zero
+        let lineFragmentPadding = textContainer?.lineFragmentPadding ?? 0
+        let indicator = subviews.first { String(describing: type(of: $0)) == "NSTextInsertionIndicator" }
+        let indicatorWindowFrame = indicator.flatMap { view -> CGRect? in
+            guard let superview = view.superview else { return nil }
+            return superview.convert(view.frame, to: nil)
+        }
+        let indicatorScreenFrame = indicatorWindowFrame.flatMap { rect in
+            window?.convertToScreen(rect)
+        }
+        let contentInsets = scrollView.map {
+            "top=\(formatDebugNumber($0.contentInsets.top)),left=\(formatDebugNumber($0.contentInsets.left)),bottom=\(formatDebugNumber($0.contentInsets.bottom)),right=\(formatDebugNumber($0.contentInsets.right))"
+        } ?? "nil"
+        let scrollElasticity = scrollView.map {
+            "vertical=\($0.verticalScrollElasticity.rawValue),horizontal=\($0.horizontalScrollElasticity.rawValue)"
+        } ?? "nil"
+        let verticalScroller = scrollView?.verticalScroller.map {
+            "value=\(formatDebugNumber(CGFloat($0.doubleValue))),knob=\(formatDebugNumber(CGFloat($0.knobProportion))),hidden=\($0.isHidden)"
+        } ?? "nil"
+        let visibleDisplayRange = layoutBridge?.visibleDisplayRange(in: visible)
+        let visibleCharacterRange = layoutBridge?.visibleCharacterRange(in: visible)
+        let caretRect = selection.length == 0 ? insertionPointRect(forCollapsedSelection: selection) : nil
+        let caretWindow = caretRect.map { convert($0, to: nil) }
+        let caretScreen = caretWindow.flatMap { window?.convertToScreen($0) }
+
+        return "reason=\(reason), scrollViewFrame=\(scrollView.map { formatDebugRect($0.frame) } ?? "nil"), scrollViewBounds=\(scrollView.map { formatDebugRect($0.bounds) } ?? "nil"), contentInsets={\(contentInsets)}, elasticity={\(scrollElasticity)}, verticalScroller={\(verticalScroller)}, clipFrame=\(clipView.map { formatDebugRect($0.frame) } ?? "nil"), clipBounds=\(clipView.map { formatDebugRect($0.bounds) } ?? "nil"), clipDocumentVisible=\(clipView.map { formatDebugRect($0.documentVisibleRect) } ?? "nil"), clipPresentationBounds=\(clipPresentationBounds.map(formatDebugRect) ?? "nil"), documentViewFrame=\(documentView.map { formatDebugRect($0.frame) } ?? "nil"), documentViewBounds=\(documentView.map { formatDebugRect($0.bounds) } ?? "nil"), textFrame=\(formatDebugRect(frame)), textBounds=\(formatDebugRect(bounds)), textPresentationFrame=\(textPresentationFrame.map(formatDebugRect) ?? "nil"), textPresentationBounds=\(textPresentationBounds.map(formatDebugRect) ?? "nil"), visible=\(formatDebugRect(visible)), visibleWindow=\(formatDebugRect(windowVisible)), visibleScreen=\(screenVisible.map(formatDebugRect) ?? "nil"), containerOrigin=\(formatDebugPoint(textContainerOrigin)), containerInset=\(formatDebugSize(textContainerInset)), containerSize=\(formatDebugSize(textContainerSize)), lineFragmentPadding=\(formatDebugNumber(lineFragmentPadding)), scrollableHeight=\(formatDebugNumber(scrollableContentHeight)), baseHeight=\(formatDebugNumber(baseContentHeight)), overscroll=\(formatDebugNumber(activeBottomOverscroll)), visibleDisplayRange=\(formatDebugRange(visibleDisplayRange)), visibleCharacterRange=\(formatDebugRange(visibleCharacterRange)), selection=(\(selection.location),\(selection.length)), caretRect=\(caretRect.map(formatDebugRect) ?? "nil"), caretWindow=\(caretWindow.map(formatDebugRect) ?? "nil"), caretScreen=\(caretScreen.map(formatDebugRect) ?? "nil"), insertionIndicatorFrame=\(indicator.map { formatDebugRect($0.frame) } ?? "nil"), insertionIndicatorWindow=\(indicatorWindowFrame.map(formatDebugRect) ?? "nil"), insertionIndicatorScreen=\(indicatorScreenFrame.map(formatDebugRect) ?? "nil"), insertionIndicatorHidden=\(indicator?.isHidden ?? false), windowKey=\(window?.isKeyWindow ?? false), firstResponderIsTextView=\(window?.firstResponder === self)"
     }
 
     private func pointerVisibleProbeIndex(fraction: CGFloat, in visible: CGRect) -> Int {

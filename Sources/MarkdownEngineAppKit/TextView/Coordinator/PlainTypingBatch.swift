@@ -25,7 +25,8 @@ private enum PlainTypingFastPathGuardReason: String {
     case markedText
     case undoRedo
     case invalidRange
-    case replacementNotSingleCharacter
+    case replacementTooLarge
+    case emptyEdit
     case structureCharacter
     case selectionNotCollapsed
     case appendMismatch
@@ -74,41 +75,91 @@ struct PendingPlainTypingBatch {
         replacementStorageLength - originalSourceRange.length
     }
 
-    func canAppend(
+    private func pendingDisplayReplacementRangeContains(_ range: NSRange) -> Bool {
+        let replacementRange = NSRange(
+            location: originalDisplayRange.location,
+            length: replacementDisplayLength
+        )
+        if replacementRange.length == 0 {
+            return range.location == replacementRange.location && range.length == 0
+        }
+        return range.location >= replacementRange.location
+            && NSMaxRange(range) <= NSMaxRange(replacementRange)
+    }
+
+    private func pendingStorageReplacementRangeContains(_ range: NSRange) -> Bool {
+        let replacementRange = NSRange(
+            location: originalSourceRange.location,
+            length: replacementStorageLength
+        )
+        if replacementRange.length == 0 {
+            return range.location == replacementRange.location && range.length == 0
+        }
+        return range.location >= replacementRange.location
+            && NSMaxRange(range) <= NSMaxRange(replacementRange)
+    }
+
+    func canApply(
         affectedDisplayRange: NSRange,
+        affectedSourceRange: NSRange,
         selectedDisplayRange currentSelection: NSRange,
         replacement: String,
         textViewString: String
     ) -> Bool {
+        let replacementLength = (replacement as NSString).length
         guard textViewString == currentDisplayText,
-              currentSelection.location == selectedDisplayRange.location,
-              currentSelection.length == selectedDisplayRange.length,
               currentSelection.length == 0,
-              affectedDisplayRange.location == selectedDisplayRange.location,
-              affectedDisplayRange.length == 0,
-              (replacement as NSString).length == 1 else {
+              (currentSelection.location == affectedDisplayRange.location
+                || currentSelection.location == NSMaxRange(affectedDisplayRange)),
+              affectedDisplayRange.location != NSNotFound,
+              affectedDisplayRange.length >= 0,
+              NSMaxRange(affectedDisplayRange) <= (currentDisplayText as NSString).length,
+              affectedSourceRange.location != NSNotFound,
+              affectedSourceRange.length >= 0,
+              NSMaxRange(affectedSourceRange) <= (currentSourceText as NSString).length,
+              replacementLength <= 4,
+              affectedDisplayRange.length > 0 || replacementLength > 0,
+              pendingDisplayReplacementRangeContains(affectedDisplayRange),
+              pendingStorageReplacementRangeContains(affectedSourceRange) else {
             return false
         }
         return true
     }
 
-    mutating func append(replacement: String, traceID: Int?) {
-        let displayInsertLocation = selectedDisplayRange.location
-        let storageInsertLocation = selectedStorageRange.location
+    mutating func apply(
+        replacement: String,
+        affectedDisplayRange: NSRange,
+        affectedSourceRange: NSRange,
+        traceID: Int?
+    ) {
         let replacementLength = (replacement as NSString).length
 
         let display = NSMutableString(string: currentDisplayText)
-        display.insert(replacement, at: displayInsertLocation)
+        display.replaceCharacters(in: affectedDisplayRange, with: replacement)
         currentDisplayText = display as String
 
         let source = NSMutableString(string: currentSourceText)
-        source.insert(replacement, at: storageInsertLocation)
+        source.replaceCharacters(in: affectedSourceRange, with: replacement)
         currentSourceText = source as String
 
-        replacementDisplayText += replacement
-        replacementStorageText += replacement
-        selectedDisplayRange = NSRange(location: displayInsertLocation + replacementLength, length: 0)
-        selectedStorageRange = NSRange(location: storageInsertLocation + replacementLength, length: 0)
+        let relativeDisplayRange = NSRange(
+            location: affectedDisplayRange.location - originalDisplayRange.location,
+            length: affectedDisplayRange.length
+        )
+        let pendingDisplay = NSMutableString(string: replacementDisplayText)
+        pendingDisplay.replaceCharacters(in: relativeDisplayRange, with: replacement)
+        replacementDisplayText = pendingDisplay as String
+
+        let relativeSourceRange = NSRange(
+            location: affectedSourceRange.location - originalSourceRange.location,
+            length: affectedSourceRange.length
+        )
+        let pendingSource = NSMutableString(string: replacementStorageText)
+        pendingSource.replaceCharacters(in: relativeSourceRange, with: replacement)
+        replacementStorageText = pendingSource as String
+
+        selectedDisplayRange = NSRange(location: affectedDisplayRange.location + replacementLength, length: 0)
+        selectedStorageRange = NSRange(location: affectedSourceRange.location + replacementLength, length: 0)
         lastInputAt = Date()
         lastTraceID = traceID
     }
@@ -204,15 +255,33 @@ extension NativeTextViewCoordinator {
         }
 
         if var pending = pendingPlainTypingBatch {
-            guard pending.canAppend(
+            guard let pendingSourceRange = pending.storageRange(forPendingDisplayRange: affectedDisplayRange),
+                  plainTypingEditIsSemanticallyCheap(
+                    sourceRange: pendingSourceRange,
+                    displayRange: affectedDisplayRange,
+                    replacement: replacement,
+                    state: pending.baseDisplayState,
+                    requireSourceRevealContent: plainTypingRequiresSourceRevealContent(
+                        sourceRange: pendingSourceRange,
+                        displayRange: affectedDisplayRange,
+                        state: pending.baseDisplayState
+                    )
+                  ),
+                  pending.canApply(
                 affectedDisplayRange: affectedDisplayRange,
+                affectedSourceRange: pendingSourceRange,
                 selectedDisplayRange: textView.selectedRange(),
                 replacement: replacement,
                 textViewString: textView.string
             ) else {
                 return reject(.appendMismatch, shouldFlushPending: true)
             }
-            pending.append(replacement: replacement, traceID: inputTraceID)
+            pending.apply(
+                replacement: replacement,
+                affectedDisplayRange: affectedDisplayRange,
+                affectedSourceRange: pendingSourceRange,
+                traceID: inputTraceID
+            )
             pendingPlainTypingBatch = pending
             applyPlainTypingFastPathDisplayMutation(
                 textView: textView,
@@ -234,15 +303,6 @@ extension NativeTextViewCoordinator {
             guard state.storage == editorSession.state.sourceText else {
                 return reject(.sessionMismatch)
             }
-            if activeWYSIWYGSourceVisibleTokenIndices(
-                from: activeTokenIndices,
-                markup: editorSession.state.parsedDocument.markup
-            ).isEmpty == false {
-                return reject(.sourceRevealActive)
-            }
-            if displayRangeTouchesActiveSourceReveal(affectedDisplayRange, in: state) {
-                return reject(.sourceRevealActive)
-            }
             if let segment = plainTypingDisplaySegment(at: affectedDisplayRange.location, in: state) {
                 switch segment.kind {
                 case .text:
@@ -261,17 +321,30 @@ extension NativeTextViewCoordinator {
 
             let sourceRange = state.storageRange(forDisplayRange: affectedDisplayRange)
             guard sourceRange.location != NSNotFound,
-                  sourceRange.length == 0,
                   sourceRange.location >= 0,
-                  sourceRange.location <= (state.storage as NSString).length else {
+                  NSMaxRange(sourceRange) <= (state.storage as NSString).length else {
                 return reject(.invalidStorageRange)
+            }
+            let touchesSourceReveal = displayRangeTouchesActiveSourceReveal(
+                affectedDisplayRange,
+                sourceRange: sourceRange,
+                in: state
+            )
+            guard plainTypingEditIsSemanticallyCheap(
+                sourceRange: sourceRange,
+                displayRange: affectedDisplayRange,
+                replacement: replacement,
+                state: state,
+                requireSourceRevealContent: touchesSourceReveal
+            ) else {
+                return touchesSourceReveal ? reject(.sourceRevealActive) : reject(.invalidStorageRange)
             }
 
             let replacementLength = (replacement as NSString).length
             let source = NSMutableString(string: state.storage)
-            source.insert(replacement, at: sourceRange.location)
+            source.replaceCharacters(in: sourceRange, with: replacement)
             let display = NSMutableString(string: state.display)
-            display.insert(replacement, at: affectedDisplayRange.location)
+            display.replaceCharacters(in: affectedDisplayRange, with: replacement)
             let selectedSourceRange = NSRange(location: sourceRange.location + replacementLength, length: 0)
             let selectedDisplayRange = NSRange(location: affectedDisplayRange.location + replacementLength, length: 0)
             plainTypingBatchID &+= 1
@@ -302,6 +375,9 @@ extension NativeTextViewCoordinator {
             )
         }
 
+        if let pending = pendingPlainTypingBatch {
+            recordPlainTypingInteractionState(pending, textView: textView)
+        }
         schedulePendingPlainTypingFlush(textView: textView)
         let elapsedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
         if diagnosticsActive || elapsedMS > 8 {
@@ -309,7 +385,7 @@ extension NativeTextViewCoordinator {
             let displayLength = ((pending?.currentDisplayText ?? textView.string) as NSString).length
             let sourceLength = ((pending?.currentSourceText ?? text) as NSString).length
             markdownEditorLogger.debug(
-                "WYSIWYG plain typing fast path. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), appended=\(appendedToExistingBatch, privacy: .public), batchID=\(pending?.id ?? -1, privacy: .public), displayLength=\(displayLength, privacy: .public), sourceLength=\(sourceLength, privacy: .public)"
+                "WYSIWYG plain typing fast path. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), elapsedMS=\(elapsedMS, privacy: .public), appended=\(appendedToExistingBatch, privacy: .public), batchID=\(pending?.id ?? -1, privacy: .public), displayLength=\(displayLength, privacy: .public), sourceLength=\(sourceLength, privacy: .public), interactionState=\(self.wysiwygInteractionState.description, privacy: .public), editState=\(self.wysiwygInteractionState.editStateDescription, privacy: .public), transitionReason=\(self.lastWYSIWYGTransitionReason?.rawValue ?? "none", privacy: .public), selectionEntryOrigin=\(self.selectionEntryOrigin.rawValue, privacy: .public)"
             )
         }
         return true
@@ -358,20 +434,64 @@ extension NativeTextViewCoordinator {
         }
         if affectedDisplayRange.location == NSNotFound
             || affectedDisplayRange.location < 0
-            || affectedDisplayRange.length != 0 {
+            || affectedDisplayRange.length < 0 {
             return .invalidRange
         }
-        if (replacement as NSString).length != 1 {
-            return .replacementNotSingleCharacter
+        let replacementLength = (replacement as NSString).length
+        if replacementLength > 4 {
+            return .replacementTooLarge
+        }
+        if affectedDisplayRange.length == 0 && replacementLength == 0 {
+            return .emptyEdit
         }
         if containsTypingSemanticStructureCharacter(replacement) {
             return .structureCharacter
         }
         let selection = textView.selectedRange()
-        if selection.length != 0 || selection.location != affectedDisplayRange.location {
+        if selection.length != 0
+            || (selection.location != affectedDisplayRange.location
+                && selection.location != NSMaxRange(affectedDisplayRange)) {
             return .selectionNotCollapsed
         }
         return nil
+    }
+
+    private func recordPlainTypingInteractionState(
+        _ pending: PendingPlainTypingBatch,
+        textView: NSTextView
+    ) {
+        let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        if let context = MarkdownTableEditingRules.context(
+            in: parsed.document,
+            selectedRange: pending.selectedStorageRange
+        ) {
+            let cellRange = tableCellRange(
+                for: context,
+                sourceSelection: pending.selectedStorageRange,
+                sourceText: pending.baseSourceText,
+                parsed: parsed
+            ) ?? context.tableRange
+            setWYSIWYGInteractionState(
+                .editing(.tableCellEditing(tableRange: context.tableRange, cellRange: cellRange)),
+                reason: .plainTypingFastPath,
+                displaySelection: textView.selectedRange(),
+                sourceSelection: pending.selectedStorageRange
+            )
+            return
+        }
+
+        let targetRange = wysiwygEditingTargetRange(
+            sourceSelection: pending.selectedStorageRange,
+            parsed: parsed,
+            sourceText: pending.baseSourceText,
+            reason: .plainTypingFastPath
+        )
+        setWYSIWYGInteractionState(
+            .editing(.nonTableEditing(targetRange: targetRange)),
+            reason: .plainTypingFastPath,
+            displaySelection: textView.selectedRange(),
+            sourceSelection: pending.selectedStorageRange
+        )
     }
 
     private func plainTypingDisplaySegment(
@@ -405,20 +525,117 @@ extension NativeTextViewCoordinator {
 
     private func displayRangeTouchesActiveSourceReveal(
         _ displayRange: NSRange,
+        sourceRange: NSRange,
         in state: MarkdownDisplayState
     ) -> Bool {
-        guard !state.sourceRevealTokenIndices.isEmpty else { return false }
-        let storageRange = state.storageRange(forDisplayRange: displayRange)
-        guard storageRange.location != NSNotFound else { return true }
+        if sourceRevealRangesContain(sourceRange, in: state.sourceRevealRanges) {
+            return true
+        }
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: activeTokenIndices,
+            markup: editorSession.state.parsedDocument.markup
+        )
+        let sourceRevealTokens = state.sourceRevealTokenIndices.union(sourceVisibleTokens)
+        guard !sourceRevealTokens.isEmpty else { return false }
+        guard sourceRange.location != NSNotFound else { return true }
         for node in editorSession.state.parsedDocument.markup.descendants(includingSelf: true) {
             guard let tokenIndex = node.tokenIndex,
-                  state.sourceRevealTokenIndices.contains(tokenIndex),
-                  sourceEdit(storageRange, touches: node.range) else {
+                  sourceRevealTokens.contains(tokenIndex),
+                  sourceEdit(sourceRange, touches: node.range) else {
                 continue
             }
             return true
         }
         return false
+    }
+
+    private func plainTypingRequiresSourceRevealContent(
+        sourceRange: NSRange,
+        displayRange: NSRange,
+        state: MarkdownDisplayState
+    ) -> Bool {
+        displayRangeTouchesActiveSourceReveal(displayRange, sourceRange: sourceRange, in: state)
+    }
+
+    private func plainTypingEditIsSemanticallyCheap(
+        sourceRange: NSRange,
+        displayRange: NSRange,
+        replacement: String,
+        state: MarkdownDisplayState,
+        requireSourceRevealContent: Bool
+    ) -> Bool {
+        guard sourceRange.location != NSNotFound,
+              displayRange.location != NSNotFound,
+              sourceRange.length == displayRange.length,
+              sourceRange.location >= 0,
+              NSMaxRange(sourceRange) <= (state.storage as NSString).length,
+              displayRange.location >= 0,
+              NSMaxRange(displayRange) <= (state.display as NSString).length,
+              !containsTypingSemanticStructureCharacter(replacement) else {
+            return false
+        }
+        if sourceRange.length > 0 {
+            let removed = (state.storage as NSString).substring(with: sourceRange)
+            guard !containsTypingSemanticStructureCharacter(removed) else { return false }
+        }
+        guard requireSourceRevealContent else { return true }
+        return sourceRevealContentContains(
+            sourceRange,
+            in: editorSession.state.parsedDocument.markup,
+            state: state
+        )
+    }
+
+    private func sourceRevealContentContains(
+        _ sourceRange: NSRange,
+        in markup: MarkdownMarkupNode,
+        state: MarkdownDisplayState
+    ) -> Bool {
+        if sourceRevealRangesContain(sourceRange, in: state.sourceRevealRanges) {
+            return true
+        }
+        let sourceVisibleTokens = activeWYSIWYGSourceVisibleTokenIndices(
+            from: activeTokenIndices,
+            markup: markup
+        )
+        let revealTokens = (displayState?.sourceRevealTokenIndices ?? []).union(sourceVisibleTokens)
+        guard !revealTokens.isEmpty else { return false }
+        for node in markup.descendants(includingSelf: true) {
+            guard let tokenIndex = node.tokenIndex,
+                  revealTokens.contains(tokenIndex),
+                  let contentRange = node.contentRange else {
+                continue
+            }
+            if sourceRange.length == 0 {
+                if sourceRange.location >= contentRange.location
+                    && sourceRange.location <= NSMaxRange(contentRange) {
+                    return true
+                }
+            } else if sourceRange.location >= contentRange.location
+                        && NSMaxRange(sourceRange) <= NSMaxRange(contentRange) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func sourceRevealRangesContain(
+        _ sourceRange: NSRange,
+        in revealRanges: [NSRange]
+    ) -> Bool {
+        guard sourceRange.location != NSNotFound else { return false }
+        return revealRanges.contains { revealRange in
+            guard revealRange.location != NSNotFound,
+                  revealRange.length > 0 else {
+                return false
+            }
+            if sourceRange.length == 0 {
+                return sourceRange.location >= revealRange.location
+                    && sourceRange.location <= NSMaxRange(revealRange)
+            }
+            return sourceRange.location >= revealRange.location
+                && NSMaxRange(sourceRange) <= NSMaxRange(revealRange)
+        }
     }
 
     private func logPlainTypingFastPathGuardIfNeeded(
@@ -444,27 +661,34 @@ extension NativeTextViewCoordinator {
         pending: PendingPlainTypingBatch
     ) {
         let replacementLength = (replacement as NSString).length
-        isProgrammaticEdit = true
-        defer { isProgrammaticEdit = false }
+        let mutation = {
+            self.isProgrammaticEdit = true
+            defer { self.isProgrammaticEdit = false }
 
-        text = pending.currentSourceText
-        lastUserTypingAt = Date()
-        previousCaretLocation = pending.selectedDisplayRange.location
-        pendingEditedRange = NSRange(location: affectedDisplayRange.location, length: replacementLength)
-        inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
-        invalidateSelectionDerivedWork()
+            self.text = pending.currentSourceText
+            self.lastUserTypingAt = Date()
+            self.previousCaretLocation = pending.selectedDisplayRange.location
+            self.pendingEditedRange = NSRange(location: affectedDisplayRange.location, length: max(replacementLength, 0))
+            self.inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
+            self.invalidateSelectionDerivedWork()
 
-        textView.textStorage?.replaceCharacters(in: affectedDisplayRange, with: replacement)
-        textView.setSelectedRangeIfNeeded(pending.selectedDisplayRange)
-        textView.didChangeText()
+            textView.textStorage?.replaceCharacters(in: affectedDisplayRange, with: replacement)
+            textView.setSelectedRangeIfNeeded(pending.selectedDisplayRange)
+            textView.didChangeText()
 
-        let insertedRange = NSRange(location: affectedDisplayRange.location, length: replacementLength)
-        let paragraphCandidates = paragraphRanges(in: textView.string as NSString, intersecting: insertedRange)
-        for range in paragraphCandidates {
-            applyBaseSourceAttributes(to: textView, range: range)
+            let editedRange = NSRange(location: affectedDisplayRange.location, length: max(replacementLength, affectedDisplayRange.length))
+            let paragraphCandidates = self.paragraphRanges(in: textView.string as NSString, intersecting: editedRange)
+            for range in paragraphCandidates {
+                self.applyBaseSourceAttributes(to: textView, range: range)
+            }
+            (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "plainTypingFastPath")
+            textView.undoManager?.removeAllActions()
         }
-        (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "plainTypingFastPath")
-        textView.undoManager?.removeAllActions()
+        if let nativeTextView = textView as? NativeTextView {
+            nativeTextView.preserveTypingScrollDuringMutation(reason: "plainTypingFastPath", mutation)
+        } else {
+            mutation()
+        }
     }
 
     private func schedulePendingPlainTypingFlush(textView: NSTextView) {
@@ -486,7 +710,7 @@ extension NativeTextViewCoordinator {
                 self.pendingPlainTypingFlushWorkItem = nil
                 return
             }
-            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak textView] in
+            DispatchQueue.global(qos: .utility).async { [weak self, weak textView] in
                 guard let self else { return }
                 let precomputeStart = CFAbsoluteTimeGetCurrent()
                 let precompute = self.precomputePlainTypingBatchFlush(batch)
@@ -510,7 +734,11 @@ extension NativeTextViewCoordinator {
             }
         }
         pendingPlainTypingFlushWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + pendingPlainTypingFlushDelay(for: batch), execute: workItem)
+    }
+
+    private func pendingPlainTypingFlushDelay(for batch: PendingPlainTypingBatch) -> TimeInterval {
+        batch.replacementStorageLength <= 2 ? 0.45 : 0.32
     }
 
     private func precomputePlainTypingBatchFlush(
@@ -531,13 +759,36 @@ extension NativeTextViewCoordinator {
             markup: parsed.markup,
             in: batch.currentSourceText as NSString
         )
+        let interactionState = proposedWYSIWYGInteractionState(
+            sourceText: batch.currentSourceText,
+            displaySelection: batch.selectedDisplayRange,
+            sourceSelection: safeSourceSelection,
+            parsed: parsed,
+            reason: .idleFlush,
+            entryOrigin: .keyboard
+        )
+        let plan = currentWYSIWYGStateDisplayPlan(
+            parsed: parsed,
+            activeTokenIndices: activeTokens,
+            interactionState: interactionState
+        )
+        let planStart = CFAbsoluteTimeGetCurrent()
         let displayState = MarkdownDisplayService.makeDisplayState(
             from: parsed.document,
             mode: .wysiwyg,
-            activeTokenIndices: activeTokens,
+            activeTokenIndices: plan.activeTokenIndices,
+            sourceRevealTokenIndices: plan.sourceRevealTokenIndices,
+            sourceRevealRanges: plan.sourceRevealRanges,
+            sourcePreviewSuppressedTokenIndices: plan.sourcePreviewSuppressedTokenIndices,
             configuration: configuration.coreConfiguration,
             emojiResolver: configuration.services.emoji
         )
+        let planMS = (CFAbsoluteTimeGetCurrent() - planStart) * 1_000
+        if planMS > 8 {
+            markdownEditorLogger.debug(
+                "WYSIWYG state display plan. reason=plainTypingPrecompute, elapsedMS=\(planMS, privacy: .public), visibleTokens=\(plan.activeTokenIndices.count, privacy: .public), explicitTokens=\(plan.sourceRevealTokenIndices.count, privacy: .public), sourceRevealRanges=\(plan.sourceRevealRanges.count, privacy: .public), suppressedTokens=\(plan.sourcePreviewSuppressedTokenIndices.count, privacy: .public), interactionState=\(interactionState.description, privacy: .public)"
+            )
+        }
         let displaySelection = displayState.displayRange(forStorageRange: safeSourceSelection)
         return PlainTypingBatchFlushPrecompute(
             parsed: parsed,
@@ -583,6 +834,14 @@ extension NativeTextViewCoordinator {
         previousActiveTokenIndices = result.state.activeTokenIndices
         text = result.state.sourceText
         lastSyncedText = result.state.sourceText
+        transitionWYSIWYGInteractionState(
+            sourceText: result.state.sourceText,
+            displaySelection: precompute.displaySelection,
+            sourceSelection: precompute.safeSourceSelection,
+            parsed: precompute.parsed,
+            reason: .idleFlush,
+            entryOrigin: .keyboard
+        )
         pendingPlainTypingBatch = nil
         pendingPreEditActiveTokenIndices = nil
         pendingEditedRange = nil
@@ -630,7 +889,7 @@ extension NativeTextViewCoordinator {
         let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
         if diagnosticsActive || applyMS > 8 || precomputeMS > 12 {
             markdownEditorLogger.debug(
-                "Plain typing batch flush. reason=\(reason, privacy: .public), active=\(diagnosticsActive, privacy: .public), batchID=\(batch.id, privacy: .public), totalMS=\(totalMS, privacy: .public), precomputeMS=\(precomputeMS, privacy: .public), applyMS=\(applyMS, privacy: .public), replacementLength=\(batch.replacementStorageLength, privacy: .public), sourceLength=\((batch.currentSourceText as NSString).length, privacy: .public), displayLength=\((batch.currentDisplayText as NSString).length, privacy: .public)"
+                "Plain typing batch flush. reason=\(reason, privacy: .public), active=\(diagnosticsActive, privacy: .public), batchID=\(batch.id, privacy: .public), totalMS=\(totalMS, privacy: .public), precomputeMS=\(precomputeMS, privacy: .public), applyMS=\(applyMS, privacy: .public), replacementLength=\(batch.replacementStorageLength, privacy: .public), sourceLength=\((batch.currentSourceText as NSString).length, privacy: .public), displayLength=\((batch.currentDisplayText as NSString).length, privacy: .public), \(self.wysiwygDebugFields(sourceSelection: precompute.safeSourceSelection, parsed: precompute.parsed), privacy: .public)"
             )
         }
         return true

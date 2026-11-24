@@ -18,6 +18,7 @@ final class MarkdownEngineElementActivationUITests: XCTestCase {
                 XCTFail("Missing render box for \(element.title). Render boxes: \(driver.renderBoxesDebug(in: app))")
                 continue
             }
+            driver.assertRenderBoxClearsLineNumberGutter(box, in: app)
 
             driver.clickAndAssertExpectedState(
                 for: element,
@@ -27,5 +28,23 @@ final class MarkdownEngineElementActivationUITests: XCTestCase {
                 position: .center
             )
         }
+    }
+
+    func testLockedRowHeightRenderedTableReportsOverflowState() throws {
+        let table = try XCTUnwrap(MarkdownElementCase.all.first { $0.identifier == "table" })
+        let app = driver.launch(arguments: [
+            "--ui-testing-edit-state-case=table",
+            "--ui-testing-sample-fixture=table-overflow",
+            "--markdown-engine-rendered-table-locked-row-height=24"
+        ])
+        defer { app.terminate() }
+
+        _ = driver.waitForReady(app)
+        _ = try XCTUnwrap(
+            driver.waitForRenderBoxes(in: app, timeout: 4).first { $0.kind == table.kind },
+            "Missing table render box. Render boxes: \(driver.renderBoxesDebug(in: app))"
+        )
+
+        driver.assertRenderedTableLockedOverflowDebug(in: app)
     }
 }

@@ -706,17 +706,76 @@ extension NativeTextViewCoordinator {
         if result.didChangeDocument {
             invalidateSelectionDerivedWork()
         }
-        let nextState = result.state
-        let nextDisplay = nextState.displayState.display
-        let displayLength = (nextDisplay as NSString).length
-        let selection = clampedEditorRange(nextState.selection.displayRange, length: displayLength)
+        var adjustedResult = result
+        var nextState = result.state
+        var typingDisplayPlan: WYSIWYGStateDisplayPlan?
+        var typingParsedSnapshot: ParsedDocument?
+        var typingStateDisplayPlanMS: Double = 0
+        let typingOriginalDisplaySourceRevealRangeCount = nextState.displayState.sourceRevealRanges.count
         let shouldTraceTypingApply = reason == "typing" && configuration.editingMode == .wysiwyg
         let traceLabel = inputTraceID.map(String.init) ?? "nil"
         if shouldTraceTypingApply {
             lastUserTypingAt = Date()
         }
+        if reason == "typing", configuration.editingMode == .wysiwyg {
+            let displayPlanStart = CFAbsoluteTimeGetCurrent()
+            let parsed = MarkdownDocumentQuery.snapshot(for: nextState.parsedDocument)
+            let sourceSelection = nextState.selection.storageRange
+            transitionWYSIWYGInteractionState(
+                sourceText: nextState.sourceText,
+                displaySelection: nextState.selection.displayRange,
+                sourceSelection: sourceSelection,
+                parsed: parsed,
+                reason: .keyboardInput,
+                entryOrigin: .keyboard
+            )
+            var semanticActiveTokens = MarkdownDetection.computeActiveTokenIndices(
+                selectionRange: sourceSelection,
+                markup: parsed.markup,
+                in: nextState.sourceText as NSString
+            )
+            semanticActiveTokens.formUnion(nextState.activeTokenIndices)
+            removeWYSIWYGAtomActiveTokens(from: &semanticActiveTokens, markup: parsed.markup)
+            let plan = currentWYSIWYGStateDisplayPlan(
+                parsed: parsed,
+                activeTokenIndices: semanticActiveTokens
+            )
+            let needsDisplayPlan = nextState.displayState.mode != .wysiwyg
+                || nextState.displayState.storage != nextState.sourceText
+                || nextState.displayState.activeTokenIndices != plan.activeTokenIndices
+                || nextState.displayState.sourceRevealTokenIndices != plan.sourceRevealTokenIndices
+                || nextState.displayState.sourceRevealRanges != plan.sourceRevealRanges
+                || nextState.displayState.sourcePreviewSuppressedTokenIndices != plan.sourcePreviewSuppressedTokenIndices
+            if needsDisplayPlan {
+                let plannedDisplayState = MarkdownDisplayService.makeDisplayState(
+                    from: nextState.parsedDocument,
+                    mode: .wysiwyg,
+                    activeTokenIndices: plan.activeTokenIndices,
+                    sourceRevealTokenIndices: plan.sourceRevealTokenIndices,
+                    sourceRevealRanges: plan.sourceRevealRanges,
+                    sourcePreviewSuppressedTokenIndices: plan.sourcePreviewSuppressedTokenIndices,
+                    configuration: configuration.coreConfiguration,
+                    emojiResolver: configuration.services.emoji
+                )
+                nextState.displayState = plannedDisplayState
+                nextState.selection = .storage(sourceSelection, displayState: plannedDisplayState)
+            }
+            nextState.activeTokenIndices = semanticActiveTokens
+            adjustedResult.state = nextState
+            _ = editorSession.replacePresentationState(
+                displayState: nextState.displayState,
+                activeTokenIndices: semanticActiveTokens,
+                selectedStorageRange: sourceSelection
+            )
+            typingDisplayPlan = plan
+            typingParsedSnapshot = parsed
+            typingStateDisplayPlanMS = (CFAbsoluteTimeGetCurrent() - displayPlanStart) * 1_000
+        }
+        let nextDisplay = nextState.displayState.display
+        let displayLength = (nextDisplay as NSString).length
+        let selection = clampedEditorRange(nextState.selection.displayRange, length: displayLength)
         let shouldDeferTypingSemantic = shouldDeferTypingSemanticRefresh(
-            for: result,
+            for: adjustedResult,
             reason: reason,
             textView: textView
         )
@@ -735,8 +794,17 @@ extension NativeTextViewCoordinator {
                 if shouldTraceTypingApply,
                    applyTimer.shouldLog(diagnosticsActive: diagnosticsActive, thresholdMS: 8) {
                     let selected = textView.selectedRange()
+                    let planRangeCount = typingDisplayPlan?.sourceRevealRangesCount ?? -1
+                    let planSuppressedCount = typingDisplayPlan?.sourcePreviewSuppressedTokenIndices.count ?? -1
+                    let debugFields = typingParsedSnapshot.map {
+                        self.wysiwygDebugFields(
+                            sourceSelection: nextState.selection.storageRange,
+                            parsed: $0,
+                            plan: typingDisplayPlan
+                        )
+                    } ?? "interactionState=\(self.wysiwygInteractionState.description), editState=\(self.wysiwygInteractionState.editStateDescription), transitionReason=\(self.lastWYSIWYGTransitionReason?.rawValue ?? "none"), selectionEntryOrigin=\(self.selectionEntryOrigin.rawValue)"
                     markdownEditorLogger.debug(
-                        "WYSIWYG typing apply phases. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), totalMS=\(applyTimer.totalMS, privacy: .public), phases=\(applyTimer.phaseSummary(), privacy: .public), didApplyDisplayText=\(didApplyDisplayText, privacy: .public), selectionResult=\(String(describing: selectionSetResult), privacy: .public), paragraphs=\(paragraphCandidateCount, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public), selection=(\(selected.location, privacy: .public), \(selected.length, privacy: .public))"
+                        "WYSIWYG typing apply phases. traceID=\(traceLabel, privacy: .public), active=\(diagnosticsActive, privacy: .public), totalMS=\(applyTimer.totalMS, privacy: .public), phases=\(applyTimer.phaseSummary(), privacy: .public), stateDisplayPlanMS=\(typingStateDisplayPlanMS, privacy: .public), didApplyDisplayText=\(didApplyDisplayText, privacy: .public), selectionResult=\(String(describing: selectionSetResult), privacy: .public), paragraphs=\(paragraphCandidateCount, privacy: .public), textLength=\((textView.string as NSString).length, privacy: .public), selection=(\(selected.location, privacy: .public), \(selected.length, privacy: .public)), originalDisplayStateSourceRevealRangesCount=\(typingOriginalDisplaySourceRevealRangeCount, privacy: .public), displayStateSourceRevealRangesCount=\(self.displayState?.sourceRevealRanges.count ?? -1, privacy: .public), stateMachinePlanSourceRevealRangesCount=\(planRangeCount, privacy: .public), stateMachinePlanSuppressedTokens=\(planSuppressedCount, privacy: .public), \(debugFields, privacy: .public)"
                     )
                 }
             }
@@ -756,7 +824,7 @@ extension NativeTextViewCoordinator {
             selectionSetResult = textView.setSelectedRangeIfNeeded(selection)
             markApplyPhase("setSelectedRange")
             let paragraphCandidates = self.restyleParagraphCandidates(
-                for: result,
+                for: adjustedResult,
                 displayText: nextDisplay,
                 fallbackSelection: selection
             )
@@ -881,7 +949,7 @@ extension NativeTextViewCoordinator {
         tokens: [MarkdownToken],
         sourceText: String,
         displayText: String,
-        delay: TimeInterval = 0.15,
+        delay: TimeInterval = 0.32,
         inputTraceID: Int? = nil
     ) {
         typingCodeBlockSelectionRefreshGeneration &+= 1
@@ -896,6 +964,21 @@ extension NativeTextViewCoordinator {
                   self.editorSession.state.sourceText == sourceText,
                   textView.string == displayText else {
                 return
+            }
+            if let lastNavigation = self.lastKeyboardNavigationAt {
+                let idleWindow: TimeInterval = 0.25
+                let elapsed = Date().timeIntervalSince(lastNavigation)
+                if elapsed < idleWindow {
+                    self.scheduleTypingCodeBlockSelectionRefresh(
+                        textView: textView,
+                        tokens: tokens,
+                        sourceText: sourceText,
+                        displayText: displayText,
+                        delay: max(0.12, idleWindow - elapsed + 0.05),
+                        inputTraceID: inputTraceID
+                    )
+                    return
+                }
             }
 
             let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
@@ -925,7 +1008,7 @@ extension NativeTextViewCoordinator {
         paragraphCandidates: [NSRange],
         tokens: [MarkdownToken],
         document: MarkdownParsedDocument,
-        delay: TimeInterval = 0.18,
+        delay: TimeInterval = 0.36,
         inputTraceID: Int? = nil
     ) {
         typingSemanticRefreshGeneration &+= 1

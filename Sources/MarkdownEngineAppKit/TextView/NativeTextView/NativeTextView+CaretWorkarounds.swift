@@ -88,6 +88,10 @@ extension NativeTextView {
             return nil
         }
 
+        if let renderedTableRect = renderedTableInsertionPointRect(forCollapsedSelection: selection) {
+            return renderedTableRect
+        }
+
         let documentLength = currentTextLength()
         let location = min(max(0, selection.location), documentLength)
         if let refreshRange = caretRefreshRange(near: location, documentLength: documentLength) {
@@ -113,6 +117,61 @@ extension NativeTextView {
             return false
         }
         return layoutRect
+    }
+
+    private func renderedTableInsertionPointRect(forCollapsedSelection selection: NSRange) -> CGRect? {
+        guard configuration.editingMode == .wysiwyg,
+              selection.length == 0,
+              let coordinator = delegate as? NativeTextViewCoordinator,
+              let sourceText = coordinator.displayState?.storage else {
+            return nil
+        }
+        let sourceSelection: NSRange
+        if let pointerSelection = coordinator.pendingRenderedTablePointerSourceSelection,
+           pointerSelection.displaySelection == selection,
+           Date().timeIntervalSince(pointerSelection.createdAt) <= 1.0 {
+            sourceSelection = pointerSelection.sourceSelection
+        } else {
+            sourceSelection = coordinator.storageSelectionRange(forDisplaySelection: selection)
+        }
+
+        let probeLocation = min(max(0, selection.location), max(0, textStorage?.length ?? 0))
+        let probeStart = max(0, probeLocation - 1)
+        let probeLength = min(max(0, (textStorage?.length ?? 0) - probeStart), 2)
+        let probeRange = probeLength > 0
+            ? NSRange(location: probeStart, length: probeLength)
+            : nil
+        var layouts = coordinator.renderedTableLayouts(
+            intersecting: probeRange,
+            in: self
+        )
+        if layouts.isEmpty {
+            layouts = coordinator.renderedTableLayouts(in: self)
+        }
+        guard !layouts.isEmpty else { return nil }
+
+        let sourceLocation = sourceSelection.location
+        for rowFrame in layouts.flatMap(\.rowFrames) {
+            for cellFrame in rowFrame.cellFrames {
+                guard let sourceRange = cellFrame.cell.sourceRange,
+                      selection.location >= cellFrame.cell.displayRange.location,
+                      selection.location <= NSMaxRange(cellFrame.cell.displayRange),
+                      sourceLocation >= sourceRange.location,
+                      sourceLocation <= NSMaxRange(sourceRange),
+                      let contentOffset = RenderedTableLayout.contentOffset(
+                          forSourceLocation: sourceLocation,
+                          in: cellFrame.cell,
+                          sourceText: sourceText
+                      ) else {
+                    continue
+                }
+                return RenderedTableLayout.caretRect(
+                    forContentOffset: contentOffset,
+                    in: cellFrame
+                )
+            }
+        }
+        return nil
     }
 
     private func caretRefreshRange(near location: Int, documentLength: Int) -> NSRange? {

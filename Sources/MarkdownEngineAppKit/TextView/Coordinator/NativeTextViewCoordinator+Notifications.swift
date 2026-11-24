@@ -151,6 +151,25 @@ extension NativeTextViewCoordinator {
         }
 
         let selection = safeRange(displayRange, inLength: (tv.string as NSString).length)
+        if notification.userInfo?["tableSelection"] as? Bool == true,
+           configuration.editingMode == .wysiwyg,
+           displayState?.mode == .wysiwyg {
+            selectionEntryOrigin = .pointer
+            tv.window?.makeFirstResponder(tv)
+            isProgrammaticEdit = true
+            tv.setSelectedRangeIfNeeded(selection)
+            isProgrammaticEdit = false
+            let sourceSelection = notification.userInfo?["coordinateSpace"] as? String == "storage"
+                ? safeRange(requestedRange, inLength: (displayState?.storage as NSString?)?.length ?? requestedRange.location)
+                : storageSelectionRange(forDisplaySelection: selection)
+            applyRenderedTablePointerSelection(
+                textView: tv,
+                displaySelection: selection,
+                sourceSelection: sourceSelection
+            )
+            postSetSelectionCompletion(applied: true, textView: tv)
+            return
+        }
         selectionEntryOrigin = .programmatic
         tv.window?.makeFirstResponder(tv)
         tv.setSelectedRangeIfNeeded(selection)

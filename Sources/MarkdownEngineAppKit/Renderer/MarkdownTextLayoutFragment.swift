@@ -39,6 +39,31 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let rect: CGRect
     }
 
+    private struct TableRowDrawInfo {
+        let key: Int
+        var range: NSRange
+        var rect: CGRect
+        var cellFrames: [RenderedTableLayout.CellFrame]?
+        var separatorXPositions: [CGFloat]
+    }
+
+    private enum TableRowDrawPass {
+        case background
+        case foreground
+        case border
+
+        var debugName: String {
+            switch self {
+            case .background:
+                return "background"
+            case .foreground:
+                return "foreground"
+            case .border:
+                return "border"
+            }
+        }
+    }
+
     // MARK: - FB15131180
 
     /// Maps to TextKit-2's private `extraLineFragmentAttributes` selector so we can pin the trailing extra-line metrics to body font; otherwise a trailing heading paragraph inflates `usageBoundsForTextContainer` by ~30pt when the caret enters it. Pattern from STTextView.
@@ -59,6 +84,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         }
         if hasCodeBlockBackground && usesContinuousCodeBlockBackground {
             bounds = bounds.insetBy(dx: 0, dy: -64)
+        }
+        if hasMarkdownTable {
+            bounds = bounds.insetBy(dx: 0, dy: -renderedTableSurfaceExpansion)
         }
         if hasSourcePreviewContainer {
             let horizontalPadding: CGFloat = 32
@@ -112,7 +140,10 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 3. Normal text
         super.draw(at: point, in: context)
 
-        // 4. Preview/table borders and task checkboxes (on top of text)
+        // 4. Rendered table text is drawn inside cell rects so long cells wrap per column.
+        drawTableForegrounds(at: point, in: context)
+
+        // 5. Preview/table borders and task checkboxes (on top of text)
         drawSourcePreviewContainers(at: point, in: context, pass: .stroke)
         drawTableBorders(at: point, in: context)
         drawTaskCheckboxes(at: point, in: context)
@@ -1037,21 +1068,49 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return found
     }
 
+    private var renderedTableSurfaceExpansion: CGFloat {
+        guard let ts = textStorage,
+              let range = fragmentNSRange,
+              range.length > 0 else {
+            return 256
+        }
+
+        var expansion: CGFloat = 640
+        ts.enumerateAttribute(.markdownTable, in: range, options: []) { value, attrRange, _ in
+            guard value != nil else { return }
+            let location = min(max(0, attrRange.location), max(0, ts.length - 1))
+            let paragraphStyle = ts.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
+            let paragraphHeight = max(
+                paragraphStyle?.minimumLineHeight ?? 0,
+                paragraphStyle?.maximumLineHeight ?? 0
+            )
+            if paragraphHeight.isFinite, paragraphHeight > 0 {
+                expansion = max(expansion, paragraphHeight + 96)
+            }
+        }
+        return min(max(640, expansion), 4096)
+    }
+
     private func drawTableBackgrounds(at point: CGPoint, in context: CGContext) {
-        drawTableRows(at: point, in: context, drawsBackgrounds: true)
+        drawTableRows(at: point, in: context, pass: .background)
+    }
+
+    private func drawTableForegrounds(at point: CGPoint, in context: CGContext) {
+        drawTableRows(at: point, in: context, pass: .foreground)
     }
 
     private func drawTableBorders(at point: CGPoint, in context: CGContext) {
-        drawTableRows(at: point, in: context, drawsBackgrounds: false)
+        drawTableRows(at: point, in: context, pass: .border)
     }
 
     private func drawTableRows(
         at point: CGPoint,
         in context: CGContext,
-        drawsBackgrounds: Bool
+        pass: TableRowDrawPass
     ) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
-        var drawnLineStarts = Set<Int>()
+        let nsString = ts.string as NSString
+        var drawnRowKeys = Set<Int>()
 
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
@@ -1067,51 +1126,465 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 length: intersection.length
             )
 
-            for lineFragment in textLineFragments {
-                let lineRange = lineFragment.characterRange
-                guard NSIntersectionRange(localIntersection, lineRange).length > 0 else { continue }
-                let documentLineRange = NSRange(location: range.location + lineRange.location, length: lineRange.length)
-                guard !drawnLineStarts.contains(documentLineRange.location) else { continue }
-                drawnLineStarts.insert(documentLineRange.location)
-
-                let rect = tableRowRect(for: lineFragment, at: point)
-                guard rect.width > 1, rect.height > 1 else { continue }
-                let borderColor = tableBorderColor(at: documentLineRange.location, textStorage: ts)
-
-                if drawsBackgrounds {
-                    if tableRangeContainsHeader(documentLineRange, textStorage: ts) {
-                        tableHeaderBackgroundColor(at: documentLineRange.location, textStorage: ts).setFill()
-                        NSBezierPath(rect: rect).fill()
-                    } else if let row = tableRowIndex(in: documentLineRange, textStorage: ts), row.isMultiple(of: 2) == false {
-                        tableAlternateRowBackgroundColor(at: documentLineRange.location, textStorage: ts).setFill()
-                        NSBezierPath(rect: rect).fill()
+            var rows = renderedTableRowsFromLayout(
+                intersecting: intersection,
+                textStorage: ts,
+                at: point
+            )
+            let layoutRowCount = rows.count
+            var usedFallbackRows = false
+            let backingTextIsHidden = renderedTableBackingTextIsHidden(in: intersection, textStorage: ts)
+            if rows.isEmpty,
+               backingTextIsHidden || tableDiagnosticsActive {
+                var rowIndicesByKey: [Int: Int] = [:]
+                for lineFragment in textLineFragments {
+                    let lineRange = lineFragment.characterRange
+                    guard NSIntersectionRange(localIntersection, lineRange).length > 0 else { continue }
+                    let documentLineRange = NSRange(location: range.location + lineRange.location, length: lineRange.length)
+                    let paragraphLocation = min(max(documentLineRange.location, 0), max(0, nsString.length - 1))
+                    let paragraphRange = nsString.paragraphRange(for: NSRange(location: paragraphLocation, length: 0))
+                    let rowIdentity = tableRowIdentity(in: documentLineRange, textStorage: ts)
+                    let rowKey = rowIdentity?.key ?? paragraphRange.location
+                    let rowRange = rowIdentity?.range ?? paragraphRange
+                    let rect = tableRowRect(
+                        forDocumentRange: rowRange,
+                        fallbackLineFragment: lineFragment,
+                        at: point
+                    )
+                    guard rect.width > 1, rect.height > 1 else { continue }
+                    if let rowIndex = rowIndicesByKey[rowKey] {
+                        rows[rowIndex].range = NSUnionRange(rows[rowIndex].range, rowRange)
+                        rows[rowIndex].rect = rows[rowIndex].rect.union(rect).integral
+                    } else {
+                        rowIndicesByKey[rowKey] = rows.count
+                        rows.append(TableRowDrawInfo(
+                            key: rowKey,
+                            range: rowRange,
+                            rect: rect,
+                            cellFrames: nil,
+                            separatorXPositions: []
+                        ))
                     }
-                } else {
-                    borderColor.setStroke()
-                    let path = NSBezierPath(rect: rect)
-                    path.lineWidth = tableStrokeWidth()
-                    path.stroke()
+                }
+                usedFallbackRows = !rows.isEmpty
+            }
 
-                    for x in tableSeparatorXPositions(in: documentLineRange, rowRect: rect) {
-                        let separator = NSBezierPath()
-                        separator.move(to: CGPoint(x: x, y: rect.minY))
-                        separator.line(to: CGPoint(x: x, y: rect.maxY))
-                        separator.lineWidth = tableStrokeWidth()
-                        separator.stroke()
+            if usedFallbackRows,
+               tableDiagnosticsActive || backingTextIsHidden {
+                markdownEditorLogger.debug(
+                    "Rendered table layout missing drawable run; fallback source draw. pass=\(pass.debugName, privacy: .public), fragmentRange=(\(range.location, privacy: .public),\(range.length, privacy: .public)), intersection=(\(intersection.location, privacy: .public),\(intersection.length, privacy: .public)), layoutRowCount=\(layoutRowCount, privacy: .public), fallbackRowCount=\(rows.count, privacy: .public)"
+                )
+            }
+
+            for row in rows.sorted(by: { $0.key < $1.key }) {
+                guard !drawnRowKeys.contains(row.key) else { continue }
+                drawnRowKeys.insert(row.key)
+                let borderColor = tableBorderColor(at: row.range.location, textStorage: ts)
+
+                drawClippedToRenderedTableRow(row.rect) {
+                    switch pass {
+                    case .background:
+                        if tableRangeContainsHeader(row.range, textStorage: ts) {
+                            tableHeaderBackgroundColor(at: row.range.location, textStorage: ts).setFill()
+                            NSBezierPath(rect: row.rect).fill()
+                        } else {
+                            tableBodyRowBackgroundColor(at: row.range.location, textStorage: ts).setFill()
+                            NSBezierPath(rect: row.rect).fill()
+                            if let rowIndex = tableRowIndex(in: row.range, textStorage: ts),
+                               rowIndex.isMultiple(of: 2) == false {
+                                let alternateColor = tableAlternateRowBackgroundColor(at: row.range.location, textStorage: ts)
+                                if alternateColor.alphaComponent > 0.01 {
+                                    alternateColor.setFill()
+                                    NSBezierPath(rect: row.rect).fill()
+                                }
+                            }
+                        }
+                    case .foreground:
+                        drawRenderedTableRowText(row, textStorage: ts)
+                    case .border:
+                        borderColor.setStroke()
+                        let path = NSBezierPath(rect: row.rect)
+                        path.lineWidth = tableStrokeWidth()
+                        path.stroke()
+
+                        for x in row.separatorXPositions.isEmpty
+                            ? tableSeparatorXPositions(in: row.range, rowRect: row.rect)
+                            : row.separatorXPositions {
+                            let separator = NSBezierPath()
+                            separator.move(to: CGPoint(x: x, y: row.rect.minY))
+                            separator.line(to: CGPoint(x: x, y: row.rect.maxY))
+                            separator.lineWidth = tableStrokeWidth()
+                            separator.stroke()
+                        }
                     }
                 }
             }
         }
     }
 
+    private func drawClippedToRenderedTableRow(
+        _ rect: CGRect,
+        draw: () -> Void
+    ) {
+        guard rect.width.isFinite,
+              rect.height.isFinite,
+              rect.width > 1,
+              rect.height > 1 else {
+            draw()
+            return
+        }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1)).addClip()
+        draw()
+    }
+
+    private func renderedTableRowsFromLayout(
+        intersecting displayRange: NSRange,
+        textStorage: NSTextStorage,
+        at point: CGPoint
+    ) -> [TableRowDrawInfo] {
+        guard let textView = textLayoutManager?.textContainer?.textView else {
+            return []
+        }
+        let drawOffset = CGPoint(
+            x: point.x - layoutFragmentFrame.origin.x,
+            y: point.y - layoutFragmentFrame.origin.y
+        )
+        if let coordinator = textView.delegate as? NativeTextViewCoordinator {
+            return coordinator.renderedTableLayouts(
+                intersecting: displayRange,
+                in: textView
+            )
+            .flatMap(\.rowFrames)
+            .filter { rowFrame in
+                NSIntersectionRange(rowFrame.row.displayRange, displayRange).length > 0
+            }
+            .map { rowFrame in
+                let rowRect = rowFrame.rowRect.offsetBy(dx: drawOffset.x, dy: drawOffset.y)
+                return TableRowDrawInfo(
+                    key: rowFrame.row.key,
+                    range: rowFrame.row.displayRange,
+                    rect: rowRect,
+                    cellFrames: rowFrame.cellFrames.map { offsetRenderedTableCellFrame($0, by: drawOffset) },
+                    separatorXPositions: rowFrame.columnRects.dropLast().map { $0.maxX + drawOffset.x }
+                )
+            }
+        }
+        return []
+    }
+
+    private func offsetRenderedTableCellFrame(
+        _ frame: RenderedTableLayout.CellFrame,
+        by offset: CGPoint
+    ) -> RenderedTableLayout.CellFrame {
+        RenderedTableLayout.CellFrame(
+            cell: frame.cell,
+            frameRect: frame.frameRect.offsetBy(dx: offset.x, dy: offset.y),
+            contentRect: frame.contentRect.offsetBy(dx: offset.x, dy: offset.y),
+            drawRect: frame.drawRect.offsetBy(dx: offset.x, dy: offset.y),
+            usedContentRect: frame.usedContentRect.offsetBy(dx: offset.x, dy: offset.y),
+            hasOverflow: frame.hasOverflow
+        )
+    }
+
+    private func renderedTableBackingTextIsHidden(
+        in range: NSRange,
+        textStorage: NSTextStorage
+    ) -> Bool {
+        var isHidden = false
+        textStorage.enumerateAttribute(.foregroundColor, in: range, options: []) { value, _, stop in
+            guard let color = value as? NSColor,
+                  color.alphaComponent <= 0.01 else {
+                return
+            }
+            isHidden = true
+            stop.pointee = true
+        }
+        return isHidden
+    }
+
+    private var tableDiagnosticsActive: Bool {
+        (textLayoutManager?.textContainer?.textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
+    }
+
+    private func tableRowIdentity(
+        in range: NSRange,
+        textStorage: NSTextStorage
+    ) -> (key: Int, range: NSRange)? {
+        guard range.location != NSNotFound, range.length > 0 else { return nil }
+        var result: (key: Int, range: NSRange)?
+        textStorage.enumerateAttribute(.markdownTableRowKey, in: range, options: []) { value, attrRange, stop in
+            if let value = value as? Int {
+                result = (value, tableRowRange(forKey: value, textStorage: textStorage) ?? attrRange)
+                stop.pointee = true
+            } else if let value = value as? NSNumber {
+                let key = value.intValue
+                result = (key, tableRowRange(forKey: key, textStorage: textStorage) ?? attrRange)
+                stop.pointee = true
+            }
+        }
+        return result
+    }
+
+    private func tableRowRange(
+        forKey rowKey: Int,
+        textStorage: NSTextStorage
+    ) -> NSRange? {
+        RenderedTableLayout.rowRange(forKey: rowKey, in: textStorage)
+    }
+
+    private func drawRenderedTableRowText(
+        _ row: TableRowDrawInfo,
+        textStorage: NSTextStorage
+    ) {
+        let layoutCellFrames = row.cellFrames ?? RenderedTableLayout.cellFrames(
+            in: row.range,
+            rowRect: row.rect,
+            textStorage: textStorage
+        )
+        if !layoutCellFrames.isEmpty {
+            tableRowFillColor(for: row.range, textStorage: textStorage).setFill()
+            NSBezierPath(rect: row.rect).fill()
+
+            for cellFrame in layoutCellFrames {
+                let drawRect = cellFrame.drawRect
+                guard drawRect.width > 4, drawRect.height > 4 else { continue }
+                drawRenderedTableCellContent(cellFrame)
+                if cellFrame.hasOverflow {
+                    drawRenderedTableOverflowMarker(in: cellFrame.frameRect, textStorage: textStorage)
+                }
+            }
+            return
+        }
+
+        drawRenderedTableSourceFallback(row, textStorage: textStorage)
+    }
+
+    private func drawRenderedTableCellContent(_ cellFrame: RenderedTableLayout.CellFrame) {
+        let drawRect = cellFrame.drawRect
+        guard drawRect.width > 4,
+              drawRect.height > 4,
+              cellFrame.cell.content.length > 0 else {
+            return
+        }
+
+        let clipRect = cellFrame.contentRect.intersection(cellFrame.frameRect)
+        guard clipRect.width > 1, clipRect.height > 1 else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: clipRect).addClip()
+
+        if drawRenderedTableCellLineFragments(cellFrame, drawRect: drawRect) {
+            return
+        }
+
+        let textStorage = NSTextStorage(attributedString: cellFrame.cell.content)
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: CGSize(
+            width: drawRect.width,
+            height: CGFloat.greatestFiniteMagnitude
+        ))
+        textContainer.lineFragmentPadding = 0
+        textContainer.lineBreakMode = .byWordWrapping
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: textContainer)
+
+        let glyphRange = layoutManager.glyphRange(for: textContainer)
+        guard glyphRange.length > 0 else { return }
+        layoutManager.drawBackground(forGlyphRange: glyphRange, at: drawRect.origin)
+        layoutManager.drawGlyphs(forGlyphRange: glyphRange, at: drawRect.origin)
+    }
+
+    private func drawRenderedTableCellLineFragments(
+        _ cellFrame: RenderedTableLayout.CellFrame,
+        drawRect: CGRect
+    ) -> Bool {
+        let content = cellFrame.cell.content
+        guard content.length > 0,
+              !cellFrame.cell.lineFragments.isEmpty else {
+            return false
+        }
+
+        var drewLine = false
+        let fullRange = NSRange(location: 0, length: content.length)
+        for fragment in cellFrame.cell.lineFragments {
+            let characterRange = NSIntersectionRange(fragment.characterRange, fullRange)
+            guard characterRange.length > 0 else { continue }
+
+            let lineContent = content.attributedSubstring(from: characterRange).mutableCopy() as? NSMutableAttributedString
+                ?? NSMutableAttributedString(attributedString: content.attributedSubstring(from: characterRange))
+            trimTrailingCellSoftBreaks(in: lineContent)
+            guard lineContent.length > 0 else { continue }
+
+            let localLineRect = fragment.lineRect
+            let localUsedRect = fragment.usedRect
+            let lineHeight = max(1, ceil(max(localLineRect.height, localUsedRect.height)) + 2)
+            let lineRect = CGRect(
+                x: drawRect.minX,
+                y: drawRect.minY + localLineRect.minY,
+                width: drawRect.width,
+                height: lineHeight
+            )
+            guard lineRect.intersects(cellFrame.contentRect) else { continue }
+            lineContent.draw(
+                with: lineRect,
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            drewLine = true
+        }
+        return drewLine
+    }
+
+    private func trimTrailingCellSoftBreaks(in attributed: NSMutableAttributedString) {
+        while attributed.length > 0 {
+            let lastRange = NSRange(location: attributed.length - 1, length: 1)
+            let lastCharacter = (attributed.string as NSString).substring(with: lastRange)
+            guard lastCharacter.rangeOfCharacter(from: .newlines) != nil else { return }
+            attributed.deleteCharacters(in: lastRange)
+        }
+    }
+
+    private func drawRenderedTableOverflowMarker(
+        in rect: CGRect,
+        textStorage: NSTextStorage
+    ) {
+        guard rect.width > 4, rect.height > 4 else { return }
+        let markerRect = rect.insetBy(dx: 3, dy: 3)
+        let path = NSBezierPath(rect: markerRect)
+        path.lineWidth = tableStrokeWidth()
+        path.setLineDash([4, 3], count: 2, phase: 0)
+        tableBorderColor(
+            at: min(max(0, textStorage.length - 1), max(0, textStorage.length - 1)),
+            textStorage: textStorage
+        ).withAlphaComponent(0.9).setStroke()
+        path.stroke()
+    }
+
+    private func drawRenderedTableSourceFallback(
+        _ row: TableRowDrawInfo,
+        textStorage: NSTextStorage
+    ) {
+        guard row.range.location != NSNotFound,
+              row.range.length > 0,
+              NSMaxRange(row.range) <= textStorage.length else {
+            return
+        }
+        tableRowFillColor(for: row.range, textStorage: textStorage).setFill()
+        NSBezierPath(rect: row.rect).fill()
+
+        let fallback = NSMutableAttributedString(attributedString: textStorage.attributedSubstring(from: row.range))
+        let fullRange = NSRange(location: 0, length: fallback.length)
+        guard fullRange.length > 0 else { return }
+        fallback.removeAttribute(.foregroundColor, range: fullRange)
+        fallback.removeAttribute(.backgroundColor, range: fullRange)
+        fallback.addAttribute(
+            .foregroundColor,
+            value: renderedTableCellTextColor(at: row.range.location, textStorage: textStorage),
+            range: fullRange
+        )
+        fallback.draw(
+            with: row.rect.insetBy(dx: RenderedTableLayout.cellHorizontalPadding, dy: 2),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+    }
+
+    private func renderedTableCellTextColor(
+        at location: Int,
+        textStorage: NSTextStorage
+    ) -> NSColor {
+        if location >= 0, location < textStorage.length,
+           let color = textStorage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor,
+           color.alphaComponent > 0.01 {
+            return color
+        }
+        return (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.bodyText
+            ?? NSColor.textColor
+    }
+
+    private func tableRowFillColor(for range: NSRange, textStorage: NSTextStorage) -> NSColor {
+        if tableRangeContainsHeader(range, textStorage: textStorage) {
+            return tableHeaderBackgroundColor(at: range.location, textStorage: textStorage)
+        }
+        if let rowIndex = tableRowIndex(in: range, textStorage: textStorage),
+           rowIndex.isMultiple(of: 2) == false {
+            let alternateColor = tableAlternateRowBackgroundColor(at: range.location, textStorage: textStorage)
+            if alternateColor.alphaComponent > 0.01 {
+                return alternateColor
+            }
+        }
+        return tableBodyRowBackgroundColor(at: range.location, textStorage: textStorage)
+    }
+
+    private func tableRowRect(
+        forDocumentRange rowRange: NSRange,
+        fallbackLineFragment: NSTextLineFragment,
+        at point: CGPoint
+    ) -> CGRect {
+        guard rowRange.location != NSNotFound,
+              rowRange.length > 0,
+              let textLayoutManager,
+              let textContentManager = textLayoutManager.textContentManager,
+              let textRange = NSTextRange(markdownNSRange: rowRange, in: textContentManager) else {
+            return tableRowRect(for: fallbackLineFragment, at: point)
+        }
+
+        textLayoutManager.ensureLayout(for: textRange)
+        var unionRect: CGRect?
+        let drawOffset = CGPoint(
+            x: point.x - layoutFragmentFrame.origin.x,
+            y: point.y - layoutFragmentFrame.origin.y
+        )
+
+        textLayoutManager.markdownEnumerateTextLayoutFragments(
+            in: textRange,
+            options: [.ensuresLayout]
+        ) { layoutFragment in
+            for lineFragment in layoutFragment.textLineFragments {
+                guard let lineTextRange = lineFragment.markdownTextRange(in: layoutFragment),
+                      let lineRange = NSRange(markdownTextRange: lineTextRange, in: textContentManager),
+                      NSIntersectionRange(lineRange, rowRange).length > 0 else {
+                    continue
+                }
+                let rect = tableRowRect(
+                    for: lineFragment,
+                    in: layoutFragment,
+                    drawOffset: drawOffset
+                )
+                guard rect.width > 1, rect.height > 1 else { continue }
+                unionRect = unionRect.map { $0.union(rect) } ?? rect
+            }
+            return true
+        }
+
+        return unionRect?.integral ?? tableRowRect(for: fallbackLineFragment, at: point)
+    }
+
     private func tableRowRect(for lineFragment: NSTextLineFragment, at point: CGPoint) -> CGRect {
+        tableRowRect(
+            for: lineFragment,
+            in: self,
+            drawOffset: CGPoint(
+                x: point.x - layoutFragmentFrame.origin.x,
+                y: point.y - layoutFragmentFrame.origin.y
+            )
+        )
+    }
+
+    private func tableRowRect(
+        for lineFragment: NSTextLineFragment,
+        in layoutFragment: NSTextLayoutFragment,
+        drawOffset: CGPoint
+    ) -> CGRect {
         let bounds = lineFragment.typographicBounds
         let origin = CGPoint(
-            x: point.x + lineFragment.glyphOrigin.x + bounds.origin.x,
-            y: point.y + bounds.origin.y
+            x: layoutFragment.layoutFragmentFrame.origin.x + drawOffset.x + lineFragment.glyphOrigin.x + bounds.origin.x,
+            y: layoutFragment.layoutFragmentFrame.origin.y + drawOffset.y + bounds.origin.y
         )
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
-        let containerRight = point.x - layoutFragmentFrame.origin.x + containerWidth
+        let containerRight = drawOffset.x + containerWidth
         let x = origin.x - 6
         let padded = CGRect(
             x: x,
@@ -1124,36 +1597,14 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     private func tableSeparatorXPositions(in documentLineRange: NSRange, rowRect: CGRect) -> [CGFloat] {
         guard let ts = textStorage else { return [] }
-        let nsString = ts.string as NSString
-        guard NSMaxRange(documentLineRange) <= nsString.length else { return [] }
-        var positions: [CGFloat] = []
-        var tabOrdinal = 0
-        let tabInterval = tableTabInterval(at: documentLineRange.location, textStorage: ts)
-
-        for offset in 0..<documentLineRange.length {
-            let location = documentLineRange.location + offset
-            guard nsString.character(at: location) == 9 else {
-                continue
-            }
-
-            if tabOrdinal > 0 {
-                positions.append(rowRect.minX + CGFloat(tabOrdinal) * tabInterval)
-            }
-            tabOrdinal += 1
+        guard !RenderedTableLayout.cells(in: documentLineRange, textStorage: ts).isEmpty else {
+            return []
         }
-
-        return positions
-    }
-
-    private func tableTabInterval(at location: Int, textStorage: NSTextStorage) -> CGFloat {
-        if let paragraphStyle = textStorage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle,
-           paragraphStyle.defaultTabInterval > 0 {
-            return paragraphStyle.defaultTabInterval
-        }
-        if let font = textStorage.attribute(.font, at: location, effectiveRange: nil) as? NSFont {
-            return max(128, ceil(font.pointSize * 10))
-        }
-        return 128
+        return RenderedTableLayout.separatorXPositions(
+            in: documentLineRange,
+            rowRect: rowRect,
+            textStorage: ts
+        )
     }
 
     private func tableRangeContainsHeader(_ range: NSRange, textStorage: NSTextStorage) -> Bool {
@@ -1183,6 +1634,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         (textStorage.attribute(.markdownTableAlternateRowBackgroundColor, at: location, effectiveRange: nil) as? NSColor)
             ?? (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme.tableAlternateRowBackground
             ?? .clear
+    }
+
+    private func tableBodyRowBackgroundColor(at location: Int, textStorage: NSTextStorage) -> NSColor {
+        let borderColor = tableBorderColor(at: location, textStorage: textStorage)
+        return borderColor.withAlphaComponent(max(borderColor.alphaComponent * 0.22, 0.045))
     }
 
     private func tableRowIndex(in range: NSRange, textStorage: NSTextStorage) -> Int? {

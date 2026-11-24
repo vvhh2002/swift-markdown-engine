@@ -33,6 +33,15 @@ extension NativeTextViewCoordinator {
         let parsed = parsedDocument(for: displayState.storage)
         let displaySelection = textView.selectedRange()
         let storageSelection = displayState.storageRange(forDisplayRange: displaySelection)
+        let wysiwygDebug = currentWYSIWYGDebugSnapshot(
+            sourceSelection: storageSelection,
+            parsed: parsed
+        )
+        let tableLayoutDebug = wysiwygRenderedTableLayoutDebugFields()
+        let publishedTableSelectionDebug = lastPublishedTableSelection.map { selection in
+            "publishedTableSelection=id:\(selection.id),rect:\(formatRect(selection.rect)),cell:\(selection.context.selectedRowIndex),\(selection.context.selectedColumnIndex)"
+        } ?? "publishedTableSelection=none"
+        let tableLayoutGeometry = renderedTableLayoutGeometryDebugString(in: textView)
         let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
         let visibleWidth = textView.enclosingScrollView?.contentView.bounds.width
             ?? textView.visibleRect.width
@@ -49,7 +58,7 @@ extension NativeTextViewCoordinator {
             1
         )
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
-        let boxes = MarkdownElementOverlayCoordinator.renderedElementBoxes(
+        var boxes = MarkdownElementOverlayCoordinator.renderedElementBoxes(
             displayState: displayState,
             document: parsed.document,
             layoutBridge: bridge,
@@ -67,6 +76,7 @@ extension NativeTextViewCoordinator {
                 visibleDisplayRange: layoutRange
             )
         )
+        boxes = renderedElementBoxesUsingRenderedTableLayout(boxes, in: textView)
 
         NotificationCenter.default.post(
             name: notificationName,
@@ -88,6 +98,13 @@ extension NativeTextViewCoordinator {
                 "storageSelectionLocation": storageSelection.location,
                 "storageSelectionLength": storageSelection.length,
                 "selectionEntryOrigin": selectionEntryOrigin.rawValue,
+                "interactionState": wysiwygDebug.interactionState,
+                "editState": wysiwygDebug.editState,
+                "derivedDisplayState": wysiwygDebug.derivedDisplayState,
+                "transitionReason": wysiwygDebug.transitionReason,
+                "tableLayoutDebug": tableLayoutDebug,
+                "publishedTableSelectionDebug": publishedTableSelectionDebug,
+                "tableLayoutGeometry": tableLayoutGeometry,
                 "storageLength": (displayState.storage as NSString).length,
                 "displayLength": (displayState.display as NSString).length
             ]
@@ -123,6 +140,84 @@ extension NativeTextViewCoordinator {
         }.joined(separator: "\n")
     }
 
+    private func renderedElementBoxesUsingRenderedTableLayout(
+        _ boxes: [MarkdownRenderedElementBox],
+        in textView: NSTextView
+    ) -> [MarkdownRenderedElementBox] {
+        boxes.map { box in
+            guard box.kind == "table",
+                  let layout = renderedTableLayout(intersecting: box.displayRange, in: textView),
+                  let tableRect = layout.tableRect,
+                  tableRect.isUsableForDebug else {
+                return box
+            }
+            var resolved = box
+            resolved.textRect = tableRect
+            resolved.boxRect = tableRect.insetBy(dx: -3, dy: -4)
+            return resolved
+        }
+    }
+
+    private func renderedTableLayoutGeometryDebugString(in textView: NSTextView) -> String {
+        guard let textStorage = textView.textStorage,
+              textStorage.length > 0 else {
+            return "tableGeometry=none"
+        }
+        let visibleRange = layoutBridge?.visibleCharacterRange(in: textView.visibleRect)
+        let layouts = renderedTableLayouts(
+            intersecting: visibleRange,
+            in: textView
+        )
+        guard !layouts.isEmpty else {
+            return "tableGeometry=none"
+        }
+
+        var parts: [String] = []
+        var emittedCells = 0
+        parts.append("tableLayoutGroupCount=\(layouts.count);tableLayoutCacheHitCount=\(renderedTableLayoutCache.hitCount);tableLayoutCacheMissCount=\(renderedTableLayoutCache.missCount)")
+        for layout in layouts.prefix(4) {
+            let tableRect = layout.tableRect.map(formatRect) ?? "none"
+            parts.append("\(layout.summary.debugFields);tableRect=\(tableRect)")
+            for rowFrame in layout.rowFrames.prefix(8) {
+                let rowPrefix = "row=\(rowFrame.row.key) layoutID=\(rowFrame.layoutID) range=\(formatRange(rowFrame.row.displayRange)) rect=\(formatRect(rowFrame.rowRect))"
+                let frames = rowFrame.cellFrames
+                if frames.isEmpty {
+                    parts.append("\(rowPrefix) cells=0")
+                    continue
+                }
+                for frame in frames.prefix(max(0, 24 - emittedCells)) {
+                    emittedCells += 1
+                    parts.append([
+                        rowPrefix,
+                        "cell=\(frame.cell.column)",
+                        "mode=\(frame.cell.displayMode.rawValue)",
+                        "displayRange=\(formatRange(frame.cell.displayRange))",
+                        "sourceRange=\(frame.cell.sourceRange.map(formatRange) ?? "none")",
+                        "frame=\(formatRect(frame.frameRect))",
+                        "content=\(formatRect(frame.contentRect))",
+                        "draw=\(formatRect(frame.drawRect))",
+                        "used=\(formatRect(frame.usedContentRect))",
+                        "softBreak=\(frame.cell.hasSoftBreak ? 1 : 0)",
+                        "wrapped=\(frame.cell.hasWrappedContent ? 1 : 0)",
+                        "overflow=\(frame.cell.hasOverflow ? 1 : 0)",
+                        "imageScale=\(format(frame.cell.imageScale))",
+                        "lineFragments=\(frame.cell.lineFragments.count)"
+                    ].joined(separator: ";"))
+                }
+                if emittedCells >= 24 {
+                    break
+                }
+            }
+            if emittedCells >= 24 {
+                break
+            }
+        }
+        guard !parts.isEmpty else {
+            return "tableGeometry=none"
+        }
+        return parts.joined(separator: "\n")
+    }
+
     private func windowRect(for localRect: CGRect, in textView: NSTextView) -> CGRect? {
         guard localRect.isUsableForDebug,
               let window = textView.window else {
@@ -155,6 +250,14 @@ extension NativeTextViewCoordinator {
 
     private func format(_ value: CGFloat) -> String {
         String(format: "%.1f", Double(value))
+    }
+
+    private func formatRange(_ range: NSRange) -> String {
+        "\(range.location),\(range.length)"
+    }
+
+    private func formatRect(_ rect: CGRect) -> String {
+        "\(format(rect.origin.x)),\(format(rect.origin.y)),\(format(rect.width)),\(format(rect.height))"
     }
 
     private func debugSnippet(_ value: String) -> String {

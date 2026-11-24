@@ -269,14 +269,24 @@ extension NativeTextViewCoordinator {
         let sourceText = styleSourceText(for: textView.string)
         let parsed = parsedDocument(for: sourceText)
         let storageSelection = storageSelectionRange(forDisplaySelection: textView.selectedRange())
-        guard let candidate = Self.makeTableSelectionCandidate(
+        let candidate = Self.makeTableSelectionCandidate(
             sourceText: sourceText,
             displayText: textView.string,
             displayState: displayState,
             storageSelection: storageSelection,
             parsedDocument: parsed.document,
             configuration: configuration.coreConfiguration
-        ) else {
+        ) ?? currentWYSIWYGTableSelectionRange().flatMap { stateSelection in
+            Self.makeTableSelectionCandidate(
+                sourceText: sourceText,
+                displayText: textView.string,
+                displayState: displayState,
+                storageSelection: stateSelection,
+                parsedDocument: parsed.document,
+                configuration: configuration.coreConfiguration
+            )
+        }
+        guard let candidate else {
             onTableSelectionChange?(nil)
             return
         }
@@ -284,6 +294,81 @@ extension NativeTextViewCoordinator {
             nativeTextView.ensureVisibleLayout()
         }
         applyTableSelectionCandidate(candidate, to: textView)
+    }
+
+    private func currentWYSIWYGTableSelectionRange() -> NSRange? {
+        switch wysiwygInteractionState {
+        case .editing(.tableSelection(_, let selectionRange)):
+            return selectionRange
+        case .editing(.tableCellEditing(_, let cellRange)):
+            return cellRange
+        case .viewing,
+             .editing(.nonTableEditing),
+             .editing(.nonTableSelection),
+             .editing(.wholeTableSourceEditing):
+            return nil
+        }
+    }
+
+    func applyRenderedTablePointerSelection(
+        textView: NSTextView,
+        displaySelection: NSRange,
+        sourceSelection explicitSourceSelection: NSRange?
+    ) {
+        guard configuration.editingMode == .wysiwyg,
+              let currentDisplayState = displayState,
+              currentDisplayState.mode == .wysiwyg,
+              currentDisplayState.display == textView.string,
+              editorSession.state.sourceText == currentDisplayState.storage else {
+            return
+        }
+
+        let displayLength = (textView.string as NSString).length
+        let safeLocation = min(max(0, displaySelection.location), displayLength)
+        let safeLength = min(max(0, displaySelection.length), max(0, displayLength - safeLocation))
+        let safeDisplaySelection = NSRange(location: safeLocation, length: safeLength)
+        let sourceSelection = explicitSourceSelection
+            ?? storageSelectionRange(forDisplaySelection: safeDisplaySelection)
+        guard sourceSelection.location != NSNotFound else { return }
+
+        let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        selectionEntryOrigin = .pointer
+        transitionWYSIWYGInteractionState(
+            sourceText: currentDisplayState.storage,
+            displaySelection: safeDisplaySelection,
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            reason: .pointerClick,
+            entryOrigin: .pointer
+        )
+        if let candidate = Self.makeTableSelectionCandidate(
+            sourceText: currentDisplayState.storage,
+            displayText: textView.string,
+            displayState: currentDisplayState,
+            storageSelection: sourceSelection,
+            parsedDocument: parsed.document,
+            configuration: configuration.coreConfiguration
+        ) {
+            if let nativeTextView = textView as? NativeTextView {
+                nativeTextView.ensureVisibleLayout()
+            }
+            applyTableSelectionCandidate(candidate, to: textView)
+        } else {
+            updateTableSelection(textView: textView)
+        }
+        publishRenderedElementBoxesDebug(from: textView, reason: "renderedTablePointerSelection")
+
+        let stateDebug = wysiwygDebugFields(
+            sourceSelection: sourceSelection,
+            parsed: parsed,
+            entryOrigin: .pointer
+        )
+        markdownEditorLogger.debug(
+            "Rendered table pointer selection applied. displaySelection=(\(safeDisplaySelection.location, privacy: .public), \(safeDisplaySelection.length, privacy: .public)), sourceSelection=(\(sourceSelection.location, privacy: .public), \(sourceSelection.length, privacy: .public)), \(stateDebug, privacy: .public)"
+        )
+        markdownEditorUITestLog(
+            "Rendered table pointer selection applied. displaySelection=(\(safeDisplaySelection.location), \(safeDisplaySelection.length)), sourceSelection=(\(sourceSelection.location), \(sourceSelection.length)), \(stateDebug)"
+        )
     }
 
     private static func makeTableSelectionCandidate(
@@ -309,9 +394,6 @@ extension NativeTextViewCoordinator {
             return nil
         }
         if tableSourceRevealIsVisible(for: context.tableRange, displayState: displayState, document: document) {
-            return nil
-        }
-        if tableSourcePreviewIsVisible(for: context.tableRange, displayState: displayState) {
             return nil
         }
         let activeDisplayState = displayState?.mode == .wysiwyg ? displayState : nil
@@ -350,17 +432,6 @@ extension NativeTextViewCoordinator {
             }
             return displayState.sourceRevealTokenIndices.contains(tokenIndex)
         }
-    }
-
-    private static func tableSourcePreviewIsVisible(
-        for tableRange: NSRange,
-        displayState: MarkdownDisplayState?
-    ) -> Bool {
-        guard let request = displayState?.sourcePreviewRequest(forSourceRange: tableRange),
-              case .table = request.kind else {
-            return false
-        }
-        return true
     }
 
     private func applyInlineSelectionState(
@@ -423,18 +494,10 @@ extension NativeTextViewCoordinator {
             onTableSelectionChange?(nil)
             return
         }
-        guard var boundingRect = textView.viewRect(
-            forCharacterRange: candidate.displayRange,
-            using: layoutBridge
-        ) else {
+        guard let boundingRect = tableSelectionBoundingRect(for: candidate, in: textView) else {
             lastPublishedTableSelection = nil
             onTableSelectionChange?(nil)
             return
-        }
-        let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
-        boundingRect.origin.x = textView.textContainerOrigin.x - scrollOffset.x
-        if let textContainer = textView.textContainer {
-            boundingRect.size.width = textContainer.containerSize.width
         }
         let selection = TableSelection(
             id: candidate.id,
@@ -443,6 +506,47 @@ extension NativeTextViewCoordinator {
         )
         lastPublishedTableSelection = selection
         onTableSelectionChange?(selection)
+        let rectDescription = String(
+            format: "%.1f,%.1f,%.1f,%.1f",
+            selection.rect.origin.x,
+            selection.rect.origin.y,
+            selection.rect.width,
+            selection.rect.height
+        )
+        markdownEditorUITestLog(
+            "Rendered table toolbar selection published. id=\(selection.id), rect=\(rectDescription), selectedCell=\(selection.context.selectedRowIndex),\(selection.context.selectedColumnIndex), rows=\(selection.bodyRowCount), columns=\(selection.columnCount)"
+        )
+    }
+
+    private func tableSelectionBoundingRect(
+        for candidate: TableSelectionCandidate,
+        in textView: NSTextView
+    ) -> CGRect? {
+        guard let textStorage = textView.textStorage,
+              candidate.displayRange.location != NSNotFound,
+              candidate.displayRange.length > 0 else {
+            return nil
+        }
+        let clampedRange = NSIntersectionRange(
+            candidate.displayRange,
+            NSRange(location: 0, length: textStorage.length)
+        )
+        guard clampedRange.length > 0 else { return nil }
+
+        return renderedTableLayout(
+            intersecting: clampedRange,
+            in: textView
+        )?.tableRect
+    }
+
+    private static func integerValue(from value: Any?) -> Int? {
+        if let value = value as? Int {
+            return value
+        }
+        if let value = value as? NSNumber {
+            return value.intValue
+        }
+        return nil
     }
 
     private static func inlineTokenContext(

@@ -54,6 +54,23 @@ final class MarkdownEngineDeletePreviousUITests: XCTestCase {
                         in: editor,
                         app: app
                     )
+                    if other.isTable {
+                        let debug = driver.navigationDebug(in: app)
+                        XCTAssertTrue(
+                            debug.contains(driver.escapedDebugText(other.sourceProbe)),
+                            "Expected previous table source to remain present after Delete. Debug: \(debug)",
+                            file: #filePath,
+                            line: #line
+                        )
+                        XCTAssertFalse(
+                            debug.contains(driver.escapedDebugText("| engine | 108 |" + element.sourceStartProbe)),
+                            "Delete at a following line must not merge the target source into the previous table row. Debug: \(debug)",
+                            file: #filePath,
+                            line: #line
+                        )
+                        driver.restoreNavigationFixture(expecting: documentBeforeDelete, in: app)
+                        continue
+                    }
                     driver.assertDeletedLineBreakBetweenPreviousElementAndTarget(
                         previous: other,
                         target: element,
@@ -77,6 +94,12 @@ final class MarkdownEngineDeletePreviousUITests: XCTestCase {
                     XCTAssertTrue(
                         driver.navigationDebug(in: app).contains(driver.escapedDebugText(element.sourceProbe)),
                         "Table source disappeared after Delete. Debug: \(driver.navigationDebug(in: app))"
+                    )
+                    driver.assertExpectedState(
+                        for: element,
+                        app: app,
+                        editor: editor,
+                        tableExpectedState: .cellSourceMode
                     )
                     driver.restoreNavigationFixture(expecting: documentBeforeDelete, in: app)
                     continue

@@ -116,6 +116,13 @@ public enum MarkdownTypingRules {
                 return tableHeaderEdit
             }
             if configuration.editingMode == .wysiwyg,
+               let tableCellBreakEdit = MarkdownTableEditingRules.insertCellSoftBreakEdit(
+                for: text,
+                selectedRange: safeRange
+               ) {
+                return tableCellBreakEdit
+            }
+            if configuration.editingMode == .wysiwyg,
                let tableEdit = MarkdownTableEditingRules.insertRowBelowEdit(for: text, selectedRange: safeRange) {
                 return tableEdit
             }

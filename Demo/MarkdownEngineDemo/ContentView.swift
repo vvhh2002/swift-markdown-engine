@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var renderedElementDebugFrames: [RenderedElementDebugFrame] = []
     @State private var navigationSelectionDebug = "Selection: pending"
     @State private var pointerClickDebug = "Pointer click: pending"
+    @State private var tableToolbarDebug = "Table toolbar: inactive"
     @State private var tableSelection: TableSelection?
     @State private var navigationTargetIndex = 0
 
@@ -69,6 +70,10 @@ struct ContentView: View {
             || isDefaultElementEndClickUITest
             || isNavigationUITest
             || ProcessInfo.processInfo.arguments.contains("--ui-testing-code-block-click")
+    }
+    private var shouldShowRenderedElementDebugOverlay: Bool {
+        isEditStateLifecycleUITest
+            && argumentValue(prefix: "--ui-testing-sample-fixture=") != "table-overflow"
     }
     private var isDeletePreviousElementUITest: Bool {
         deletePreviousElementCaseIdentifier != nil
@@ -182,7 +187,17 @@ struct ContentView: View {
             let storageTextLength = notification.userInfo?["storageLength"] as? Int ?? -1
             let displayTextLength = notification.userInfo?["displayLength"] as? Int ?? -1
             let entryOrigin = notification.userInfo?["selectionEntryOrigin"] as? String ?? "unknown"
-            navigationSelectionDebug = "Selection: display=\(displayLocation),\(displayLength) storage=\(storageLocation),\(storageLength) origin=\(entryOrigin) lengths=\(displayTextLength),\(storageTextLength)"
+            let interactionState = notification.userInfo?["interactionState"] as? String ?? "unknown"
+            let editState = notification.userInfo?["editState"] as? String ?? "unknown"
+            let derivedDisplayState = notification.userInfo?["derivedDisplayState"] as? String ?? "unknown"
+            let transitionReason = notification.userInfo?["transitionReason"] as? String ?? "unknown"
+            let tableLayoutDebug = notification.userInfo?["tableLayoutDebug"] as? String ?? "tableDisplayMode=unknown"
+            let publishedTableSelectionDebug = notification.userInfo?["publishedTableSelectionDebug"] as? String ?? "publishedTableSelection=unknown"
+            let tableLayoutGeometry = notification.userInfo?["tableLayoutGeometry"] as? String ?? "tableGeometry=none"
+            let tableToolbarActive = tableSelection == nil ? 0 : 1
+            navigationSelectionDebug = "Selection: display=\(displayLocation),\(displayLength) storage=\(storageLocation),\(storageLength) origin=\(entryOrigin) interactionState=\(interactionState) editState=\(editState) derivedDisplayState=\(derivedDisplayState) transitionReason=\(transitionReason) \(tableLayoutDebug) \(publishedTableSelectionDebug) tableToolbarActive=\(tableToolbarActive) toolbarState=\(tableToolbarDebug) lengths=\(displayTextLength),\(storageTextLength)"
+            renderedElementBoxesDebug += "\nState: origin=\(entryOrigin) interactionState=\(interactionState) editState=\(editState) derivedDisplayState=\(derivedDisplayState) transitionReason=\(transitionReason) \(tableLayoutDebug) \(publishedTableSelectionDebug) tableToolbarActive=\(tableToolbarActive) toolbarState=\(tableToolbarDebug)"
+            renderedElementBoxesDebug += "\n\(tableLayoutGeometry)"
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarkdownEngineAppKitPointerClickDebug"))) { notification in
             guard isEditStateLifecycleUITest else { return }
@@ -221,6 +236,22 @@ struct ContentView: View {
                     },
                     onTableSelectionChange: { selection in
                         tableSelection = selection
+                        if let selection {
+                            tableToolbarDebug = String(
+                                format: "Table toolbar: active id=%d rect=%.1f,%.1f,%.1f,%.1f cell=%d,%d rows=%d columns=%d",
+                                selection.id,
+                                selection.rect.origin.x,
+                                selection.rect.origin.y,
+                                selection.rect.width,
+                                selection.rect.height,
+                                selection.context.selectedRowIndex,
+                                selection.context.selectedColumnIndex,
+                                selection.bodyRowCount,
+                                selection.columnCount
+                            )
+                        } else {
+                            tableToolbarDebug = "Table toolbar: inactive"
+                        }
                     }
                 )
                 .accessibilityIdentifier("markdown-demo-editor")
@@ -237,10 +268,24 @@ struct ContentView: View {
                         x: tableToolbarX(for: tableSelection, editorWidth: geometry.size.width, toolbarWidth: toolbarWidth),
                         y: max(8, tableSelection.rect.minY - 40)
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("markdown-table-toolbar-host")
+                    .accessibilityLabel("Table toolbar")
+                    .accessibilityValue(tableToolbarDebug)
                     .zIndex(10)
                 }
 
-                if isEditStateLifecycleUITest {
+                Text(tableToolbarDebug)
+                    .font(.caption2)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("markdown-table-toolbar-state")
+                    .accessibilityLabel(tableToolbarDebug)
+                    .accessibilityValue(tableToolbarDebug)
+                    .zIndex(11)
+
+                if shouldShowRenderedElementDebugOverlay {
                     RenderedElementDebugOverlay(frames: renderedElementDebugFrames)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -317,6 +362,9 @@ struct ContentView: View {
                             defaultElementEndClickActivateButton
                         } else {
                             editStateTargetRevealButton
+                            if editStateLifecycleCaseIdentifier == "table" {
+                                tableTargetSelectionButton
+                            }
                             if isEmptyLineInputUITest {
                                 emptyLineTargetSelectionButton
                             } else {
@@ -486,6 +534,13 @@ struct ContentView: View {
         .accessibilityIdentifier("markdown-action-lifecycle-select-ime-target")
     }
 
+    private var tableTargetSelectionButton: some View {
+        Button("Table Select") {
+            requestTableTargetSelection()
+        }
+        .accessibilityIdentifier("markdown-action-lifecycle-select-table")
+    }
+
     private var markedTextButton: some View {
         Button("IME") {
             editStateLifecycleDebug = "Edit lifecycle: requested marked text"
@@ -639,6 +694,31 @@ struct ContentView: View {
             userInfo: [
                 "range": target,
                 "coordinateSpace": "storage"
+            ]
+        )
+    }
+
+    private func requestTableTargetSelection() {
+        let nsText = text as NSString
+        let tableStart = nsText.range(of: "| Option | Value |")
+        guard tableStart.location != NSNotFound else {
+            editStateLifecycleDebug = "Edit lifecycle: table target unavailable"
+            return
+        }
+        let remainingRange = NSRange(location: tableStart.location, length: nsText.length - tableStart.location)
+        let dataRange = nsText.range(of: "data", options: [], range: remainingRange)
+        let targetLocation = dataRange.location != NSNotFound
+            ? dataRange.location
+            : tableStart.location
+        let target = NSRange(location: targetLocation, length: 0)
+        editStateLifecycleDebug = "Edit lifecycle: requested Table selection=\(target.location),\(target.length)"
+        NotificationCenter.default.post(
+            name: DemoMarkdownFixture.editStateSetSelectionRequest,
+            object: nil,
+            userInfo: [
+                "range": target,
+                "coordinateSpace": "storage",
+                "tableSelection": true
             ]
         )
     }
@@ -857,6 +937,7 @@ struct ContentView: View {
             text = fixture.document
             status = fixture.status
             tableSelection = nil
+            tableToolbarDebug = "Table toolbar: inactive"
             return
         }
 
@@ -877,6 +958,7 @@ struct ContentView: View {
         text = DemoMarkdownFixture.initialDocument
         status = "Ready"
         tableSelection = nil
+        tableToolbarDebug = "Table toolbar: inactive"
     }
 
     private func postTableEdit(_ command: MarkdownTableEditCommand) {
@@ -1335,6 +1417,36 @@ private enum DemoMarkdownFixture {
             | Style | Value |
             | --- | --- |
             | **Bold** | [Link](https://example.com) |
+            """
+        case "table-overflow":
+            return """
+            # Sample Fixture: Table Overflow
+
+            | Left | Center | Right |
+            | :--- | :----: | ----: |
+            | short | centered<br>test | $12 |
+            | long | a very very very long centered value that must remain inside its cell and report overflow when the row height is locked | $1600 |
+            """
+        case "table-pasted-help":
+            return """
+            # inchNote Help
+
+            inchNote is a focused Markdown editor for writing, organizing, and exporting notes.
+
+            | First Header  | Second Header |
+            | ------------- | ------------- |
+            | Content Cell  | Content Cell  |
+            | Content Cell  | Content Cell  |
+
+            ## Start Writing
+
+            - Use **bold**, *italic*, `inline code`, tables, task lists, math, diagrams, and images.
+            - Switch between WYSIWYG and Source mode from the toolbar or View menu.
+            - Open a folder to use Outline, File Tree, File List, quick open, and global search.
+
+            ## Useful Shortcuts
+
+            Keep writing after the pasted table.
             """
         case "draw-diagrams":
             return """

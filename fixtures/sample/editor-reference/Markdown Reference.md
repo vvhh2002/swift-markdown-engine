@@ -1,15 +1,8 @@
-输入的 此次速度应该还可以 this time  de. speed
- yingg gai hai ke短发 	的风沙d f fdsa fasfdsaf sdafadfdsafsadffdfjdjied cjiefda %^&*()+_)(*&^%$#@! fdsaj klzhong中文还可以了 但英文 english is too slow
-yin wendanzhong wen hai ke adfas. fdjska  *testst* fdsajkfd a $dsfa $  'dfa. af'`fdas  `yi le)dd f sad fa yici ci shu dudeshu ru测试 的 输入。还是很慢的反应太暗 abcdefghijkm  fsa j; fas ja;  fan yin tai andeheng manhai shisu rudeche si大大 ganjue sutu 测试输入 jklaf  zh中文输入入短发开始不卡了！bu ka lekai sd fas ru ruong wen$%^&*(fdjas fja; )shu ruche siyoutishen da dfa 测试 还是 要为性能 买单  kadun. suru taiduokadun le mai danmai duanxing nenyao weihai siche si发的啥 啊不对  adb. ere p*%%^*(( ))  aljfs asdlfj lkasjflksadj kla b dadfas jkljkl sjka fjkas jkl jak aklsf 再来中文 zhong wwenzai lai# fa d sMarkdown For Typora
+# # Markdown For Typora
 
 ## Overview
 
-**Markdown** is cr测试 中文输入 # 短发d fa# 还是有点慢  let look english  pi test
-  fdsa. fdsa j j lj;  l测试 asbdienc we need  车手 还是很慢呀
-english  also is too slow yahai si hen mancje socheck some runttime 
-使用中会输入并不会更快输入 测试 che sisu ru bing bu hui geng kuaisi yong zhong hui shu ruche sika ;lj as jlkf a j;a   fjdla;s   ka;testn      将晶晶 	更she zi ezhong wen黄继光 adfvbnmm nmbh  h jhb bjbbbn b和国家后  给给gghh g jg g h j gj j jgputmandianhai si youzhong wen shu ruche sieated by [John Gruber](http://daringfireball.net/), the original开始中文输入 感觉越来越慢 abd dfas manyue lai yuegan jue
-yinwen english input slow
-红海玩儿hon hai w erkai s zhong wen su ru guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is ussuut fds aa jbi a ;aljf ;ajiq klf. kuasuzailai中文输入哈zhogn wen su ru haing [GitHub Flavored Markdown][GFM].
+**Markdown** is created by [John Gruber](http://daringfireball.net/), the original guideline is [here](http://daringfireball.net/projects/markdown/syntax). Its syntax, however, varies between different parsers or editors. **Typora** is using [GitHub Flavored Markdown][GFM].
 
 [toc]
 
@@ -23,7 +16,7 @@ Press `Shift` + `Return` to create a single line break. Most other markdown pars
 
 ### Headings
 
-Headings use 1-6 hash (`#`) characters at the st slow. more and more art of the line, corresponding to heading levels 1-6. For example:
+Headings use 1-6 hash (`#`) characters at the start of the line, corresponding to heading levels 1-6. For example:
 
 ``` markdown
 # This is an H1
@@ -41,7 +34,7 @@ Markdown uses email-style > characters for block quoting. They are presented as:
 
 ``` markdown
 > This is a blockquote with two paragraphs. This is first paragraph.
->suru f 
+>
 > This is second pragraph. Vestibulum enim wisi, viverra nec, fringilla in, laoreet vitae, risus.
 
 
@@ -122,7 +115,7 @@ $$
 $$
 
 
-In the markdown source file, the math b总还是可以可以的 也需要仔细输入zi xi su ruye xu yke yi dedee yi总hai silock is a *LaTeX* expression wrapped by a pair of ‘$$’ marks:
+In the markdown source file, the math block is a *LaTeX* expression wrapped by a pair of ‘$$’ marks:
 
 ``` markdown
 $$
@@ -149,10 +142,13 @@ In markdown source code, they look like:
 ``` markdown
 | First Header  | Second Header |
 | ------------- | ------------- |
-| Content Cell  | Content Cell2  |
+| Content Cell  | Content Cell  |
 | Content Cell  | Content Cell  |
 ```
-
+| First Header | Second Header |
+| --- | --- |
+| Content Cell | Content Cell |
+| Content Cell | Content Cell |
 You can also include inline Markdown such as links, bold, italics, or strikethrough in the table.
 
 Finally, by including colons (`:`) within the header row, you can define text in that column to be left-aligned, right-aligned, or center-aligned:
@@ -161,11 +157,26 @@ Finally, by including colons (`:`) within the header row, you can define text in
 | Left-Aligned  | Center Aligned  | Right Aligned |
 | :------------ |:---------------:| -----:|
 | col 3 is      | some wordy text | $1600 |
-| col 2 is      | centered        |   $12 |
+| col 2 is      | centered<br>test        |   $12 |
 | zebra stripes | are neat        |    $1 |
 ```
 
 A colon on the left-most side indicates a left-aligned column; a colon on the right-most side indicates a right-aligned column; a colon on both sides indicates a center-aligned column.
+| Left-Aligned | Center Aligned | Right Aligned |
+| --- | --- | --- |
+| col 3 is的d | some wordy text | $1600 |
+| col 2 is | centered<r>test | $12 |
+| zebra stripes | are neat | $1 |
+
+
+| Left-Aligned | Center Aligned | Right Aligned |
+| --- | --- | --- |
+| col 3 is | some wordy text | $1600 |
+| col 2 is | centered
+test | $12 |
+| zebra stripes | are neat | $1 |
+| --- | --- | --- |
+|  |  |  |
 
 
 
@@ -176,7 +187,7 @@ You can create footnotes like this[^footnote].
 
 [^footnote]: Here is the *text* of the **footnote**.
 ```
-
+[^footnote]: Here is the *text* of the **footnote**.
 will produce:
 
 You can create footnotes like this[^footnote].
@@ -198,7 +209,12 @@ Typora now supports [YAML Front Matter](http://jekyllrb.com/docs/frontmatter/). 
 ### Table of Contents (TOC)
 
 Input `[toc]` and press the `Return` key. This will create a  “Table of Contents” section. The TOC extracts all headings from the document, and its contents are updated automatically as you add to the document.
-
+| Left-Aligned | Center Aligned | Right Aligned |
+| --- | --- | --- |
+| col 3 is | some wordy text | $1600 |
+| col 2 is | centered
+test | $12 |
+| zebra stripes | are neat | $1 |
 ### Diagrams
 
 To use this feature, please enable it in the preferences panel first. Typora supports diagrams powered by flowchart, sequence diagrams and mermaid.js 
@@ -256,7 +272,7 @@ Then, anywhere in the document, you define your link label on a line by itself l
 In Typora, they will be rendered like so:
 
 This is [an example][id] reference-style link.
-
+dd
 [id]: http://example.com/	"Optional Title Here"
 
 The implicit link name shortcut allows you to omit the name of the link, in which case the link text itself is used as the name. Just use an empty set of square brackets — for example, to link the word “Google” to the google.com web site, you could simply write:
@@ -417,4 +433,4 @@ You can use the `<video>` HTML tag to embed videos. For example:
 
 You can find more details [here](https://support.typora.io/HTML/).
 
-[GFM]: https://help.github.com/articles/github-flavored-markdown/
+[GFM]: https://help.github.com/articles/github-flavored-markdown/[GFM]: https://help.github.com/articles/github-flavored-markdown/[GFM]: https://help.github.com/articles/github-flavored-markdown/

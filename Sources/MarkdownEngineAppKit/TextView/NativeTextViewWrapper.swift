@@ -255,6 +255,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         scrollView.contentView.postsBoundsChangedNotifications = true
         var lastObservedViewportWidth = scrollView.contentView.bounds.width
         var lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+        var isHandlingFrameChange = false
+        var isHandlingBoundsChange = false
         let coordinator = context.coordinator
         coordinator.scrollViewObserverTokens.forEach(NotificationCenter.default.removeObserver(_:))
         coordinator.scrollViewObserverTokens.removeAll(keepingCapacity: true)
@@ -264,8 +266,30 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             queue: nil
         ) { [weak scrollView, weak textView, weak coordinator] _ in
             guard let scrollView, let textView, let coordinator else { return }
+            if isHandlingFrameChange {
+                // Several scroll-correction paths intentionally call scroll(to:)
+                // from inside observers. AppKit can post a nested frame change
+                // synchronously for that scroll; treating it like a fresh event
+                // can recurse through layout/clamp/restore until the main-thread
+                // stack overflows. Record the new origin and let the outer pass
+                // finish the expensive derived work once.
+                lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+                return
+            }
+            isHandlingFrameChange = true
+            defer { isHandlingFrameChange = false }
             let diagnosticsActive = textView.isSourcePasteDiagnosticsActive
             let observerStart = CFAbsoluteTimeGetCurrent()
+            let recentKeyboardTrace = coordinator.lastKeyboardNavigationTraceID > 0
+                && observerStart - coordinator.lastKeyboardNavigationTraceStartedAt < 1.5
+            let traceMentionsTable = coordinator.lastKeyboardNavigationTraceBoundary.contains("table")
+                || coordinator.wysiwygInteractionState.description.contains("table")
+            let shouldTraceKeyboardViewport = diagnosticsActive || recentKeyboardTrace || traceMentionsTable
+            if shouldTraceKeyboardViewport {
+                markdownEditorLogger.debug(
+                    "Keyboard viewport frame observer begin. \(coordinator.keyboardNavigationTraceDebugFields(textView: textView), privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipFrame.begin"), privacy: .public)}"
+                )
+            }
             if diagnosticsActive {
                 textView.markSourcePasteDiagnostics("clipFrameDidChange.begin")
             }
@@ -278,6 +302,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                     if diagnosticsActive {
                         textView.markSourcePasteDiagnostics("clipFrameDidChange.end")
                     }
+                }
+                if shouldTraceKeyboardViewport {
+                    markdownEditorLogger.debug(
+                        "Keyboard viewport frame observer end. totalMS=\(totalMS, privacy: .public), \(coordinator.keyboardNavigationTraceDebugFields(textView: textView), privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipFrame.end"), privacy: .public)}"
+                    )
                 }
             }
             // Refresh code-block overlays only on real viewport width changes, not on TextKit height-only echoes during typing.
@@ -306,12 +335,36 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             queue: nil
         ) { [weak scrollView, weak textView, weak coordinator] _ in
             guard let scrollView, let textView, let coordinator else { return }
+            if isHandlingBoundsChange {
+                // Synchronous scroll corrections inside this observer post a
+                // nested bounds change before the outer pass has finished. Skip
+                // derived work for the nested notification to avoid recursively
+                // walking layout -> clamp -> scroll(to:) -> boundsDidChange.
+                lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+                return
+            }
+            isHandlingBoundsChange = true
+            defer { isHandlingBoundsChange = false }
             let diagnosticsActive = textView.isSourcePasteDiagnosticsActive
             let observerStart = CFAbsoluteTimeGetCurrent()
             let previousOrigin = lastObservedScrollOrigin
             let currentOrigin = scrollView.contentView.bounds.origin
             let scrollDeltaX = currentOrigin.x - previousOrigin.x
             let scrollDeltaY = currentOrigin.y - previousOrigin.y
+            let recentKeyboardTrace = coordinator.lastKeyboardNavigationTraceID > 0
+                && observerStart - coordinator.lastKeyboardNavigationTraceStartedAt < 1.5
+            let traceMentionsTable = coordinator.lastKeyboardNavigationTraceBoundary.contains("table")
+                || coordinator.wysiwygInteractionState.description.contains("table")
+            let shouldTraceKeyboardViewport = diagnosticsActive || recentKeyboardTrace || traceMentionsTable
+            let keyboardTraceDebug = coordinator.keyboardNavigationTraceDebugFields(
+                textView: textView,
+                currentScroll: currentOrigin
+            )
+            if shouldTraceKeyboardViewport {
+                markdownEditorLogger.debug(
+                    "Keyboard viewport bounds observer begin. from=(\(previousOrigin.x, privacy: .public), \(previousOrigin.y, privacy: .public)), to=(\(currentOrigin.x, privacy: .public), \(currentOrigin.y, privacy: .public)), delta=(\(scrollDeltaX, privacy: .public), \(scrollDeltaY, privacy: .public)), \(keyboardTraceDebug, privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipBounds.begin"), privacy: .public)}"
+                )
+            }
             if abs(scrollDeltaX) > 0.5 || abs(scrollDeltaY) > 0.5 {
                 if textView.restoreInitialWYSIWYGTopBoundsChangeIfNeeded(currentEvent: NSApplication.shared.currentEvent) {
                     lastObservedScrollOrigin = scrollView.contentView.bounds.origin
@@ -321,13 +374,34 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                     lastObservedScrollOrigin = scrollView.contentView.bounds.origin
                     return
                 }
+                if textView.restoreTypingViewportAnchorBoundsChangeIfNeeded(
+                    previousOrigin: previousOrigin,
+                    currentOrigin: currentOrigin,
+                    currentEvent: NSApplication.shared.currentEvent
+                ) {
+                    lastObservedScrollOrigin = scrollView.contentView.bounds.origin
+                    return
+                }
                 let selectedRange = textView.selectedRange()
                 let scrollEventDebug = textView.debugScrollEventDescription(NSApplication.shared.currentEvent)
-                markdownEditorLogger.debug(
-                    "Scroll bounds changed. from=(\(previousOrigin.x, privacy: .public), \(previousOrigin.y, privacy: .public)), to=(\(currentOrigin.x, privacy: .public), \(currentOrigin.y, privacy: .public)), delta=(\(scrollDeltaX, privacy: .public), \(scrollDeltaY, privacy: .public)), \(scrollEventDebug, privacy: .public), selected=(\(selectedRange.location, privacy: .public), \(selectedRange.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public), activeTokens=\(coordinator.activeTokenIndices.count, privacy: .public), windowKey=\((textView.window?.isKeyWindow ?? false), privacy: .public), firstResponderIsTextView=\((textView.window?.firstResponder === textView), privacy: .public)"
+                coordinator.recordScrollBoundsChangeForKeyboardTrace(
+                    previousOrigin: previousOrigin,
+                    currentOrigin: currentOrigin,
+                    selectedRange: selectedRange,
+                    textView: textView,
+                    event: NSApplication.shared.currentEvent
                 )
+                markdownEditorLogger.debug(
+                    "Scroll bounds changed. from=(\(previousOrigin.x, privacy: .public), \(previousOrigin.y, privacy: .public)), to=(\(currentOrigin.x, privacy: .public), \(currentOrigin.y, privacy: .public)), delta=(\(scrollDeltaX, privacy: .public), \(scrollDeltaY, privacy: .public)), \(scrollEventDebug, privacy: .public), selected=(\(selectedRange.location, privacy: .public), \(selectedRange.length, privacy: .public)), textLength=\((textView.string as NSString).length, privacy: .public), activeTokens=\(coordinator.activeTokenIndices.count, privacy: .public), windowKey=\((textView.window?.isKeyWindow ?? false), privacy: .public), firstResponderIsTextView=\((textView.window?.firstResponder === textView), privacy: .public), \(keyboardTraceDebug, privacy: .public)"
+                )
+                if coordinator.lastKeyboardNavigationTraceID > 0,
+                   CFAbsoluteTimeGetCurrent() - coordinator.lastKeyboardNavigationTraceStartedAt < 1.5 {
+                    markdownEditorLogger.debug(
+                        "Scroll bounds changed keyboard visibility. \(textView.keyboardNavigationVisibilitySnapshot(reason: "boundsChanged", selection: selectedRange), privacy: .public), \(keyboardTraceDebug, privacy: .public)"
+                    )
+                }
                 markdownEditorUITestLog(
-                    "Scroll bounds changed. from=(\(previousOrigin.x), \(previousOrigin.y)), to=(\(currentOrigin.x), \(currentOrigin.y)), delta=(\(scrollDeltaX), \(scrollDeltaY)), \(scrollEventDebug), selected=(\(selectedRange.location), \(selectedRange.length)), textLength=\((textView.string as NSString).length), activeTokens=\(coordinator.activeTokenIndices.count), windowKey=\(textView.window?.isKeyWindow ?? false), firstResponderIsTextView=\(textView.window?.firstResponder === textView)"
+                    "Scroll bounds changed. from=(\(previousOrigin.x), \(previousOrigin.y)), to=(\(currentOrigin.x), \(currentOrigin.y)), delta=(\(scrollDeltaX), \(scrollDeltaY)), \(scrollEventDebug), selected=(\(selectedRange.location), \(selectedRange.length)), textLength=\((textView.string as NSString).length), activeTokens=\(coordinator.activeTokenIndices.count), windowKey=\(textView.window?.isKeyWindow ?? false), firstResponderIsTextView=\(textView.window?.firstResponder === textView), \(keyboardTraceDebug)"
                 )
                 lastObservedScrollOrigin = currentOrigin
             }
@@ -346,6 +420,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 }
             }
             textView.ensureVisibleLayout()
+            if shouldTraceKeyboardViewport {
+                markdownEditorLogger.debug(
+                    "Keyboard viewport bounds observer afterEnsure. \(keyboardTraceDebug, privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipBounds.afterEnsure"), privacy: .public)}"
+                )
+            }
             if textView.activePointerScrollLockOrigin != nil {
                 markdownEditorLogger.debug(
                     "Scroll bounds observer pointer layout after ensure. \(textView.pointerLayoutDebugSnapshot(reason: "boundsObserver.afterEnsureVisible"), privacy: .public)"
@@ -356,6 +435,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
             }
             scrollView.clampToInsets()
+            if shouldTraceKeyboardViewport {
+                markdownEditorLogger.debug(
+                    "Keyboard viewport bounds observer afterClamp. \(coordinator.keyboardNavigationTraceDebugFields(textView: textView, currentScroll: scrollView.contentView.bounds.origin), privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipBounds.afterClamp"), privacy: .public)}"
+                )
+            }
             if textView.activePointerScrollLockOrigin != nil {
                 markdownEditorLogger.debug(
                     "Scroll bounds observer pointer layout after clamp. \(textView.pointerLayoutDebugSnapshot(reason: "boundsObserver.afterClamp"), privacy: .public)"
@@ -364,6 +448,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             coordinator.refreshActiveLinkCaretRect()
             coordinator.updateCodeBlockSelection(textView: textView)
             coordinator.updateTableSelection(textView: textView)
+            if shouldTraceKeyboardViewport {
+                markdownEditorLogger.debug(
+                    "Keyboard viewport bounds observer afterDerived. \(coordinator.keyboardNavigationTraceDebugFields(textView: textView, currentScroll: scrollView.contentView.bounds.origin), privacy: .public), viewport={\(textView.keyboardVisualViewportSnapshot(reason: "clipBounds.afterDerived"), privacy: .public)}"
+                )
+            }
         }
         coordinator.scrollViewObserverTokens.append(boundsObserver)
         return scrollView

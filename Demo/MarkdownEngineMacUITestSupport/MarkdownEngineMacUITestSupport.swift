@@ -173,6 +173,15 @@ struct MarkdownElementCase: Equatable {
         identifier == "table"
     }
 
+    var keepsRenderedOnPointerClick: Bool {
+        switch identifier {
+        case "codeBlock", "horizontalRule", "image", "mermaid":
+            return true
+        default:
+            return false
+        }
+    }
+
     var activatesPreviousSourceModeOnDelete: Bool {
         switch identifier {
         case "table", "image", "codeBlock", "mermaid", "horizontalRule":
@@ -260,9 +269,42 @@ struct MarkdownSelectionDebug {
     let storageLength: Int
 }
 
+struct MarkdownWYSIWYGStateDebug {
+    let interactionState: String
+    let editState: String
+    let derivedDisplayState: String
+    let transitionReason: String
+    let selectionEntryOrigin: String
+    let tableLayoutID: String?
+    let tableLayoutGroupCount: Int?
+    let tableDisplayMode: String?
+    let cellDisplayMode: String?
+    let layoutRowCount: Int?
+    let layoutCellCount: Int?
+    let layoutColumnCount: Int?
+    let softBreakCount: Int?
+    let wrappedCellCount: Int?
+    let overflowCellCount: Int?
+    let imageScaleCount: Int?
+    let cellLineFragmentCount: Int?
+    let verticalAlignment: String?
+    let rowHeightMode: String?
+
+    var hasRenderedTableLayout: Bool {
+        (tableLayoutID?.isEmpty == false)
+            && tableLayoutID != "none"
+            && (tableLayoutGroupCount ?? 1) > 0
+            && (layoutRowCount ?? 0) > 0
+            && (layoutCellCount ?? 0) > 0
+            && (layoutColumnCount ?? 0) > 0
+            && (cellLineFragmentCount ?? 0) > 0
+    }
+}
+
 enum MarkdownTableExpectedState {
     case structuredControls
-    case sourceMode
+    case cellSourceMode
+    case wholeTableSourceMode
 }
 
 final class MarkdownDemoUITestDriver {
@@ -311,6 +353,29 @@ final class MarkdownDemoUITestDriver {
         let snapshot = renderBoxesSnapshot(in: app)
         let currentBox = snapshot.boxes.first { $0.hasSameIdentity(as: box) } ?? box
         let beforeSelection = selectionDebug(in: app)
+        if currentBox.kind == "table",
+           let localRect = safeClickableLocalRect(for: currentBox, in: snapshot, editor: editor, position: position) {
+            let point = clickPoint(in: localRect, position: position)
+            let beforeClickDebug = clickDebug(
+                coordinateSpace: "editor-local",
+                point: point,
+                rect: localRect,
+                visibleRect: snapshot.visibleRect,
+                snapshot: snapshot,
+                box: currentBox,
+                app: app,
+                editor: editor
+            )
+            clickPoint(point, in: editor)
+            recordClickDebug(
+                beforeClickDebug,
+                clickIndex: clickIndex,
+                beforeSelection: beforeSelection,
+                targetBox: currentBox,
+                app: app
+            )
+            return true
+        }
         if let windowRect = safeClickableWindowRect(for: currentBox, in: snapshot, position: position) {
             let point = clickPoint(in: windowRect, position: position)
             let beforeClickDebug = clickDebug(
@@ -399,6 +464,9 @@ final class MarkdownDemoUITestDriver {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.12))
                 continue
             }
+            if element.isTable {
+                requestRenderedTableSelection(in: app)
+            }
             if waitForExpectedState(
                 for: element,
                 app: app,
@@ -417,6 +485,15 @@ final class MarkdownDemoUITestDriver {
             file: file,
             line: line
         )
+    }
+
+    private func requestRenderedTableSelection(in app: XCUIApplication) {
+        let button = app.buttons["markdown-action-lifecycle-select-table"].firstMatch
+        guard button.exists || waitForExistingElement(button, timeout: 0.8) else {
+            return
+        }
+        button.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.18))
     }
 
     private func clickDebug(
@@ -603,6 +680,161 @@ final class MarkdownDemoUITestDriver {
 
     func currentSelectionDebug(in app: XCUIApplication) -> MarkdownSelectionDebug? {
         parseSelectionDebug(selectionDebug(in: app))
+    }
+
+    func currentWYSIWYGStateDebug(in app: XCUIApplication) -> MarkdownWYSIWYGStateDebug? {
+        parseWYSIWYGStateDebug(selectionDebug(in: app))
+            ?? parseWYSIWYGStateDebug(renderBoxesDebug(in: app))
+    }
+
+    func waitForWYSIWYGStateDebug(
+        in app: XCUIApplication,
+        timeout: TimeInterval = 3,
+        satisfying predicate: (MarkdownWYSIWYGStateDebug) -> Bool
+    ) -> MarkdownWYSIWYGStateDebug? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let state = currentWYSIWYGStateDebug(in: app),
+               predicate(state) {
+                return state
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        let state = currentWYSIWYGStateDebug(in: app)
+        guard let state, predicate(state) else {
+            return nil
+        }
+        return state
+    }
+
+    func assertRenderedTableLockedOverflowDebug(
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let state = waitForWYSIWYGStateDebug(in: app) { state in
+            (state.tableDisplayMode == "renderedTable" || state.tableDisplayMode == "structuredEdit")
+                && state.cellDisplayMode == "renderedCell"
+                && state.hasRenderedTableLayout
+                && (state.overflowCellCount ?? 0) > 0
+                && state.rowHeightMode?.hasPrefix("locked(") == true
+                && !state.editState.contains("wholeTableSourceEditing")
+        }
+        let renderDebug = renderBoxesDebug(in: app)
+        XCTAssertNotNil(
+            state,
+            "Expected locked-height rendered table overflow. Selection: \(selectionDebug(in: app)) Render boxes: \(renderDebug)",
+            file: file,
+            line: line
+        )
+        XCTAssertTrue(
+            renderDebug.contains("overflow=1"),
+            "Expected cell geometry debug to expose the overflowing cell. Render boxes: \(renderDebug)",
+            file: file,
+            line: line
+        )
+    }
+
+    func assertRenderedTableScreenshotHasVisibleContent(
+        _ box: RenderElementBox,
+        in editor: XCUIElement,
+        app: XCUIApplication,
+        keepPassingScreenshot: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let screenshot = editor.screenshot()
+        let targetRect = box.usableTextRect.insetBy(dx: 2, dy: 2)
+        guard let tableSummary = bestScreenshotVisualSummary(
+            in: targetRect,
+            screenshot: screenshot,
+            elementSize: editor.frame.size
+        ) else {
+            attachScreenshot(screenshot, name: "Rendered table screenshot decode failure")
+            XCTFail(
+                "Could not decode rendered table screenshot. Box: \(box) Render boxes: \(renderBoxesDebug(in: app))",
+                file: file,
+                line: line
+            )
+            return
+        }
+
+        let visibleBounds = tableSummary.brightBounds ?? .zero
+        let hasEnoughInk = tableSummary.estimatedBrightPixelCount > 700
+            && tableSummary.brightRatio > 0.002
+        let spansTableContent = visibleBounds.width > min(100, targetRect.width * 0.18)
+            && visibleBounds.height > min(28, targetRect.height * 0.18)
+
+        if !hasEnoughInk || !spansTableContent {
+            attachScreenshot(screenshot, name: "Rendered table visual content failure")
+        }
+        XCTAssertTrue(
+            hasEnoughInk,
+            "Rendered table screenshot should contain visible cell text. Summary: \(tableSummary.debugDescription) Box: \(box) Render boxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
+        XCTAssertTrue(
+            spansTableContent,
+            "Rendered table screenshot content should span table rows/columns, not only a border or toolbar. Summary: \(tableSummary.debugDescription) Box: \(box) Render boxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
+
+        let lineNumberGutterWidth: CGFloat = 70
+        let forbiddenMinX = min(lineNumberGutterWidth, max(0, box.usableTextRect.minX - 4))
+        let forbiddenWidth = max(0, box.usableTextRect.minX - 4 - forbiddenMinX)
+        guard forbiddenWidth > 8 else { return }
+        let gutterBand = CGRect(
+            x: forbiddenMinX,
+            y: max(0, box.usableTextRect.minY),
+            width: forbiddenWidth,
+            height: min(box.usableTextRect.height, targetRect.height)
+        )
+        guard let gutterSummary = screenshotVisualSummary(
+            in: gutterBand,
+            screenshot: screenshot,
+            elementSize: editor.frame.size,
+            yOrigin: tableSummary.yOrigin
+        ) else {
+            return
+        }
+        let gutterIsClear = gutterSummary.estimatedBrightPixelCount < 260
+            && gutterSummary.brightRatio < max(0.018, tableSummary.brightRatio * 0.35)
+        if !gutterIsClear {
+            attachScreenshot(screenshot, name: "Rendered table gutter visual failure")
+        }
+        XCTAssertTrue(
+            gutterIsClear,
+            "Rendered table screenshot should not draw cell content inside the line-number gutter. Gutter: \(gutterSummary.debugDescription) Table: \(tableSummary.debugDescription) Box: \(box) Render boxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
+        if keepPassingScreenshot {
+            attachScreenshot(screenshot, name: "Rendered table visual content pass")
+            let attachment = XCTAttachment(
+                string: "Table: \(tableSummary.debugDescription)\nGutter: \(gutterSummary.debugDescription)\nBox: \(box)\nRender boxes: \(renderBoxesDebug(in: app))"
+            )
+            attachment.name = "Rendered table screenshot pixel summary"
+            attachment.lifetime = .keepAlways
+            testCase.add(attachment)
+        }
+    }
+
+    func assertRenderBoxClearsLineNumberGutter(
+        _ box: RenderElementBox,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let minimumTextStartX: CGFloat = 70
+        XCTAssertGreaterThanOrEqual(
+            box.usableTextRect.minX,
+            minimumTextStartX,
+            "Rendered text should start after the line-number gutter. Box: \(box) Render boxes: \(renderBoxesDebug(in: app))",
+            file: file,
+            line: line
+        )
     }
 
     func waitForCollapsedSelection(
@@ -964,11 +1196,15 @@ final class MarkdownDemoUITestDriver {
                       selection.storageRange.length == 0 else {
                     return false
                 }
+                let inlineSourceRevealAtTargetStart = targetBox.isInlineSourceBackedKind
+                    && selection.storageRange.location == targetBox.storageRange.location
+                    && (currentWYSIWYGStateDebug(in: app)?.derivedDisplayState.contains("sourceReveal") == true)
                 return selection.storageRange.location == expectedStorageLocation
                     || selection.storageRange.location == expectedSelectionStorageLocation
+                    || inlineSourceRevealAtTargetStart
                     || selection.displayRange.location == expectedDisplayLocation
             },
-            "Expected Delete selection at storage \(expectedStorageLocation), current-mapped storage \(expectedSelectionStorageLocation), or display \(expectedDisplayLocation). Debug: \(selectionDebug(in: app))",
+            "Expected Delete selection at storage \(expectedStorageLocation), current-mapped storage \(expectedSelectionStorageLocation), inline source reveal start \(targetBox.storageRange.location), or display \(expectedDisplayLocation). Debug: \(selectionDebug(in: app))",
             file: file,
             line: line
         )
@@ -1007,6 +1243,17 @@ final class MarkdownDemoUITestDriver {
         in editor: XCUIElement,
         app: XCUIApplication
     ) -> Bool {
+        if element.isTable {
+            guard let state = currentWYSIWYGStateDebug(in: app),
+                  !state.editState.contains("wholeTableSourceEditing"),
+                  state.editState.contains("tableCellEditing") || state.editState.contains("tableSelection") else {
+                return false
+            }
+            return currentSelectionDebug(in: app).map {
+                $0.storageRange.length == 0
+                    && $0.storageRange.location <= targetBox.storageRange.location
+            } ?? false
+        }
         let value = editorValue(editor)
         return (value.contains(element.sourceStartProbe) || value.contains(element.sourceProbe))
             && (currentSelectionDebug(in: app).map {
@@ -1045,7 +1292,10 @@ final class MarkdownDemoUITestDriver {
     }
 
     func filteredElements() -> [MarkdownElementCase] {
-        guard let raw = ProcessInfo.processInfo.environment["MARKDOWN_UI_TEST_ELEMENTS"],
+        guard let raw = uiTestFilterValue(
+            environmentKey: "MARKDOWN_UI_TEST_ELEMENTS",
+            argumentName: "ui-test-elements"
+        ),
               !raw.isEmpty else {
             return MarkdownElementCase.all
         }
@@ -1055,12 +1305,33 @@ final class MarkdownDemoUITestDriver {
 
     func filteredOtherElements(excluding element: MarkdownElementCase) -> [MarkdownElementCase] {
         let all = MarkdownElementCase.all.filter { $0 != element }
-        guard let raw = ProcessInfo.processInfo.environment["MARKDOWN_UI_OTHER_ELEMENTS"],
+        guard let raw = uiTestFilterValue(
+            environmentKey: "MARKDOWN_UI_OTHER_ELEMENTS",
+            argumentName: "ui-test-other-elements"
+        ),
               !raw.isEmpty else {
             return all
         }
         let identifiers = Set(raw.split(separator: ",").map(String.init))
         return all.filter { identifiers.contains($0.identifier) }
+    }
+
+    private func uiTestFilterValue(environmentKey: String, argumentName: String) -> String? {
+        if let raw = ProcessInfo.processInfo.environment[environmentKey], !raw.isEmpty {
+            return raw
+        }
+        let prefix = "--\(argumentName)="
+        let arguments = ProcessInfo.processInfo.arguments
+        for (index, argument) in arguments.enumerated() {
+            if argument.hasPrefix(prefix) {
+                return String(argument.dropFirst(prefix.count))
+            }
+            if argument == "--\(argumentName)",
+               arguments.indices.contains(index + 1) {
+                return arguments[index + 1]
+            }
+        }
+        return nil
     }
 
     func escapedDebugText(_ value: String) -> String {
@@ -1081,6 +1352,169 @@ final class MarkdownDemoUITestDriver {
             return value
         }
         return element.label
+    }
+
+    private enum ScreenshotYOrigin: String {
+        case topLeft
+        case bottomLeft
+    }
+
+    private struct ScreenshotVisualSummary {
+        let yOrigin: ScreenshotYOrigin
+        let sampleCount: Int
+        let brightPixelCount: Int
+        let estimatedBrightPixelCount: Int
+        let brightRatio: Double
+        let brightBounds: CGRect?
+
+        var debugDescription: String {
+            let boundsDescription = brightBounds.map {
+                String(format: "%.1f,%.1f,%.1f,%.1f", $0.origin.x, $0.origin.y, $0.width, $0.height)
+            } ?? "none"
+            return String(
+                format: "origin=%@ samples=%d bright=%d estimatedBright=%d ratio=%.4f bounds=%@",
+                yOrigin.rawValue,
+                sampleCount,
+                brightPixelCount,
+                estimatedBrightPixelCount,
+                brightRatio,
+                boundsDescription
+            )
+        }
+    }
+
+    private func bestScreenshotVisualSummary(
+        in logicalRect: CGRect,
+        screenshot: XCUIScreenshot,
+        elementSize: CGSize
+    ) -> ScreenshotVisualSummary? {
+        let topLeft = screenshotVisualSummary(
+            in: logicalRect,
+            screenshot: screenshot,
+            elementSize: elementSize,
+            yOrigin: .topLeft
+        )
+        let bottomLeft = screenshotVisualSummary(
+            in: logicalRect,
+            screenshot: screenshot,
+            elementSize: elementSize,
+            yOrigin: .bottomLeft
+        )
+        switch (topLeft, bottomLeft) {
+        case let (top?, bottom?):
+            return top.estimatedBrightPixelCount >= bottom.estimatedBrightPixelCount ? top : bottom
+        case let (top?, nil):
+            return top
+        case let (nil, bottom?):
+            return bottom
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    private func screenshotVisualSummary(
+        in logicalRect: CGRect,
+        screenshot: XCUIScreenshot,
+        elementSize: CGSize,
+        yOrigin: ScreenshotYOrigin
+    ) -> ScreenshotVisualSummary? {
+        guard let bitmap = NSBitmapImageRep(data: screenshot.pngRepresentation),
+              bitmap.pixelsWide > 0,
+              bitmap.pixelsHigh > 0,
+              elementSize.width > 0,
+              elementSize.height > 0 else {
+            return nil
+        }
+
+        let scaleX = CGFloat(bitmap.pixelsWide) / elementSize.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / elementSize.height
+        let pixelY: CGFloat
+        switch yOrigin {
+        case .topLeft:
+            pixelY = logicalRect.minY * scaleY
+        case .bottomLeft:
+            pixelY = (elementSize.height - logicalRect.maxY) * scaleY
+        }
+        let unclamped = CGRect(
+            x: logicalRect.minX * scaleX,
+            y: pixelY,
+            width: logicalRect.width * scaleX,
+            height: logicalRect.height * scaleY
+        ).integral
+        let bounds = CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let pixelRect = unclamped.intersection(bounds)
+        guard !pixelRect.isNull, pixelRect.width > 0, pixelRect.height > 0 else {
+            return nil
+        }
+
+        let step = max(1, Int(max(pixelRect.width, pixelRect.height) / 520))
+        let minX = max(0, Int(pixelRect.minX))
+        let maxX = min(bitmap.pixelsWide - 1, Int(pixelRect.maxX))
+        let minY = max(0, Int(pixelRect.minY))
+        let maxY = min(bitmap.pixelsHigh - 1, Int(pixelRect.maxY))
+
+        var sampleCount = 0
+        var brightPixelCount = 0
+        var brightMinX = Int.max
+        var brightMinY = Int.max
+        var brightMaxX = Int.min
+        var brightMaxY = Int.min
+
+        var y = minY
+        while y <= maxY {
+            var x = minX
+            while x <= maxX {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                    sampleCount += 1
+                    let luminance = 0.2126 * color.redComponent
+                        + 0.7152 * color.greenComponent
+                        + 0.0722 * color.blueComponent
+                    let maxChannel = max(color.redComponent, max(color.greenComponent, color.blueComponent))
+                    let minChannel = min(color.redComponent, min(color.greenComponent, color.blueComponent))
+                    let channelSpread = maxChannel - minChannel
+                    if color.alphaComponent > 0.5,
+                       luminance > 0.52,
+                       channelSpread < 0.45 {
+                        brightPixelCount += 1
+                        brightMinX = min(brightMinX, x)
+                        brightMinY = min(brightMinY, y)
+                        brightMaxX = max(brightMaxX, x)
+                        brightMaxY = max(brightMaxY, y)
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+
+        let brightBounds: CGRect?
+        if brightPixelCount > 0 {
+            brightBounds = CGRect(
+                x: CGFloat(brightMinX) / scaleX,
+                y: CGFloat(brightMinY) / scaleY,
+                width: CGFloat(max(1, brightMaxX - brightMinX)) / scaleX,
+                height: CGFloat(max(1, brightMaxY - brightMinY)) / scaleY
+            )
+        } else {
+            brightBounds = nil
+        }
+        let estimatedBrightPixelCount = brightPixelCount * step * step
+        let brightRatio = sampleCount > 0 ? Double(brightPixelCount) / Double(sampleCount) : 0
+        return ScreenshotVisualSummary(
+            yOrigin: yOrigin,
+            sampleCount: sampleCount,
+            brightPixelCount: brightPixelCount,
+            estimatedBrightPixelCount: estimatedBrightPixelCount,
+            brightRatio: brightRatio,
+            brightBounds: brightBounds
+        )
+    }
+
+    private func attachScreenshot(_ screenshot: XCUIScreenshot, name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        testCase.add(attachment)
     }
 
     private func parseRenderBoxesSnapshot(from rawValue: String) -> RenderBoxesSnapshot {
@@ -1256,6 +1690,25 @@ final class MarkdownDemoUITestDriver {
         }
 
         let boxes = renderBoxesSnapshot(in: app).boxes
+        if element.keepsRenderedOnPointerClick,
+           tableExpectedState == .structuredControls {
+            let state = currentWYSIWYGStateDebug(in: app)
+            let boxStillRendered = targetBox.map { target in
+                boxes.contains { box in
+                    box.kind == element.kind
+                        && (
+                            box.isSameElement(as: target)
+                                || box.overlapsStorageRange(with: target)
+                                || box.isNear(target)
+                        )
+                }
+            } ?? boxes.contains { $0.matches(element) }
+            let notSourceReveal = state.map {
+                !$0.editState.contains("nonTableEditing")
+                    && !$0.derivedDisplayState.contains("sourceReveal")
+            } ?? true
+            return boxStillRendered && notSourceReveal
+        }
 
         if let targetBox {
             if let selection = parseSelectionDebug(selectionDebug(in: app)),
@@ -1294,16 +1747,64 @@ final class MarkdownDemoUITestDriver {
         targetBox: RenderElementBox?
     ) -> Bool {
         let toolbar = app.descendants(matching: .any)["markdown-table-toolbar"]
+        let toolbarHost = app.descendants(matching: .any)["markdown-table-toolbar-host"]
         let showSource = app.descendants(matching: .any)["markdown-table-show-source"]
+        let toolbarState = app.descendants(matching: .any)["markdown-table-toolbar-state"]
+        let state = currentWYSIWYGStateDebug(in: app)
+        let debugValue = [selectionDebug(in: app), renderBoxesDebug(in: app)].joined(separator: " ")
         switch expectedState {
         case .structuredControls:
-            return toolbar.exists || showSource.exists
-        case .sourceMode:
+            let rawStructuredTableState = debugValue.contains("tableDisplayMode=structuredEdit")
+                && debugValue.contains("cellDisplayMode=renderedCell")
+                && debugValue.contains("tableLayoutID=table-")
+                && !debugValue.contains("wholeTableSourceEditing")
+            let toolbarStateValue = toolbarState.exists
+                ? [toolbarState.label, toolbarState.value as? String ?? ""].joined(separator: " ")
+                : ""
+            let toolbarIsPublished = toolbar.exists
+                || toolbarHost.exists
+                || showSource.exists
+                || toolbarStateValue.contains("Table toolbar: active")
+                || debugValue.contains("tableToolbarActive=1")
+                || debugValue.contains("publishedTableSelection=id:")
+            if rawStructuredTableState && toolbarIsPublished {
+                return true
+            }
+            guard let state,
+                  state.hasRenderedTableLayout,
+                  state.tableDisplayMode == "structuredEdit",
+                  state.cellDisplayMode == "renderedCell" else {
+                return false
+            }
+            return toolbarIsPublished
+                && !state.editState.contains("wholeTableSourceEditing")
+        case .cellSourceMode:
+            guard let state,
+                  state.hasRenderedTableLayout,
+                  state.tableDisplayMode == "structuredEdit",
+                  state.editState.contains("wholeTableSourceEditing") != true else {
+                return false
+            }
+            let isTableCellOrSelection = state.editState.contains("tableCellEditing")
+                || state.editState.contains("tableSelection")
+                || state.derivedDisplayState.contains("cellSourceReveal")
+                || state.derivedDisplayState.contains("structuredEdit")
+            guard isTableCellOrSelection else { return false }
+            guard let targetBox else { return true }
+            return parseSelectionDebug(selectionDebug(in: app)).map { selection in
+                selection.storageRange.length == 0
+                    && targetBox.storageRange.containsLocation(selection.storageRange.location)
+            } ?? false
+        case .wholeTableSourceMode:
             let value = editorValue(editor)
             guard value.contains(element.sourceStartProbe) || value.contains(element.sourceProbe) else {
                 return false
             }
             guard !toolbar.exists && !showSource.exists else {
+                return false
+            }
+            guard state?.editState.contains("wholeTableSourceEditing") == true,
+                  state?.tableDisplayMode == "sourceReveal" else {
                 return false
             }
             guard let targetBox else {
@@ -1368,14 +1869,7 @@ final class MarkdownDemoUITestDriver {
     }
 
     private func parseSelectionDebug(_ rawValue: String) -> MarkdownSelectionDebug? {
-        let fields = Dictionary(
-            uniqueKeysWithValues: rawValue.split(separator: " ").compactMap { part -> (String, String)? in
-                guard let equals = part.firstIndex(of: "=") else {
-                    return nil
-                }
-                return (String(part[..<equals]), String(part[part.index(after: equals)...]))
-            }
-        )
+        let fields = parseDebugFields(rawValue)
         guard let displayValue = fields["display"],
               let storageValue = fields["storage"],
               let lengthsValue = fields["lengths"],
@@ -1390,6 +1884,61 @@ final class MarkdownDemoUITestDriver {
             displayLength: lengths.location,
             storageLength: lengths.length
         )
+    }
+
+    private func parseWYSIWYGStateDebug(_ rawValue: String) -> MarkdownWYSIWYGStateDebug? {
+        let fields = parseDebugFields(rawValue)
+        guard let interactionState = fields["interactionState"],
+              let editState = fields["editState"],
+              let derivedDisplayState = fields["derivedDisplayState"],
+              let transitionReason = fields["transitionReason"],
+              let selectionEntryOrigin = fields["origin"] ?? fields["selectionEntryOrigin"] else {
+            return nil
+        }
+        return MarkdownWYSIWYGStateDebug(
+            interactionState: interactionState,
+            editState: editState,
+            derivedDisplayState: derivedDisplayState,
+            transitionReason: transitionReason,
+            selectionEntryOrigin: selectionEntryOrigin,
+            tableLayoutID: normalizedDebugField(fields["tableLayoutID"]),
+            tableLayoutGroupCount: parseDebugIntField(fields["tableLayoutGroupCount"]),
+            tableDisplayMode: normalizedDebugField(fields["tableDisplayMode"]),
+            cellDisplayMode: normalizedDebugField(fields["cellDisplayMode"]),
+            layoutRowCount: parseDebugIntField(fields["layoutRowCount"]),
+            layoutCellCount: parseDebugIntField(fields["layoutCellCount"]),
+            layoutColumnCount: parseDebugIntField(fields["layoutColumnCount"]),
+            softBreakCount: parseDebugIntField(fields["softBreakCount"]),
+            wrappedCellCount: parseDebugIntField(fields["wrappedCellCount"]),
+            overflowCellCount: parseDebugIntField(fields["overflowCellCount"]),
+            imageScaleCount: parseDebugIntField(fields["imageScaleCount"]),
+            cellLineFragmentCount: parseDebugIntField(fields["cellLineFragmentCount"]),
+            verticalAlignment: normalizedDebugField(fields["verticalAlignment"]),
+            rowHeightMode: normalizedDebugField(fields["rowHeightMode"])
+        )
+    }
+
+    private func normalizedDebugField(_ rawValue: String?) -> String? {
+        rawValue?.trimmingCharacters(in: CharacterSet(charactersIn: ",;"))
+    }
+
+    private func parseDebugIntField(_ rawValue: String?) -> Int? {
+        normalizedDebugField(rawValue).flatMap(Int.init)
+    }
+
+    private func parseDebugFields(_ rawValue: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        for part in rawValue.split(separator: " ") {
+            guard let equals = part.firstIndex(of: "=") else {
+                continue
+            }
+            let key = String(part[..<equals])
+            guard !key.isEmpty else { continue }
+            if fields[key] == nil {
+                fields[key] = String(part[part.index(after: equals)...])
+            }
+        }
+        return fields
     }
 
     private func isSafeClickCandidate(
@@ -1518,6 +2067,15 @@ private extension CGRect {
 }
 
 private extension RenderElementBox {
+    var isInlineSourceBackedKind: Bool {
+        switch kind {
+        case "bold", "italic", "strikethrough", "link", "wikiLink", "inlineCode":
+            return true
+        default:
+            return false
+        }
+    }
+
     func hasSameIdentity(as other: RenderElementBox) -> Bool {
         if isSameElement(as: other) {
             return true

@@ -65,6 +65,12 @@ final class NativeTextView: NSTextView {
     var initialWYSIWYGTopLockUntil: Date?
     var suppressTypingRevealUntil: Date?
     var typingRevealScrollOrigin: NSPoint?
+    var typingViewportAnchorOrigin: NSPoint?
+    var typingViewportAnchorSelection: NSRange?
+    var typingViewportAnchorStartedAt: Date?
+    var typingViewportAnchorUntil: Date?
+    var typingViewportAnchorReason: String?
+    var typingViewportAnchorCaretWasVisible: Bool = false
     var pendingCaretRevealWorkItem: DispatchWorkItem?
     var pendingCaretRevealPolicy: MarkdownCaretRevealPolicy?
     var pendingCaretRevealReason: String?
@@ -104,6 +110,25 @@ final class NativeTextView: NSTextView {
     var performTableEdit: ((MarkdownTableEditCommand) -> Bool)?
     weak var layoutBridge: LayoutBridge?
     var baseFont: NSFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+
+    override var textContainerOrigin: NSPoint {
+        var origin = super.textContainerOrigin
+        origin.x += activeLineNumberTextOffset
+        return origin
+    }
+
+    private var activeLineNumberTextOffset: CGFloat {
+        guard configuration.textLayout.showsLineNumbers,
+              let scrollView = enclosingScrollView,
+              scrollView.hasVerticalRuler,
+              scrollView.rulersVisible,
+              let ruler = scrollView.verticalRulerView else {
+            return 0
+        }
+        let width = ruler.ruleThickness
+        guard width.isFinite, width > 0 else { return 0 }
+        return width
+    }
 
     // MARK: Caret-workaround state
     var caretIndicatorObservation: NSKeyValueObservation?
@@ -156,6 +181,11 @@ final class NativeTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let coordinator = delegate as? NativeTextViewCoordinator
         coordinator?.selectionEntryOrigin = .keyboard
+        if event.charactersIgnoringModifiers == "\u{1b}",
+           let coordinator,
+           coordinator.collapseWYSIWYGEditingState(reason: .escape, textView: self) {
+            return
+        }
         if isPlainDeleteBackwardKey(event),
            let coordinator {
             coordinator.flushPendingPlainTypingBatch(reason: "deleteBackwardKey", textView: self)
@@ -177,6 +207,14 @@ final class NativeTextView: NSTextView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let shouldResign = super.resignFirstResponder()
+        if shouldResign {
+            (delegate as? NativeTextViewCoordinator)?.collapseWYSIWYGEditingState(reason: .focusLoss, textView: self)
+        }
+        return shouldResign
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

@@ -50,7 +50,7 @@ public final class UIKitSwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRendere
         fontSize: CGFloat,
         theme: UIKitTheme
     ) -> UIKitLatexRenderResult? {
-        let normalizedLatex = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLatex = Self.normalizedLatexSource(latex)
         guard !normalizedLatex.isEmpty else { return nil }
 
         let textColor = theme.bodyText.resolvedColor(with: UITraitCollection.current)
@@ -91,7 +91,7 @@ public final class UIKitSwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRendere
         displayMode: Bool,
         theme: MarkdownHTMLRenderTheme
     ) throws -> String {
-        let normalizedLatex = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLatex = Self.normalizedLatexSource(latex)
         guard !normalizedLatex.isEmpty else {
             throw MarkdownHTMLLatexImageRendererError.emptyLatex
         }
@@ -116,6 +116,26 @@ public final class UIKitSwiftMathBridge: LatexRenderer, MarkdownHTMLLatexRendere
             return "<div class=\"math math-block\">\(image)</div>"
         }
         return "<span class=\"math math-inline\">\(image)</span>"
+    }
+
+    private static func normalizedLatexSource(_ source: String) -> String {
+        var result = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = true
+        while changed {
+            changed = false
+            for (prefix, suffix) in [("\\(", "\\)"), ("\\[", "\\]"), ("$$", "$$"), ("$", "$")] {
+                guard result.hasPrefix(prefix),
+                      result.hasSuffix(suffix),
+                      result.count >= prefix.count + suffix.count else {
+                    continue
+                }
+                result = String(result.dropFirst(prefix.count).dropLast(suffix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+                break
+            }
+        }
+        return result
     }
 
     private static func colorFingerprint(_ color: UIColor) -> UInt32 {

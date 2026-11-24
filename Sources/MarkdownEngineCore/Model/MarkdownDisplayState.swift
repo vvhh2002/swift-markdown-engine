@@ -83,6 +83,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
     public let wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata]
     public let activeTokenIndices: Set<Int>
     public let sourceRevealTokenIndices: Set<Int>
+    public let sourceRevealRanges: [NSRange]
     public let sourcePreviewSuppressedTokenIndices: Set<Int>
     public let documentModel: MarkdownDocumentModel
 
@@ -94,6 +95,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:],
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourceRevealRanges: [NSRange] = [],
         sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel? = nil
     ) {
@@ -104,6 +106,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         self.wikiLinkMetadata = wikiLinkMetadata
         self.activeTokenIndices = activeTokenIndices
         self.sourceRevealTokenIndices = sourceRevealTokenIndices
+        self.sourceRevealRanges = sourceRevealRanges
         self.sourcePreviewSuppressedTokenIndices = sourcePreviewSuppressedTokenIndices
         self.documentModel = documentModel ?? MarkdownDocumentModel.build(from: storage)
     }
@@ -121,6 +124,7 @@ public struct MarkdownDisplayState: Sendable, Equatable {
             wikiLinkMetadata: wikiLinkMetadata,
             activeTokenIndices: nextActiveTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
@@ -446,8 +450,10 @@ public enum MarkdownDisplayService {
         let markupRoot: MarkdownMarkupNode
         let outline: MarkdownDocumentOutline
         let listMarkerReplacements: [String: String]
+        let tableCellContentRanges: [NSRange]
         let activeTokenIndices: Set<Int>
         let sourceRevealTokenIndices: Set<Int>
+        let sourceRevealRanges: [NSRange]
         let sourcePreviewSuppressedTokenIndices: Set<Int>
         let emojiResolver: (any EmojiShortcodeResolver)?
         let documentURL: URL?
@@ -595,11 +601,12 @@ public enum MarkdownDisplayService {
             }
             guard !isActiveSourceRevealBlock(node) else { return }
 
-            operations.append(contentsOf: tableDisplayOperations(for: node, in: nsStorage))
+            operations.append(contentsOf: tableDisplayOperations(for: node))
             defaultVisit(node)
         }
 
         mutating func visitInline(_ node: MarkdownMarkupNode) {
+            guard !isSourceRevealRange(node.range) else { return }
             appendSourcePreviewIfNeeded(for: node)
             switch mode {
             case .source:
@@ -636,7 +643,7 @@ public enum MarkdownDisplayService {
                 case .htmlInline(let tagName) where tagName == "br":
                     operations.append(DisplayOperation(
                         storageRange: node.range,
-                        replacement: "\n",
+                        replacement: isInsideRenderedTableCell(node.range) ? "" : "\n",
                         kind: .text
                     ))
                 case .link, .wikiLink, .footnoteReference:
@@ -994,6 +1001,89 @@ public enum MarkdownDisplayService {
                 && node.isSourceRevealInlineWhenActive
         }
 
+        private func isSourceRevealRange(_ range: NSRange) -> Bool {
+            guard mode == .wysiwyg,
+                  range.location != NSNotFound,
+                  range.length > 0 else {
+                return false
+            }
+            return sourceRevealRanges.contains { revealRange in
+                guard revealRange.location != NSNotFound,
+                      revealRange.length > 0 else {
+                    return false
+                }
+                return NSIntersectionRange(range, revealRange).length > 0
+            }
+        }
+
+        private func isInsideRenderedTableCell(_ range: NSRange) -> Bool {
+            guard mode == .wysiwyg,
+                  range.location != NSNotFound,
+                  range.length > 0 else {
+                return false
+            }
+            return tableCellContentRanges.contains { cellRange in
+                range.location >= cellRange.location && NSMaxRange(range) <= NSMaxRange(cellRange)
+            }
+        }
+
+        private func tableDisplayOperations(for table: MarkdownMarkupNode) -> [DisplayOperation] {
+            var operations: [DisplayOperation] = []
+            if let delimiterRange = table.markerRanges.first {
+                let delimiterLineRange = nsStorage.lineRange(for: delimiterRange)
+                operations.append(DisplayOperation(storageRange: delimiterLineRange, replacement: "", kind: nil))
+            }
+
+            let rows = table.descendants()
+                .filter {
+                    if case .tableRow = $0.kind { return true }
+                    return false
+                }
+                .sorted { $0.range.location < $1.range.location }
+            for row in rows {
+                operations.append(contentsOf: tableRowDisplayOperations(for: row))
+            }
+
+            return operations
+        }
+
+        private func tableRowDisplayOperations(for row: MarkdownMarkupNode) -> [DisplayOperation] {
+            var operations: [DisplayOperation] = []
+            var cursor = row.range.location
+            let cells = row.children
+                .filter {
+                    if case .tableCell = $0.kind { return true }
+                    return false
+                }
+                .sorted { $0.range.location < $1.range.location }
+
+            for cell in cells {
+                guard let contentRange = cell.contentRange else { continue }
+                let gapRange = NSRange(location: cursor, length: max(0, contentRange.location - cursor))
+                if gapRange.length > 0 {
+                    operations.append(DisplayOperation(
+                        storageRange: gapRange,
+                        replacement: "\t",
+                        kind: nil
+                    ))
+                }
+                if contentRange.length == 0 {
+                    operations.append(DisplayOperation(
+                        storageRange: contentRange,
+                        replacement: emptyTableCellPlaceholder,
+                        kind: .text
+                    ))
+                }
+                cursor = NSMaxRange(contentRange)
+            }
+
+            let tailRange = NSRange(location: cursor, length: max(0, NSMaxRange(row.range) - cursor))
+            if tailRange.length > 0 {
+                operations.append(DisplayOperation(storageRange: tailRange, replacement: "", kind: nil))
+            }
+
+            return operations
+        }
     }
 
     public static func makeDisplayState(
@@ -1001,6 +1091,7 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode = .source,
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourceRevealRanges: [NSRange] = [],
         sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         configuration: MarkdownCoreConfiguration = .default,
         emojiResolver: (any EmojiShortcodeResolver)? = nil,
@@ -1026,6 +1117,7 @@ public enum MarkdownDisplayService {
             markup: document.markup,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
             documentModel: documentModel,
@@ -1041,6 +1133,7 @@ public enum MarkdownDisplayService {
             wikiLinkMetadata: metadata,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
@@ -1051,6 +1144,7 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode = .source,
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourceRevealRanges: [NSRange] = [],
         sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         configuration: MarkdownCoreConfiguration = .default,
         emojiResolver: (any EmojiShortcodeResolver)? = nil,
@@ -1075,6 +1169,7 @@ public enum MarkdownDisplayService {
             markup: parsedDocument.markup,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
             documentModel: documentModel,
@@ -1090,6 +1185,7 @@ public enum MarkdownDisplayService {
             wikiLinkMetadata: metadata,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
@@ -1125,6 +1221,7 @@ public enum MarkdownDisplayService {
             markup: parsedDocument.markup,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: [],
+            sourceRevealRanges: [],
             sourcePreviewSuppressedTokenIndices: [],
             configuration: .default,
             documentModel: parsedDocument.model,
@@ -1191,6 +1288,7 @@ public enum MarkdownDisplayService {
             mode: previousState.mode,
             activeTokenIndices: previousState.activeTokenIndices,
             sourceRevealTokenIndices: previousState.sourceRevealTokenIndices,
+            sourceRevealRanges: previousState.sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: previousState.sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
             emojiResolver: emojiResolver,
@@ -1252,6 +1350,7 @@ public enum MarkdownDisplayService {
         markup: MarkdownMarkupNode,
         activeTokenIndices: Set<Int>,
         sourceRevealTokenIndices: Set<Int>,
+        sourceRevealRanges: [NSRange],
         sourcePreviewSuppressedTokenIndices: Set<Int>,
         configuration: MarkdownCoreConfiguration,
         documentModel: MarkdownDocumentModel,
@@ -1265,6 +1364,7 @@ public enum MarkdownDisplayService {
                 mode: mode,
                 activeTokenIndices: activeTokenIndices,
                 sourceRevealTokenIndices: sourceRevealTokenIndices,
+                sourceRevealRanges: sourceRevealRanges,
                 sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
                 documentModel: documentModel
             )
@@ -1273,6 +1373,10 @@ public enum MarkdownDisplayService {
         let nsStorage = storageText as NSString
         let listMarkerReplacements = listMarkerDisplayReplacements(in: storageText, markup: markup)
         let outline = MarkdownDocumentOutline(model: documentModel)
+        let tableCellContentRanges = markup.descendants(includingSelf: true).compactMap { node -> NSRange? in
+            guard case .tableCell = node.kind else { return nil }
+            return node.contentRange
+        }
         assert(mode == .wysiwyg, "Source mode must use raw storage without display operations.")
         var collector = DisplayOperationCollector(
             mode: mode,
@@ -1281,8 +1385,10 @@ public enum MarkdownDisplayService {
             markupRoot: markup,
             outline: outline,
             listMarkerReplacements: listMarkerReplacements,
+            tableCellContentRanges: tableCellContentRanges,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             emojiResolver: emojiResolver,
             documentURL: documentURL,
@@ -1297,6 +1403,7 @@ public enum MarkdownDisplayService {
             mode: mode,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )
@@ -1415,6 +1522,7 @@ public enum MarkdownDisplayService {
         mode: MarkdownEditingMode,
         activeTokenIndices: Set<Int> = [],
         sourceRevealTokenIndices: Set<Int> = [],
+        sourceRevealRanges: [NSRange] = [],
         sourcePreviewSuppressedTokenIndices: Set<Int> = [],
         documentModel: MarkdownDocumentModel
     ) -> MarkdownDisplayState {
@@ -1498,6 +1606,7 @@ public enum MarkdownDisplayService {
             segments: segments,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
+            sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             documentModel: documentModel
         )

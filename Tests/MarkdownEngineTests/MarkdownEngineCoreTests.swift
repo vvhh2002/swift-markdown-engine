@@ -1595,6 +1595,34 @@ struct MarkdownEngineCoreTests {
         #expect(sourceRevealed.display.contains("| :--- | ----: |"))
     }
 
+    @Test func wysiwygRenderedTableKeepsHTMLBreaksAsCellLineBreaks() {
+        let text = """
+        | Left | Center | Right |
+        | --- | --- | --- |
+        | one | two<br>three | four |
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+
+        #expect(state.display.contains("\tone\ttwothree\tfour"))
+        #expect(!state.display.contains("<br>"))
+        #expect(state.display.components(separatedBy: "\n").count == 2)
+    }
+
+    @Test func wysiwygRenderedTableKeepsOverlongCellInSingleSourceRow() {
+        let longCell = String(repeating: "abcdef", count: 20)
+        let text = """
+        | Name | Value |
+        | --- | --- |
+        | \(longCell) | ok |
+        """
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+
+        #expect(!state.display.contains("…"))
+        #expect(state.display.contains(longCell))
+        #expect(state.display.components(separatedBy: "\n").count == 2)
+        #expect(state.display.contains("\tok"))
+    }
+
     @Test func wysiwygSourceRevealStylePlanPreservesTableSemanticsWithoutSourcePreview() throws {
         let text = """
         | Name | Count |
@@ -2874,6 +2902,24 @@ struct MarkdownEngineCoreTests {
         #expect(appendEdit.selectedRange == NSRange(location: NSMaxRange(bodyRowRange) + 4, length: 0))
     }
 
+    @Test func tableEditingRulesInsertCellSoftBreakInsideCurrentCell() throws {
+        let text = """
+        | Name | Count |
+        | :--- | ----: |
+        | A    |     1 |
+        """
+        let nsText = text as NSString
+        let aRange = nsText.range(of: "A")
+        let edit = try #require(MarkdownTableEditingRules.insertCellSoftBreakEdit(
+            for: text,
+            selectedRange: NSRange(location: NSMaxRange(aRange), length: 0)
+        ))
+
+        #expect(edit.range == NSRange(location: NSMaxRange(aRange), length: 0))
+        #expect(edit.replacement == "<br>")
+        #expect(edit.selectedRange == NSRange(location: NSMaxRange(aRange) + 4, length: 0))
+    }
+
     @Test func tableEditingRulesInsertRowsBelowCurrentCell() throws {
         let text = """
         | Name | Count |
@@ -3442,13 +3488,14 @@ struct MarkdownEngineCoreTests {
         let display = state.display as NSString
         let oneDisplayRange = display.range(of: "1")
         let oneStorageRange = state.storageRange(forDisplayRange: oneDisplayRange)
+        let oneStorageCaret = NSRange(location: NSMaxRange(oneStorageRange), length: 0)
 
         var configuration = MarkdownCoreConfiguration.default
         configuration.editingMode = .wysiwyg
 
         let edit = try #require(MarkdownTypingRules.edit(
             for: state.storage,
-            affectedRange: oneStorageRange,
+            affectedRange: oneStorageCaret,
             replacement: "\n",
             configuration: configuration
         ))
@@ -3456,19 +3503,15 @@ struct MarkdownEngineCoreTests {
             from: (state.storage as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
             mode: .wysiwyg
         )
-        let insertedDisplayRow = "\n\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\t\(MarkdownDisplayService.emptyTableCellPlaceholder)\n\tB\t2"
-        let insertedDisplayRange = (nextState.display as NSString).range(of: insertedDisplayRow)
 
-        #expect(edit.replacement == "\n|  |  |")
-        #expect(nextState.display.contains(insertedDisplayRow))
-        #expect(nextState.displayRange(forStorageRange: edit.selectedRange) == NSRange(
-            location: insertedDisplayRange.location + 4,
-            length: 0
-        ))
+        #expect(edit.replacement == "<br>")
+        #expect(nextState.storage.contains("| A | 1<br> |"))
+        #expect(nextState.display.contains("\tA\t1\n"))
+        #expect(nextState.displayRange(forStorageRange: edit.selectedRange).location >= NSMaxRange(oneDisplayRange))
 
         #expect(MarkdownTypingRules.edit(
             for: state.storage,
-            affectedRange: oneStorageRange,
+            affectedRange: oneStorageCaret,
             replacement: "\n"
         ) == nil)
     }
