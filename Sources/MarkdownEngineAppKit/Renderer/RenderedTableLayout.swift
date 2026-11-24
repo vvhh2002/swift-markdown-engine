@@ -694,9 +694,7 @@ struct RenderedTableLayoutManager {
         ) {
             let range = NSIntersectionRange(styledRange.range, fullRange)
             guard range.length > 0 else { continue }
-            var attrs = styledRange.attributes
-            attrs.removeValue(forKey: .backgroundColor)
-            attributed.addAttributes(attrs, range: range)
+            attributed.addAttributes(styledRange.attributes, range: range)
         }
 
         restoreVisibleForegroundIfNeeded(

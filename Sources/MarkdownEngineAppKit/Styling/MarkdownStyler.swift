@@ -210,7 +210,7 @@ enum MarkdownStyler {
 
         var result: [StyledRange] = []
         let semanticPlan = renderPlan.styledRanges
-        result += MarkdownStyleApplierAppKit.attributes(
+        var semanticAttributes = MarkdownStyleApplierAppKit.attributes(
             for: semanticPlan,
             baseFont: baseFont,
             fontName: fontName,
@@ -220,7 +220,7 @@ enum MarkdownStyler {
             configuration: configuration
         )
         if displayState?.mode == .wysiwyg {
-            result += renderedTableLayoutAttributes(
+            let tableAttributes = renderedTableLayoutAttributes(
                 document: document,
                 displayState: displayState,
                 baseFont: baseFont,
@@ -229,6 +229,11 @@ enum MarkdownStyler {
                 layoutBridge: layoutBridge,
                 configuration: configuration
             )
+            hideRenderedTableBackingText(in: &semanticAttributes, tableAttributes: tableAttributes)
+            result += semanticAttributes
+            result += tableAttributes
+        } else {
+            result += semanticAttributes
         }
         let listsEnabled = configuration.lists.helpersEnabled
         result += MarkdownLists.paragraphAttributes(
@@ -265,6 +270,39 @@ enum MarkdownStyler {
 // MARK: - Shared helpers used by multiple styling extensions
 
 extension MarkdownStyler {
+
+    /// A rendered table draws its cells itself; the text storage only holds the
+    /// table's backing layout, which has to stay invisible. Inline styles applied
+    /// inside a row would show through again, an inline code span's text colour and
+    /// tint in particular. And a row that hidden markers split into several pieces
+    /// gave each later piece a row key of its own, so the row no longer read as one.
+    static func hideRenderedTableBackingText(
+        in semanticAttributes: inout [StyledRange],
+        tableAttributes: [StyledRange]
+    ) {
+        let renderedRows = tableAttributes.compactMap { styled -> (range: NSRange, key: Int)? in
+            guard styled.attributes[.markdownTableCellColumn] == nil,
+                  let key = styled.attributes[.markdownTableRowKey] as? Int else {
+                return nil
+            }
+            return (styled.range, key)
+        }
+        guard !renderedRows.isEmpty else { return }
+
+        semanticAttributes = semanticAttributes.map { styled in
+            guard let row = renderedRows.first(where: { row in
+                row.range.location <= styled.range.location
+                    && NSMaxRange(styled.range) <= NSMaxRange(row.range)
+            }) else {
+                return styled
+            }
+            var attributes = styled.attributes
+            attributes.removeValue(forKey: .backgroundColor)
+            attributes[.foregroundColor] = NSColor.clear
+            attributes[.markdownTableRowKey] = row.key
+            return (styled.range, attributes)
+        }
+    }
 
     static func renderedTableLayoutAttributes(
         document: MarkdownParsedDocument,

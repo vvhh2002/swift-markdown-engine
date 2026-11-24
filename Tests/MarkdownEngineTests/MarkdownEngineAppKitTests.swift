@@ -627,6 +627,89 @@ struct MarkdownEngineAppKitTests {
         #expect(latexContent.attribute(.attachment, at: 0, effectiveRange: nil) != nil)
     }
 
+    @Test func appKitRenderedTableBackingTextStaysInvisibleUnderOneRowKey() throws {
+        let source = """
+        | `head` | **bold head** |
+        | :--- | :---- |
+        | both `a` and b | `b` ==hi== |
+        | [link `c`](https://example.com) | plain |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let font = NSFont.systemFont(ofSize: 14)
+        let styledRanges = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+        let storage = NSTextStorage(string: displayState.display)
+        let fullRange = NSRange(location: 0, length: storage.length)
+        AppKitRenderAdapter.apply(
+            styledRanges: styledRanges,
+            to: storage,
+            targetRanges: [fullRange],
+            baseAttributes: [.font: font]
+        )
+
+        // A rendered table draws its cells itself. Nothing of the backing text shows:
+        // not an inline code span's colour or tint, and not a link.
+        // Every piece of a row also answers to the same row key, where hidden
+        // markers split the row or not.
+        let nsDisplay = displayState.display as NSString
+        var lineStart = 0
+        while lineStart < nsDisplay.length {
+            let lineRange = nsDisplay.lineRange(for: NSRange(location: lineStart, length: 0))
+            let key = storage.attribute(.markdownTableRowKey, at: lineStart, effectiveRange: nil) as? Int
+            #expect(key == lineStart)
+            for location in lineStart..<NSMaxRange(lineRange) {
+                let foreground = storage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor
+                #expect((foreground?.alphaComponent ?? 1) <= 0.01)
+                #expect(storage.attribute(.backgroundColor, at: location, effectiveRange: nil) == nil)
+                let pieceKey = storage.attribute(.markdownTableRowKey, at: location, effectiveRange: nil)
+                #expect(pieceKey == nil || (pieceKey as? Int) == key)
+            }
+            lineStart = NSMaxRange(lineRange)
+        }
+    }
+
+    @Test func appKitRenderedTableCellContentKeepsInlineBackgrounds() throws {
+        let source = """
+        | Name | Value |
+        | --- | --- |
+        | `code` and ==mark== | plain |
+        """
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        let nsDisplay = displayState.display as NSString
+        let cellRange = nsDisplay.range(of: "code and mark")
+        try #require(cellRange.location != NSNotFound)
+        let font = NSFont.systemFont(ofSize: 14)
+        let styledRanges = MarkdownStyler.styleAttributes(
+            text: displayState.display,
+            fontName: font.fontName,
+            fontSize: 14,
+            caretLocation: 0,
+            activeTokenIndices: [],
+            displayState: displayState,
+            configuration: MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        )
+        let content = try #require(styledRanges.compactMap { styledRange -> NSAttributedString? in
+            guard NSIntersectionRange(styledRange.range, cellRange).length > 0 else { return nil }
+            return styledRange.attributes[.markdownRenderedTableCellContent] as? NSAttributedString
+        }.first)
+
+        // Inline code and highlights keep their tint inside a cell, as outside one.
+        let nsContent = content.string as NSString
+        let codeRange = nsContent.range(of: "code")
+        let markRange = nsContent.range(of: "mark")
+        let plainRange = nsContent.range(of: " and ")
+        #expect(content.attribute(.backgroundColor, at: codeRange.location, effectiveRange: nil) != nil)
+        #expect(content.attribute(.backgroundColor, at: markRange.location, effectiveRange: nil) != nil)
+        #expect(content.attribute(.backgroundColor, at: plainRange.location, effectiveRange: nil) == nil)
+    }
+
     @Test func appKitRenderedTableLayoutCollectsDrawableCellsFromAttributes() throws {
         let source = """
         | Left | Center | Right |

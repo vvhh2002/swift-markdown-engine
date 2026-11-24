@@ -137,8 +137,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         drawHorizontalRules(at: point, in: context)
         drawLatexImages(at: point, in: context)
 
-        // 3. Normal text
-        super.draw(at: point, in: context)
+        // 3. Normal text, minus the lines that only back a rendered table
+        drawBackingText(at: point, in: context)
 
         // 4. Rendered table text is drawn inside cell rects so long cells wrap per column.
         drawTableForegrounds(at: point, in: context)
@@ -537,6 +537,48 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             return labelRange
         }
         return NSRange(location: lowerBound, length: upperBound - lowerBound)
+    }
+
+    /// The text itself, with the lines cut out that are the backing layout of a
+    /// rendered table: the table draws its cells, and TextKit would paint a link's
+    /// own appearance over the transparent text colour of such a line.
+    private func drawBackingText(at point: CGPoint, in context: CGContext) {
+        let hiddenLines = renderedTableBackingLineRects(at: point)
+        guard !hiddenLines.isEmpty else {
+            super.draw(at: point, in: context)
+            return
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        let clip = NSBezierPath()
+        clip.windingRule = .evenOdd
+        clip.appendRect(CGRect(x: -100_000, y: -100_000, width: 200_000, height: 200_000))
+        for line in hiddenLines {
+            clip.appendRect(line)
+        }
+        clip.addClip()
+        super.draw(at: point, in: context)
+    }
+
+    private func renderedTableBackingLineRects(at point: CGPoint) -> [CGRect] {
+        guard let textStorage, let fragmentRange = fragmentNSRange else { return [] }
+        return textLineFragments.compactMap { lineFragment in
+            guard lineFragment.characterRange.length > 0 else { return nil }
+            let location = fragmentRange.location + lineFragment.characterRange.location
+            guard location < textStorage.length,
+                  textStorage.attribute(.markdownRenderedTableLayoutID, at: location, effectiveRange: nil) != nil else {
+                return nil
+            }
+            let bounds = lineFragment.typographicBounds
+            return CGRect(
+                x: -100_000,
+                y: point.y + bounds.minY,
+                width: 200_000,
+                height: max(bounds.height, 1)
+            )
+        }
     }
 
     private func lineBounds(forDocumentRange documentRange: NSRange, point: CGPoint) -> [CGRect] {
