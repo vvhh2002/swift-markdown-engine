@@ -91,6 +91,29 @@ struct MarkdownHTMLRendererTests {
         #expect(html.contains(#"<img src="image.png" alt="alt">"#), "\(html)")
     }
 
+    @Test func astRendererExportsEscapedCharactersAndComplexLinkText() {
+        let html = MarkdownHTMLRenderer(
+            markdown: ##"5 \* 3 \[not a link\](x) \`not code\` \\ \& \#"##
+        ).renderBody()
+
+        #expect(html.contains("<p>5 * 3 [not a link](x) `not code` \\ &amp; #</p>"), "\(html)")
+        #expect(!html.contains("<a "), "\(html)")
+        #expect(!html.contains("<code>"), "\(html)")
+
+        let links = MarkdownHTMLRenderer(
+            markdown: "[link with `code`](https://example.com/a) [outer [inner] text](https://example.com/b)"
+        ).renderBody()
+
+        #expect(links.contains(#"<a href="https://example.com/a">link with <code>code</code></a>"#), "\(links)")
+        #expect(links.contains(#"<a href="https://example.com/b">outer [inner] text</a>"#), "\(links)")
+
+        let parenthesized = MarkdownHTMLRenderer(
+            markdown: "[wiki](https://en.wikipedia.org/wiki/URL_(disambiguation))"
+        ).renderBody()
+
+        #expect(parenthesized.contains(#"<a href="https://en.wikipedia.org/wiki/URL_(disambiguation)">wiki</a>"#), "\(parenthesized)")
+    }
+
     @Test func legacyDiagramRendererExportsFlowAndSequenceSVG() throws {
         let renderer = MarkdownDiagramWebSVGRenderer()
         let flow = try renderer.renderSVG(

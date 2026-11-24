@@ -30,17 +30,15 @@ enum MarkdownASTParser {
     private static let wikiLinkRegex = try! NSRegularExpression(
         pattern: "\\[\\[([^\\|\\]\\r\\n]*)\\|?([^\\]\\r\\n]*)\\]\\]"
     )
-    private static let markdownImageInlineRegex = try! NSRegularExpression(
-        pattern: #"!\[([^\]\r\n]*)\]\(([^\r\n]*)\)"#
-    )
+    /// Reference link text: bare brackets, backslashes and line breaks cannot appear
+    /// in it. A backslash-escaped character can, and so can one level of balanced
+    /// brackets. Inline links are found by scanning, see `inlineBracketLinks`.
+    private static let linkTextPattern = #"(?:\\[^\r\n]|[^\[\]\\\r\n]|\[[^\[\]\\\r\n]*\])*"#
     private static let markdownImageReferenceRegex = try! NSRegularExpression(
-        pattern: #"!\[([^\]\r\n]*)\]\[([^\]\r\n]+)\]"#
-    )
-    private static let markdownLinkRegex = try! NSRegularExpression(
-        pattern: "\\[([^\\]\\r\\n]+)\\]\\(([^\\)\\r\\n]+)\\)"
+        pattern: #"!\[("# + linkTextPattern + #")\]\[([^\]\r\n]+)\]"#
     )
     private static let markdownLinkReferenceRegex = try! NSRegularExpression(
-        pattern: #"\[([^\]\r\n]+)\]\[([^\]\r\n]*)\]"#
+        pattern: #"\[("# + linkTextPattern + #")\]\[([^\]\r\n]*)\]"#
     )
     private static let markdownShortcutReferenceRegex = try! NSRegularExpression(
         pattern: #"\[([^\]\r\n]+)\]"#
@@ -55,8 +53,10 @@ enum MarkdownASTParser {
     private static let bareEmailRegex = try! NSRegularExpression(
         pattern: #"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#
     )
+    /// A backslash before an HTML tag, an entity or an emoji shortcode makes the
+    /// character after it literal, so none of them may start there.
     private static let htmlTagRegex = try! NSRegularExpression(
-        pattern: #"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>\r\n]*)?>"#
+        pattern: #"(?<!\\)</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>\r\n]*)?>"#
     )
     private static let htmlPairedMediaTagRegex = try! NSRegularExpression(
         pattern: #"<(audio|video|iframe)\b([^>\r\n]*)>[\s\S]*?</\1>"#,
@@ -134,9 +134,14 @@ enum MarkdownASTParser {
     )
     /// CommonMark code spans: an opening backtick run is closed by the next run of
     /// the same length, so ``a ` b`` keeps its inner backtick inside the span.
-    /// The content stays on one line.
+    /// The content stays on one line, and a backslash-escaped backtick is not a
+    /// delimiter.
     private static let inlineCodeRegex = try! NSRegularExpression(
-        pattern: #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"#
+        pattern: #"(?<!\\)(?<!`)(`+)(?!`)(.+?)(?<!`)(?<!\\)\1(?!`)"#
+    )
+    /// A backslash followed by ASCII punctuation: the punctuation is a literal.
+    private static let backslashEscapeRegex = try! NSRegularExpression(
+        pattern: ##"\\[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~]"##
     )
     private static let blockLatexRegex = try! NSRegularExpression(
         pattern: #"(?s)(?<!\$)\$\$(.+?)\$\$"#
@@ -170,11 +175,11 @@ enum MarkdownASTParser {
         options: [.caseInsensitive]
     )
     private static let htmlEntityRegex = try! NSRegularExpression(
-        pattern: #"&(?:amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9A-Fa-f]{1,6});"#,
+        pattern: #"(?<!\\)&(?:amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9A-Fa-f]{1,6});"#,
         options: [.caseInsensitive]
     )
     private static let emojiShortcodeRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9_+\-]):([A-Za-z][A-Za-z0-9_+\-]{0,63}):(?![A-Za-z0-9_+\-])"#
+        pattern: #"(?<![A-Za-z0-9_+\-\\]):([A-Za-z][A-Za-z0-9_+\-]{0,63}):(?![A-Za-z0-9_+\-])"#
     )
 
     static func parse(
@@ -644,15 +649,21 @@ enum MarkdownASTParser {
                 regex: blockLatexRegex,
                 fullRange: fullRange,
                 excluding: excludedRanges,
-                requiresLineBoundaries: true,
+                accepts: { full, _ in isBlockLatexLineBounded(full, in: nsText) },
                 sourceMap: sourceMap
             )
+            // `\[` and `\]` are also how CommonMark escapes brackets. They delimit
+            // display math only when they sit on their own lines or when what they
+            // wrap reads as a formula; `\[not a link\]` stays a literal pair of brackets.
             + latexBlockNodes(
                 in: text,
                 regex: bracketBlockLatexRegex,
                 fullRange: fullRange,
                 excluding: excludedRanges,
-                requiresLineBoundaries: false,
+                accepts: { full, content in
+                    isBlockLatexLineBounded(full, in: nsText)
+                        || isInlineMathContent(nsText.substring(with: content))
+                },
                 sourceMap: sourceMap
             )
         ).sorted(by: sourceOrder)
@@ -663,17 +674,16 @@ enum MarkdownASTParser {
         regex: NSRegularExpression,
         fullRange: NSRange,
         excluding excludedRanges: [NSRange],
-        requiresLineBoundaries: Bool,
+        accepts: (_ full: NSRange, _ content: NSRange) -> Bool,
         sourceMap: MarkdownSourceMap
     ) -> [MarkdownMarkupNode] {
-        let nsText = text as NSString
-        return regex.matches(in: text, options: [], range: fullRange).compactMap { match -> MarkdownMarkupNode? in
+        regex.matches(in: text, options: [], range: fullRange).compactMap { match -> MarkdownMarkupNode? in
             let full = match.range(at: 0)
+            let content = match.range(at: 1)
             guard !rangeOverlaps(full, excludedRanges),
-                  !requiresLineBoundaries || isBlockLatexLineBounded(full, in: nsText) else {
+                  accepts(full, content) else {
                 return nil
             }
-            let content = match.range(at: 1)
             return makeNode(
                 kind: .latexBlock,
                 range: full,
@@ -1198,6 +1208,34 @@ enum MarkdownASTParser {
             guard !id.isEmpty, !id.hasPrefix("^") else { return nil }
             return normalizedReferenceID(id)
         })
+        // Inline links and images come first: their destination is a literal string in
+        // which no other syntax applies, not even backslash escapes.
+        let autolinkMatches = autolinkRegex.matches(in: text, options: [], range: fullRange)
+        let autolinkRanges = autolinkMatches.map { $0.range(at: 0) }
+        let imageEmbedMatches = imageEmbedRegex.matches(in: text, options: [], range: fullRange)
+            .filter { !rangeOverlaps($0.range(at: 0), htmlTagRanges) }
+        let imageEmbedRanges = imageEmbedMatches.map { $0.range(at: 0) }
+        let wikiLinkMatches = wikiLinkRegex.matches(in: text, options: [], range: fullRange)
+            .filter { !rangeOverlaps($0.range(at: 0), imageEmbedRanges + htmlTagRanges) }
+        let wikiLinkRanges = wikiLinkMatches.map { $0.range(at: 0) }
+        let inlineLinks = inlineBracketLinks(
+            in: nsText,
+            fullRange: fullRange,
+            blockRanges: excludedRanges,
+            skipping: referenceDefinitionRanges + inlineCodeRanges + htmlTagRanges
+                + imageEmbedRanges + wikiLinkRanges + autolinkRanges
+        )
+        let inlineDestinationRanges = inlineLinks.map(\.destination)
+
+        // `\` followed by ASCII punctuation makes the punctuation literal. Escapes are
+        // recognised outside code, HTML and link destinations, and no inline syntax may
+        // use an escaped character as one of its delimiters.
+        let escapeRanges = backslashEscapeRanges(
+            in: text,
+            nsText: nsText,
+            fullRange: fullRange,
+            excluding: excludedRanges + inlineCodeRanges + htmlTagRanges + inlineDestinationRanges
+        )
         var nodes: [MarkdownMarkupNode] = []
 
         nodes.append(contentsOf: emphasisNodes(in: text, sourceMap: sourceMap))
@@ -1298,46 +1336,20 @@ enum MarkdownASTParser {
             ))
         }
 
-        var imageEmbedRanges: [NSRange] = []
-        for match in imageEmbedRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            guard !rangeOverlaps(full, htmlTagRanges) else { continue }
-            imageEmbedRanges.append(full)
-            nodes.append(makeNode(
-                kind: .imageEmbed,
-                range: full,
-                contentRange: match.range(at: 1),
-                markerRanges: [
-                    NSRange(location: full.location, length: 3),
-                    NSRange(location: NSMaxRange(full) - 2, length: 2)
-                ],
-                sourceMap: sourceMap
-            ))
-        }
-
-        var markdownImageRanges: [NSRange] = []
-        for match in markdownImageInlineRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let alt = match.range(at: 1)
-            let destination = match.range(at: 2)
-            guard full.length > 0,
-                  destination.location != NSNotFound,
-                  !rangeOverlaps(full, htmlTagRanges) else {
-                continue
-            }
+        var markdownImageRanges = inlineLinks.filter(\.isImage).map(\.range)
+        for link in inlineLinks where link.isImage {
             nodes.append(makeNode(
                 kind: .image,
-                range: full,
-                contentRange: alt,
+                range: link.range,
+                contentRange: link.text,
                 markerRanges: [
-                    NSRange(location: full.location, length: 2),
-                    NSRange(location: NSMaxRange(alt), length: 1),
-                    NSRange(location: destination.location - 1, length: 1),
-                    NSRange(location: NSMaxRange(destination), length: 1)
+                    NSRange(location: link.range.location, length: 2),
+                    NSRange(location: NSMaxRange(link.text), length: 1),
+                    NSRange(location: link.destination.location - 1, length: 1),
+                    NSRange(location: NSMaxRange(link.destination), length: 1)
                 ],
                 sourceMap: sourceMap
             ))
-            markdownImageRanges.append(full)
         }
         for match in markdownImageReferenceRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
@@ -1363,10 +1375,8 @@ enum MarkdownASTParser {
             markdownImageRanges.append(full)
         }
 
-        var wikiLinkRanges: [NSRange] = []
-        for match in wikiLinkRegex.matches(in: text, options: [], range: fullRange) {
+        for match in wikiLinkMatches {
             let full = match.range(at: 0)
-            guard !rangeOverlaps(full, imageEmbedRanges + htmlTagRanges) else { continue }
             nodes.append(makeNode(
                 kind: .wikiLink,
                 range: full,
@@ -1377,32 +1387,35 @@ enum MarkdownASTParser {
                 ],
                 sourceMap: sourceMap
             ))
-            wikiLinkRanges.append(full)
         }
-
-        var markdownLinkRanges: [NSRange] = []
-        for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range
-            guard !rangeOverlaps(
-                full,
-                markdownImageRanges + imageEmbedRanges + wikiLinkRanges + inlineCodeRanges + referenceDefinitionRanges
-                    + htmlTagRanges
-            ) else { continue }
-            let textRange = match.range(at: 1)
-            let urlRange = match.range(at: 2)
+        for match in imageEmbedMatches {
+            let full = match.range(at: 0)
             nodes.append(makeNode(
-                kind: .link,
+                kind: .imageEmbed,
                 range: full,
-                contentRange: textRange,
+                contentRange: match.range(at: 1),
                 markerRanges: [
-                    NSRange(location: full.location, length: 1),
-                    NSRange(location: NSMaxRange(textRange), length: 1),
-                    NSRange(location: urlRange.location - 1, length: 1),
-                    NSRange(location: NSMaxRange(urlRange), length: 1)
+                    NSRange(location: full.location, length: 3),
+                    NSRange(location: NSMaxRange(full) - 2, length: 2)
                 ],
                 sourceMap: sourceMap
             ))
-            markdownLinkRanges.append(full)
+        }
+
+        var markdownLinkRanges = inlineLinks.filter { !$0.isImage }.map(\.range)
+        for link in inlineLinks where !link.isImage {
+            nodes.append(makeNode(
+                kind: .link,
+                range: link.range,
+                contentRange: link.text,
+                markerRanges: [
+                    NSRange(location: link.range.location, length: 1),
+                    NSRange(location: NSMaxRange(link.text), length: 1),
+                    NSRange(location: link.destination.location - 1, length: 1),
+                    NSRange(location: NSMaxRange(link.destination), length: 1)
+                ],
+                sourceMap: sourceMap
+            ))
         }
 
         for match in markdownLinkReferenceRegex.matches(in: text, options: [], range: fullRange) {
@@ -1416,8 +1429,9 @@ enum MarkdownASTParser {
                   !rangeOverlaps(
                       full,
                       markdownImageRanges + imageEmbedRanges + wikiLinkRanges + markdownLinkRanges
-                          + inlineCodeRanges + referenceDefinitionRanges + htmlTagRanges
-                  ) else {
+                          + referenceDefinitionRanges + escapeRanges
+                  ),
+                  !overlapsOutsideContent(full, content: textRange, ranges: inlineCodeRanges + htmlTagRanges) else {
                 continue
             }
             let rawLabel = labelRange.length > 0
@@ -1440,7 +1454,7 @@ enum MarkdownASTParser {
             markdownLinkRanges.append(full)
         }
 
-        for match in autolinkRegex.matches(in: text, options: [], range: fullRange) {
+        for match in autolinkMatches {
             let full = match.range(at: 0)
             let contentRange = match.range(at: 1)
             guard full.length > 0,
@@ -1622,9 +1636,276 @@ enum MarkdownASTParser {
             ))
         }
 
+        for range in escapeRanges {
+            nodes.append(makeNode(
+                kind: .escapedCharacter,
+                range: range,
+                contentRange: NSRange(location: NSMaxRange(range) - 1, length: 1),
+                markerRanges: [NSRange(location: range.location, length: 1)],
+                sourceMap: sourceMap
+            ))
+        }
+
         return nodes
             .filter { !rangeOverlaps($0.range, excludedRanges) || $0.kind == .inlineCode }
+            // Syntax with an escaped delimiter is literal text: `\*a\*`, `\[x\]`, `\$5`.
+            .filter { $0.kind == .escapedCharacter || !hasEscapedMarker($0, escapeRanges: escapeRanges) }
+            // A link destination is a literal string: emphasis, tags or math that
+            // happen to look right inside one are plain text.
+            .filter { node in
+                node.kind == .link || node.kind == .image
+                    || (node.range.length > 0 && !isInsideSorted(node.range, inlineDestinationRanges))
+            }
             .sorted(by: sourceOrder)
+    }
+
+    /// Whether `range` lies inside one of the sorted, disjoint `containers`.
+    private static func isInsideSorted(_ range: NSRange, _ containers: [NSRange]) -> Bool {
+        guard !containers.isEmpty, range.length > 0 else { return false }
+        // The last container that begins at or before `range`.
+        var low = 0
+        var high = containers.count
+        while low < high {
+            let middle = (low + high) / 2
+            if containers[middle].location <= range.location {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        guard low > 0 else { return false }
+        return contains(range, in: containers[low - 1])
+    }
+
+    /// Whether `range` overlaps one of the sorted, disjoint `ranges`.
+    private static func overlapsSorted(_ range: NSRange, _ sorted: [NSRange]) -> Bool {
+        guard !sorted.isEmpty, range.length > 0 else { return false }
+        var low = 0
+        var high = sorted.count
+        while low < high {
+            let middle = (low + high) / 2
+            if NSMaxRange(sorted[middle]) <= range.location {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return low < sorted.count && sorted[low].location < NSMaxRange(range)
+    }
+
+    private struct InlineBracketLink {
+        let range: NSRange
+        let text: NSRange
+        let destination: NSRange
+        let isImage: Bool
+    }
+
+    /// Inline links and images, `[text](destination)` and `![alt](destination)`,
+    /// resolved the way CommonMark pairs brackets: a `]` closes the nearest `[`, and
+    /// the innermost pair followed by a destination is the link. Link text may hold
+    /// brackets, code spans, HTML and images, but no other link. Ranges in
+    /// `skipping` (code spans, tags, wiki links…) are passed over, and a link never
+    /// reaches into a block in `blockRanges`.
+    private static func inlineBracketLinks(
+        in nsText: NSString,
+        fullRange: NSRange,
+        blockRanges: [NSRange],
+        skipping skippedRanges: [NSRange]
+    ) -> [InlineBracketLink] {
+        guard nsText.range(of: "[", options: [], range: fullRange).location != NSNotFound else {
+            return []
+        }
+
+        struct Opener {
+            let bracket: Int
+            let isImage: Bool
+            var holdsLink = false
+        }
+
+        let skipped = skippedRanges.filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        var openers: [Opener] = []
+        var links: [InlineBracketLink] = []
+        let end = NSMaxRange(fullRange)
+        var skipIndex = 0
+        var index = fullRange.location
+
+        while index < end {
+            while skipIndex < skipped.count, NSMaxRange(skipped[skipIndex]) <= index {
+                skipIndex += 1
+            }
+            if skipIndex < skipped.count, skipped[skipIndex].location <= index {
+                index = NSMaxRange(skipped[skipIndex])
+                continue
+            }
+
+            let character = nsText.character(at: index)
+            switch character {
+            case 0x5C /* \ */ where isAsciiPunctuation(at: index + 1, in: nsText, length: end):
+                index += 2
+                continue
+            case 0x0A, 0x0D:
+                // Link text does not span a blank line.
+                if index + 1 < end {
+                    let next = nsText.character(at: index + 1)
+                    if next == 0x0A || next == 0x0D {
+                        openers.removeAll()
+                    }
+                }
+            case 0x5B /* [ */:
+                let isImage = index > fullRange.location
+                    && nsText.character(at: index - 1) == 0x21 /* ! */
+                    && !isEscapedCharacter(at: index - 1, in: nsText, limit: fullRange.location)
+                openers.append(Opener(bracket: index, isImage: isImage))
+            case 0x5D /* ] */:
+                guard let opener = openers.popLast() else { break }
+                let openParen = index + 1
+                guard !opener.holdsLink,
+                      openParen < end,
+                      nsText.character(at: openParen) == 0x28 /* ( */,
+                      let closeParen = inlineDestinationEnd(in: nsText, from: openParen + 1, limit: end) else {
+                    break
+                }
+                let start = opener.isImage ? opener.bracket - 1 : opener.bracket
+                let full = NSRange(location: start, length: closeParen + 1 - start)
+                guard !isCut(full, by: skipped), !rangeOverlaps(full, blockRanges) else { break }
+                links.append(InlineBracketLink(
+                    range: full,
+                    text: NSRange(location: opener.bracket + 1, length: index - opener.bracket - 1),
+                    destination: NSRange(location: openParen + 1, length: closeParen - openParen - 1),
+                    isImage: opener.isImage
+                ))
+                // Links may not contain other links; an image may sit in link text.
+                if !opener.isImage {
+                    for position in openers.indices where !openers[position].isImage {
+                        openers[position].holdsLink = true
+                    }
+                }
+                index = closeParen + 1
+                continue
+            default:
+                break
+            }
+            index += 1
+        }
+        return links
+    }
+
+    /// Whether one of the sorted `ranges` overlaps `range` without lying inside it.
+    private static func isCut(_ range: NSRange, by sortedRanges: [NSRange]) -> Bool {
+        // The first range that ends after `range` begins.
+        var low = 0
+        var high = sortedRanges.count
+        while low < high {
+            let middle = (low + high) / 2
+            if NSMaxRange(sortedRanges[middle]) <= range.location {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        var index = low
+        while index < sortedRanges.count, sortedRanges[index].location < NSMaxRange(range) {
+            let other = sortedRanges[index]
+            if other.location < range.location || NSMaxRange(other) > NSMaxRange(range) {
+                return true
+            }
+            index += 1
+        }
+        return false
+    }
+
+    /// The index of the parenthesis closing the inline destination that starts at
+    /// `start`, right after `](`. Parentheses are balanced, or literal inside `<…>`.
+    /// `nil` when the line ends first.
+    private static func inlineDestinationEnd(in nsText: NSString, from start: Int, limit: Int) -> Int? {
+        var index = start
+        var depth = 0
+        var inAngleBrackets = false
+        while index < limit {
+            let character = nsText.character(at: index)
+            switch character {
+            case 0x0A, 0x0D:
+                return nil
+            case 0x5C /* \ */ where index + 1 < limit:
+                index += 2
+                continue
+            case 0x3C where index == start:
+                inAngleBrackets = true
+            case 0x3E where inAngleBrackets:
+                inAngleBrackets = false
+            case 0x28 where !inAngleBrackets:
+                depth += 1
+            case 0x29:
+                if !inAngleBrackets {
+                    if depth == 0 { return index }
+                    depth -= 1
+                }
+            default:
+                break
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    /// Whether the character at `location` follows an odd number of backslashes.
+    private static func isEscapedCharacter(at location: Int, in nsText: NSString, limit: Int) -> Bool {
+        var backslashes = 0
+        var index = location - 1
+        while index >= limit, nsText.character(at: index) == 0x5C /* \ */ {
+            backslashes += 1
+            index -= 1
+        }
+        return backslashes % 2 == 1
+    }
+
+    /// The backslash escapes in `text`: `\` followed by ASCII punctuation, outside the
+    /// given ranges (code, tags, link destinations). Autolinks, bare addresses and
+    /// inline LaTeX keep their backslashes.
+    private static func backslashEscapeRanges(
+        in text: String,
+        nsText: NSString,
+        fullRange: NSRange,
+        excluding excludedRanges: [NSRange]
+    ) -> [NSRange] {
+        var keepsBackslashes = excludedRanges
+        for match in autolinkRegex.matches(in: text, options: [], range: fullRange) {
+            keepsBackslashes.append(match.range(at: 0))
+        }
+        for match in bareURLRegex.matches(in: text, options: [], range: fullRange) {
+            keepsBackslashes.append(trimmedBareURLRange(match.range(at: 0), in: nsText))
+        }
+        for match in bareEmailRegex.matches(in: text, options: [], range: fullRange) {
+            keepsBackslashes.append(match.range(at: 0))
+        }
+        for match in parenInlineLatexRegex.matches(in: text, options: [], range: fullRange) {
+            guard isInlineMathContent(nsText.substring(with: match.range(at: 1))) else { continue }
+            keepsBackslashes.append(match.range(at: 0))
+        }
+        return backslashEscapeRegex.matches(in: text, options: [], range: fullRange)
+            .map(\.range)
+            .filter { !rangeOverlaps($0, keepsBackslashes) }
+    }
+
+    /// Whether one of a node's delimiters is escaped. Nodes without marker ranges (bare
+    /// links, entities, shortcodes) are checked at their first character.
+    /// `escapeRanges` is sorted, as the matches of the escape regex are.
+    private static func hasEscapedMarker(_ node: MarkdownMarkupNode, escapeRanges: [NSRange]) -> Bool {
+        guard !escapeRanges.isEmpty, node.range.length > 0 else { return false }
+        let delimiters = node.markerRanges.isEmpty
+            ? [NSRange(location: node.range.location, length: min(1, node.range.length))]
+            : node.markerRanges
+        return delimiters.contains { overlapsSorted($0, escapeRanges) }
+    }
+
+    /// Whether `range` overlaps any of `innerRanges` that is not fully inside `content`:
+    /// a code span may sit in link text, but a link-looking stretch inside a code span
+    /// is plain code.
+    private static func overlapsOutsideContent(_ range: NSRange, content: NSRange, ranges innerRanges: [NSRange]) -> Bool {
+        innerRanges.contains { inner in
+            guard NSIntersectionRange(range, inner).length > 0 else { return false }
+            return inner.location < content.location || NSMaxRange(inner) > NSMaxRange(content)
+        }
     }
 
     private static func inlineExtensionNodes(
@@ -2388,6 +2669,13 @@ private extension MarkdownASTParser {
             if character == 0x0A {
                 lineIndex += 1
                 index += 1
+                continue
+            }
+            if character == 0x5C,
+               index + 1 < length,
+               isAsciiPunctuation(at: index + 1, in: nsText, length: length) {
+                // `\*` and `\_` are escaped, so they never act as emphasis delimiters.
+                index += 2
                 continue
             }
             if character != 0x2A && character != 0x5F {

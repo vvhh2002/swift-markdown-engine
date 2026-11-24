@@ -3170,6 +3170,41 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitRelativeMarkdownLinkInDocumentReachesHostHandler() async throws {
+        // The URL is the one the editor styles the link with, not a hand-written one.
+        let state = MarkdownDisplayService.makeDisplayState(from: "[Missing](<notes/Missing Note.md>)", mode: .wysiwyg)
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
+        )
+        let destinations = plans.flatMap { plan in
+            plan.styles.compactMap { style in
+                if case .link(let url) = style { return url }
+                return nil
+            }
+        }
+        let link = try #require(destinations.first)
+
+        var storageText = ""
+        var openedTarget: String?
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { false }, set: { _ in }),
+            onLinkClick: { openedTarget = $0 },
+            onInlineSelectionChange: nil
+        )
+        let textView = NSTextView()
+        textView.string = "Missing"
+
+        #expect(coordinator.textView(textView, clickedOnLink: link, at: 1))
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(openedTarget == "notes/Missing Note.md")
+    }
+
+    @MainActor
     @Test func appKitContextMenuAddsTableEditingActions() throws {
         var storageText = ""
         var isWikiLinkActive = false
@@ -3512,7 +3547,8 @@ struct MarkdownEngineAppKitTests {
             ]
         ))
 
-        #expect(storageText == "[[Node|node-id]]")
+        // The text after `|` is an alias, so an id sent with the command is not stored.
+        #expect(storageText == "[[Node]]")
         #expect(textView.string == "[[Node]]")
 
         coordinator.handleWikiLinkNotification(Notification(
@@ -4496,7 +4532,7 @@ struct MarkdownEngineAppKitTests {
 
     @MainActor
     @Test func appKitSwitchingWysiwygToSourceRestoresRawMarkdownText() throws {
-        let storageText = "# [[Node|node-id]]"
+        let storageText = "# [[Node|alias]]"
         var boundText = storageText
         var isWikiLinkActive = false
         let coordinator = NativeTextViewCoordinator(
@@ -4519,7 +4555,8 @@ struct MarkdownEngineAppKitTests {
         let textView = NSTextView()
         textView.string = wysiwygState.display
         coordinator.textView = textView
-        #expect(textView.string == "Node")
+        // `[[Node|alias]]` is rendered as its alias.
+        #expect(textView.string == "alias")
 
         coordinator.configuration = MarkdownEditorConfiguration(editingMode: .source)
         coordinator.rebuildTextStorageAndStyle(textView, from: storageText)
@@ -4574,7 +4611,7 @@ struct MarkdownEngineAppKitTests {
 
     @MainActor
     @Test func appKitSourceInputNormalizesProjectedTextBeforeEditing() throws {
-        var storageText = "# [[Node|node-id]]"
+        var storageText = "# [[Node|alias]]"
         var isWikiLinkActive = false
         let coordinator = NativeTextViewCoordinator(
             text: Binding(get: { storageText }, set: { storageText = $0 }),
@@ -4594,7 +4631,7 @@ struct MarkdownEngineAppKitTests {
 
         let textView = NSTextView()
         textView.string = staleWysiwygState.display
-        textView.setSelectedRange((staleWysiwygState.display as NSString).range(of: "Node"))
+        textView.setSelectedRange((staleWysiwygState.display as NSString).range(of: "alias"))
         coordinator.textView = textView
 
         let shouldProceed = coordinator.textView(
@@ -4605,8 +4642,8 @@ struct MarkdownEngineAppKitTests {
 
         #expect(!shouldProceed)
         #expect(textView.string == storageText)
-        #expect(storageText == "# [[Node|node-id]]")
-        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "Node")
+        #expect(storageText == "# [[Node|alias]]")
+        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "alias")
     }
 
     @MainActor
@@ -5150,7 +5187,7 @@ struct MarkdownEngineAppKitTests {
 
     @MainActor
     @Test func appKitSwitchingSourceToWysiwygProjectsSelection() throws {
-        let storageText = "# [[Node|node-id]] and **bold**"
+        let storageText = "# [[Node|alias]] and **bold**"
         var boundText = storageText
         var isWikiLinkActive = false
         let coordinator = NativeTextViewCoordinator(
@@ -5168,7 +5205,8 @@ struct MarkdownEngineAppKitTests {
 
         let textView = NSTextView()
         textView.string = sourceState.display
-        textView.setSelectedRange((storageText as NSString).range(of: "Node"))
+        // The alias is the part a rendered `[[Node|alias]]` shows.
+        textView.setSelectedRange((storageText as NSString).range(of: "alias"))
         coordinator.textView = textView
 
         let sourceSelection = sourceState.storageRange(forDisplayRange: textView.selectedRange())
@@ -5178,8 +5216,8 @@ struct MarkdownEngineAppKitTests {
         let displaySelection = wysiwygState.displayRange(forStorageRange: sourceSelection)
         textView.setSelectedRange(displaySelection)
 
-        #expect(textView.string == "Node and bold")
-        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "Node")
+        #expect(textView.string == "alias and bold")
+        #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "alias")
     }
 
     @MainActor
@@ -7496,7 +7534,7 @@ struct MarkdownEngineAppKitTests {
 
     @MainActor
     @Test func appKitSelectionOpensWysiwygInlineSourceForEditing() throws {
-        var storageText = "Before **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|node-id]] `code` After"
+        var storageText = "Before **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|alias]] `code` After"
         var isWikiLinkActive = false
         let coordinator = NativeTextViewCoordinator(
             text: Binding(get: { storageText }, set: { storageText = $0 }),
@@ -7514,7 +7552,8 @@ struct MarkdownEngineAppKitTests {
             (display: "italic", expectedSource: "*italic*"),
             (display: "gone", expectedSource: "~~gone~~"),
             (display: "site", expectedSource: "[site](https://example.com)"),
-            (display: "Node", expectedSource: "[[Node]]"),
+            // `[[Node|alias]]` renders as "alias"; entering it reveals the whole link.
+            (display: "alias", expectedSource: "[[Node|alias]]"),
             (display: "code", expectedSource: "`code`")
         ]
 
@@ -7530,7 +7569,6 @@ struct MarkdownEngineAppKitTests {
             coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
 
             #expect(textView.string.contains(item.expectedSource))
-            #expect(!textView.string.contains("node-id"))
             #expect(coordinator.displayState?.activeTokenIndices.isEmpty == false)
         }
     }
@@ -9059,7 +9097,7 @@ struct MarkdownEngineAppKitTests {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        var storageText = "[[Node|node-id]]"
+        var storageText = "[[Node|alias]]"
         var isWikiLinkActive = false
         let bus = MarkdownEditorBus(selectionWikiLinkDidChange: stateName)
         let coordinator = NativeTextViewCoordinator(
@@ -9079,7 +9117,8 @@ struct MarkdownEngineAppKitTests {
 
         let textView = NSTextView()
         textView.string = state.display
-        textView.setSelectedRange((state.display as NSString).range(of: "Node"))
+        // `[[Node|alias]]` is rendered as its alias.
+        textView.setSelectedRange((state.display as NSString).range(of: "alias"))
 
         coordinator.updateSelectionStates(textView)
 
@@ -9087,10 +9126,11 @@ struct MarkdownEngineAppKitTests {
         let wikiLinkState = try #require(
             userInfo[MarkdownWikiLinkSelectionState.notificationUserInfoKey] as? MarkdownWikiLinkSelectionState
         )
-        #expect(wikiLinkState == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: "node-id"))
+        // The state names the link's target; a wiki link carries no stored id.
+        #expect(wikiLinkState == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: nil))
         #expect(userInfo[MarkdownWikiLinkSelectionState.isWikiLinkUserInfoKey] as? Bool == true)
         #expect(userInfo[MarkdownWikiLinkSelectionState.displayNameUserInfoKey] as? String == "Node")
-        #expect(userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] as? String == "node-id")
+        #expect(userInfo[MarkdownWikiLinkSelectionState.idUserInfoKey] as? String == nil)
     }
 
     @MainActor

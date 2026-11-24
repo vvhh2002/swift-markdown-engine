@@ -757,7 +757,8 @@ public struct MarkdownHTMLRenderer: Sendable {
             case .link:
                 return renderLink(node, childNodes: childNodes)
             case .wikiLink:
-                let label = renderInlineContent(in: node.contentRange ?? node.range, nodes: childNodes)
+                // `[[target|alias]]` links to the target and shows the alias.
+                let label = renderInlineContent(in: node.wikiLinkLabelRange(in: document.text) ?? node.range, nodes: childNodes)
                 let href = rawText(in: node.contentRange ?? node.range).trimmingCharacters(in: .whitespacesAndNewlines)
                 return "<a class=\"wiki-link\" href=\"\(Self.escapeAttribute(href))\">\(label)</a>"
             case .image, .htmlImage:

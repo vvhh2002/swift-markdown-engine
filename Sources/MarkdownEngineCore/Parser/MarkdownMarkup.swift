@@ -212,6 +212,9 @@ public enum MarkdownMarkupKind: Sendable, Equatable {
     case superscriptText
     case htmlInline(tagName: String)
     case htmlEntity
+    /// A backslash-escaped ASCII punctuation character: the marker is the backslash,
+    /// the content the character it makes literal.
+    case escapedCharacter
     case htmlMedia(kind: MarkdownHTMLMediaKind)
     case emojiShortcode
     case footnoteDefinition(id: String)
@@ -236,7 +239,7 @@ public extension MarkdownMarkupKind {
         switch self {
         case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
              .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
-             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .latexInline:
+             .htmlInline, .htmlEntity, .escapedCharacter, .htmlMedia, .emojiShortcode, .latexInline:
             return true
         default:
             return false
@@ -382,7 +385,7 @@ public extension MarkdownMarkupVisitor {
             return visitTableCell(node)
         case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
              .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
-             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .footnoteDefinition, .footnoteReference,
+             .htmlInline, .htmlEntity, .escapedCharacter, .htmlMedia, .emojiShortcode, .footnoteDefinition, .footnoteReference,
              .linkReferenceDefinition, .latexBlock, .latexInline:
             return visitInline(node)
         }

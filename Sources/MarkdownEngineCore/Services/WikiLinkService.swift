@@ -4,17 +4,18 @@
 //
 //  Created by Luca Chen on 16.03.26.
 //
-//  Generic wiki-link transformer used by the editor engine.
+//  Wiki-link helpers.
 //
-//  Wiki-links live in two forms:
-//    Storage form    [[Name|<opaque-id>]]
-//    Display form    [[Name]]
+//  A wiki link comes in two shapes:
 //
-//  This service converts between the two and maintains a metadata map
-//  that lets callers look up the storage range and identifier for any
-//  display occurrence. The identifier is opaque to the engine — it can
-//  be a UUID, a slug, a database key, anything an embedder hands out
-//  via the ``WikiLinkResolver`` protocol.
+//    [[target]]          links to `target` and shows it
+//    [[target|alias]]    links to `target` and shows `alias`
+//
+//  The editor renders `[[target|alias]]` as its alias (see MarkdownDisplayState)
+//  and identifies a link by its target, or by the id a ``WikiLinkResolver``
+//  hands out for it. The string transforms below are the older form of the
+//  mapping: they keep `[[Name]]` in the display and treat the text after `|`
+//  as an opaque identifier that is carried along in the metadata map.
 //
 
 import Foundation

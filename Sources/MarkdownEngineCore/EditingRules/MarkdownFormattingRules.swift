@@ -587,15 +587,17 @@ public enum MarkdownFormattingRules {
         }),
            let parts = wikiLinkParts(from: node, in: nsText) {
             if command.removesWikiLink {
+                // Unwrapping keeps the text the reader saw: the alias, or else the target.
+                let visibleText = parts.alias ?? parts.displayName
                 return MarkdownTextEdit(
                     range: node.range,
-                    replacement: parts.displayName,
-                    selectedRange: NSRange(location: node.range.location, length: (parts.displayName as NSString).length)
+                    replacement: visibleText,
+                    selectedRange: NSRange(location: node.range.location, length: (visibleText as NSString).length)
                 )
             }
             let displayName = command.displayName ?? parts.displayName
-            let id = command.id ?? parts.id
-            let replacement = wikiLinkStorageFragment(displayName: displayName, id: id)
+            // A retargeted link keeps its alias.
+            let replacement = wikiLinkStorageFragment(displayName: displayName, alias: parts.alias)
             return MarkdownTextEdit(
                 range: node.range,
                 replacement: replacement,
@@ -612,7 +614,7 @@ public enum MarkdownFormattingRules {
 
         if selectedRange.length == 0 {
             let displayName = command.displayName ?? "Link"
-            let replacement = wikiLinkStorageFragment(displayName: displayName, id: command.id)
+            let replacement = wikiLinkStorageFragment(displayName: displayName, alias: nil)
             return MarkdownTextEdit(
                 range: selectedRange,
                 replacement: replacement,
@@ -632,7 +634,7 @@ public enum MarkdownFormattingRules {
             with: NSRange(location: leadingWhitespaceLength + coreLength, length: trailingWhitespaceLength)
         )
         let displayName = command.displayName ?? selectedName
-        let replacement = leading + wikiLinkStorageFragment(displayName: displayName, id: command.id) + trailing
+        let replacement = leading + wikiLinkStorageFragment(displayName: displayName, alias: nil) + trailing
         return MarkdownTextEdit(
             range: selectedRange,
             replacement: replacement,
@@ -944,7 +946,8 @@ public enum MarkdownFormattingRules {
         return MarkdownWikiLinkSelectionState(
             isWikiLink: true,
             displayName: parts.displayName,
-            id: parts.id
+            // A wiki link carries no stored id; its target is what identifies it.
+            id: nil
         )
     }
 
@@ -1186,37 +1189,28 @@ public enum MarkdownFormattingRules {
         return text.substring(with: urlRange)
     }
 
-    private static func wikiLinkStorageFragment(displayName: String, id: String?) -> String {
-        if let id, !id.isEmpty {
-            return "[[\(displayName)|\(id)]]"
+    /// `[[target]]`, or `[[target|alias]]` when the link shows an alias.
+    private static func wikiLinkStorageFragment(displayName: String, alias: String?) -> String {
+        if let alias, !alias.isEmpty {
+            return "[[\(displayName)|\(alias)]]"
         }
         return "[[\(displayName)]]"
     }
 
+    /// The target of a wiki link and, for `[[target|alias]]`, its alias.
     private static func wikiLinkParts(
         from node: MarkdownMarkupNode,
         in text: NSString
-    ) -> (displayName: String, id: String?)? {
+    ) -> (displayName: String, alias: String?)? {
         guard case .wikiLink = node.kind,
               let contentRange = node.contentRange,
-              contentRange.location >= 0,
-              NSMaxRange(contentRange) <= text.length,
-              let closingMarker = node.markerRanges.last else {
+              let sourceText = text as String?,
+              node.wikiLinkLabelRange(in: sourceText) != nil else {
             return nil
         }
         let displayName = text.substring(with: contentRange)
-        let idStart = NSMaxRange(contentRange)
-        guard idStart < closingMarker.location else {
-            return (displayName, nil)
-        }
-        let tailRange = NSRange(location: idStart, length: closingMarker.location - idStart)
-        guard tailRange.length > 1,
-              text.substring(with: NSRange(location: tailRange.location, length: 1)) == "|" else {
-            return (displayName, nil)
-        }
-        let idRange = NSRange(location: tailRange.location + 1, length: tailRange.length - 1)
-        let id = text.substring(with: idRange)
-        return (displayName, id.isEmpty ? nil : id)
+        let alias = node.wikiLinkAliasRange(in: sourceText).map { text.substring(with: $0) }
+        return (displayName, alias)
     }
 
     private static func leadingWhitespaceLength(in text: NSString) -> Int {

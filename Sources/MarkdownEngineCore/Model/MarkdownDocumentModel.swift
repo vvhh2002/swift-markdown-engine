@@ -699,7 +699,7 @@ private extension BlockKind {
             self = .linkReferenceDefinition(id: id)
         case .link, .wikiLink, .image, .htmlImage, .imageEmbed, .inlineCode, .emphasis, .strong,
              .strongEmphasis, .strikethrough, .underline, .highlight, .subscriptText, .superscriptText,
-             .htmlInline, .htmlEntity, .htmlMedia, .emojiShortcode, .footnoteReference, .latexInline:
+             .htmlInline, .htmlEntity, .escapedCharacter, .htmlMedia, .emojiShortcode, .footnoteReference, .latexInline:
             return nil
         }
     }
@@ -708,6 +708,9 @@ private extension BlockKind {
 private extension InlineKind {
     init?(markupKind: MarkdownMarkupKind) {
         switch markupKind {
+        case .escapedCharacter:
+            // An escaped character is ordinary text to the document model.
+            return nil
         case .link:
             self = .link
         case .wikiLink:

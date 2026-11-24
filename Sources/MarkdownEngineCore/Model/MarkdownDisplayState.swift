@@ -283,7 +283,22 @@ public struct MarkdownDisplayState: Sendable, Equatable {
         guard storageRange.location != NSNotFound else { return [] }
         var ranges: [NSRange] = []
 
-        for segment in segments {
+        // Segments follow the storage order, so the scan starts at the first one that
+        // ends after `storageRange` begins instead of going through the whole document.
+        // A style plan asks for every range it styles.
+        var low = 0
+        var high = segments.count
+        while low < high {
+            let middle = (low + high) / 2
+            if NSMaxRange(segments[middle].storageRange) <= storageRange.location {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        let storageEnd = NSMaxRange(storageRange)
+        for segment in segments[low...] {
+            guard segment.storageRange.location < storageEnd else { break }
             let intersection = NSIntersectionRange(segment.storageRange, storageRange)
             guard intersection.length > 0 else { continue }
 
@@ -562,8 +577,13 @@ public enum MarkdownDisplayService {
                 return
             }
 
-            guard !isActiveSourceRevealBlock(node) else { return }
-            if let checked, let checkboxRange = node.markerRanges.last {
+            // The bullet or number is chrome rather than text the user edits, so it stays
+            // rendered while the item itself is shown as source. A task checkbox does not:
+            // its `[ ]` / `[x]` has to stay editable.
+            let isRevealed = isActiveSourceRevealBlock(node)
+            if !isRevealed,
+               let checked,
+               let checkboxRange = node.markerRanges.last {
                 if let markerRange = node.markerRanges.first {
                     let markerAndGapRange = NSRange(
                         location: markerRange.location,
@@ -583,6 +603,7 @@ public enum MarkdownDisplayService {
                     kind: .atom(.taskCheckbox(checked: checked))
                 ))
             } else if let markerRange = node.markerRanges.first,
+                      checked == nil,
                       let replacement = listMarkerReplacements[rangeKey(markerRange)] {
                 operations.append(DisplayOperation(
                     storageRange: markerRange,
@@ -590,6 +611,8 @@ public enum MarkdownDisplayService {
                     kind: nil
                 ))
             }
+            // The content of a revealed item stays as source.
+            guard !isRevealed else { return }
             defaultVisit(node)
         }
 
@@ -606,14 +629,8 @@ public enum MarkdownDisplayService {
         }
 
         mutating func visitInline(_ node: MarkdownMarkupNode) {
-            if isSourceRevealRange(node.range) {
-                // A revealed wiki link still keeps its internal `|id` tail hidden.
-                if node.kind == .wikiLink,
-                   let idTail = wikiLinkIdentifierTailRange(for: node) {
-                    operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
-                }
-                return
-            }
+            // A revealed inline node shows its whole source, a wiki link its alias included.
+            if isSourceRevealRange(node.range) { return }
             appendSourcePreviewIfNeeded(for: node)
             switch mode {
             case .source:
@@ -621,10 +638,6 @@ public enum MarkdownDisplayService {
 
             case .wysiwyg:
                 if isActiveSourceRevealInline(node) || isActiveSourceRevealBlock(node) {
-                    if node.kind == .wikiLink,
-                       let idTail = wikiLinkIdentifierTailRange(for: node) {
-                        operations.append(DisplayOperation(storageRange: idTail, replacement: "", kind: nil))
-                    }
                     return
                 }
 
@@ -653,10 +666,12 @@ public enum MarkdownDisplayService {
                         replacement: isInsideRenderedTableCell(node.range) ? "" : "\n",
                         kind: .text
                     ))
-                case .link, .wikiLink, .footnoteReference:
+                case .link, .footnoteReference:
                     operations.append(contentsOf: hiddenRangesAroundContent(for: node))
+                case .wikiLink:
+                    appendWikiLinkDisplay(for: node)
                 case .emphasis, .strong, .strongEmphasis, .strikethrough, .underline, .highlight,
-                     .subscriptText, .superscriptText, .inlineCode, .htmlInline:
+                     .subscriptText, .superscriptText, .inlineCode, .htmlInline, .escapedCharacter:
                     appendMarkerHiding(for: node)
                 case .htmlEntity:
                     appendHTMLEntity(for: node)
@@ -977,6 +992,13 @@ public enum MarkdownDisplayService {
             for markerRange in node.markerRanges {
                 operations.append(DisplayOperation(storageRange: markerRange, replacement: "", kind: nil))
             }
+        }
+
+        /// `[[target|alias]]` renders as the alias and `[[target]]` as the target:
+        /// everything around the label is hidden.
+        private mutating func appendWikiLinkDisplay(for node: MarkdownMarkupNode) {
+            guard let labelRange = node.wikiLinkLabelRange(in: sourceText) else { return }
+            operations.append(contentsOf: hiddenRangesAroundContent(range: node.range, contentRange: labelRange))
         }
 
         private mutating func appendHTMLEntity(for node: MarkdownMarkupNode) {
@@ -1798,36 +1820,22 @@ public enum MarkdownDisplayService {
         return operations
     }
 
-    private static func wikiLinkIdentifierTailRange(for node: MarkdownMarkupNode) -> NSRange? {
-        guard node.kind == .wikiLink,
-              let contentRange = node.contentRange,
-              let closingMarker = node.markerRanges.last else { return nil }
-        let tailStart = NSMaxRange(contentRange)
-        guard tailStart < closingMarker.location else { return nil }
-        return NSRange(location: tailStart, length: closingMarker.location - tailStart)
-    }
-
     private static func wikiLinkMetadata(
         in storageText: String,
         markup: MarkdownMarkupNode,
         state: MarkdownDisplayState
     ) -> [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
-        let nsStorage = storageText as NSString
         var metadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
 
         for node in markup.descendants(includingSelf: true) where node.kind == .wikiLink {
             guard let displayRange = state.mergedDisplayRange(intersectingStorageRange: node.range) else {
                 continue
             }
-            var id: String?
-            if let idTail = wikiLinkIdentifierTailRange(for: node), idTail.length > 1 {
-                let raw = nsStorage.substring(with: idTail)
-                if raw.hasPrefix("|") {
-                    id = String(raw.dropFirst())
-                }
-            }
+            // `[[target|alias]]` stores no opaque id: the text after the `|` is the alias.
+            // The identifier a host receives for a link is its target, or the id its
+            // resolver hands out for it (see MarkdownStylePlanner.appendWikiLink).
             metadata[WikiLinkService.RangeKey(displayRange)] = WikiLinkService.LinkMetadata(
-                id: id,
+                id: nil,
                 storageRange: node.range
             )
         }

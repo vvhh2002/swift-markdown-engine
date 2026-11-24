@@ -828,7 +828,7 @@ private enum DemoMarkdownTag: String, CaseIterable, Identifiable {
         case .link:
             return "[Inserted link](https://example.com)"
         case .wikiLink:
-            return "[[Inserted Wiki Page|demo-inserted-wiki]]"
+            return "[[demo-inserted-wiki|Inserted Wiki Page]]"
         case .inlineCode:
             return "`insertedInlineCode()`"
         case .codeBlock:
@@ -935,7 +935,7 @@ private enum DemoMarkdownFixture {
 
     [Link sample](https://example.com)
 
-    [[Wiki sample|demo-wiki]]
+    [[demo-wiki|Wiki sample]]
 
     Inline `code` sample
 
@@ -1126,7 +1126,7 @@ private enum DemoMarkdownFixture {
         case "link":
             return "[Lifecycle link](https://example.com/lifecycle)"
         case "wikiLink":
-            return "[[Lifecycle Wiki|lifecycle-wiki]]"
+            return "[[lifecycle-wiki|Lifecycle Wiki]]"
         case "inlineCode":
             return "Inline `lifecycleCode()` text"
         case "codeBlock":

@@ -537,6 +537,7 @@ struct MarkdownEngineCoreTests {
         #expect(MarkdownMarkupKind.subscriptText.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.superscriptText.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.htmlEntity.isSourceRevealInlineWhenActive)
+        #expect(MarkdownMarkupKind.escapedCharacter.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.emojiShortcode.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.link.isSourceRevealInlineWhenActive)
         #expect(MarkdownMarkupKind.wikiLink.isSourceRevealInlineWhenActive)
@@ -631,6 +632,164 @@ struct MarkdownEngineCoreTests {
         let strike = try #require(strikeTokens.first)
         #expect(nsText.substring(with: strike.contentRange) == "Strikethrough")
         #expect(strike.markerRanges.map(\.length) == [2, 2])
+    }
+
+    @Test func tokenizerTreatsBackslashEscapedPunctuationAsLiteralText() {
+        // `\(x\)` is inline LaTeX here, so the escaped parentheses are kept apart.
+        let text = ##"""
+        5 \* 3 \_ \[not a link\] \!\[not an image\] \`not code\` \# \> \-\-\- \\ end
+        \(paren\) \{brace\}
+        """##
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let escapes = MarkdownMarkupParser.parse(text).descendants().filter { $0.kind == .escapedCharacter }
+        let nsText = text as NSString
+
+        // Nothing escaped is markup.
+        #expect(tokens.isEmpty)
+        #expect(escapes.count == 19)
+        #expect(escapes.allSatisfy { node in
+            node.markerRanges.count == 1
+                && nsText.substring(with: node.markerRanges[0]) == "\\"
+                && node.contentRange.map { NSMaxRange($0) == NSMaxRange(node.range) } == true
+        })
+
+        // A backslash before anything but ASCII punctuation is an ordinary character.
+        let path = #"C:\Users\shared and \n"#
+        #expect(MarkdownTokenizer.parseTokens(in: path).isEmpty)
+        #expect(MarkdownMarkupParser.parse(path).descendants().allSatisfy { $0.kind != .escapedCharacter })
+    }
+
+    /// The link and image tokens of `text`, as written.
+    private func bracketTokens(_ text: String) -> [String] {
+        let nsText = text as NSString
+        return MarkdownTokenizer.parseTokens(in: text)
+            .filter { $0.kind == .link || $0.kind == .image }
+            .map { nsText.substring(with: $0.range) }
+    }
+
+    /// The destinations of the links in `text`, as the style plan hands them to the editor.
+    private func styledLinkDestinations(_ text: String) -> [String] {
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
+        )
+        return plans.flatMap { plan in
+            plan.styles.compactMap { style in
+                if case .link(let url) = style { return url?.absoluteString }
+                return nil
+            }
+        }
+    }
+
+    @Test func tokenizerParsesLinkTextWithCodeSpansNestedBracketsAndParenthesizedDestinations() {
+        let text = """
+        [link with `code`](https://example.com/a) and [outer [inner] text](https://example.com/b)
+
+        [wiki](https://en.wikipedia.org/wiki/URL_(disambiguation)) ![alt [x] `y`](image.png)
+        """
+        let nsText = text as NSString
+        let tokens = MarkdownTokenizer.parseTokens(in: text)
+        let links = tokens.filter { $0.kind == .link }
+
+        #expect(links.map { nsText.substring(with: $0.contentRange) } == ["link with `code`", "outer [inner] text", "wiki"])
+        #expect(tokens.filter { $0.kind == .image }.map { nsText.substring(with: $0.contentRange) } == ["alt [x] `y`"])
+        #expect(tokens.filter { $0.kind == .inlineCode }.map { nsText.substring(with: $0.contentRange) } == ["code", "y"])
+
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+        #expect(state.display == "link with code and outer [inner] text\n\nwiki \u{FFFC}")
+
+        // The link style covers the whole link text, code span included, and a destination
+        // keeps its balanced parentheses.
+        #expect(styledLinkDestinations(text) == [
+            "https://example.com/a", "https://example.com/a", "https://example.com/b",
+            "https://en.wikipedia.org/wiki/URL_(disambiguation)",
+        ])
+        let plans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
+        )
+        #expect(plans.contains {
+            $0.range == NSRange(location: 10, length: 4) && $0.styles.contains(.font(.code))
+        })
+        // Bold around a code span is bold too: the code span no longer cancels it.
+        #expect(MarkdownStylePlanner.makePlan(
+            displayState: MarkdownDisplayService.makeDisplayState(from: "**bold `code` bold**", mode: .wysiwyg),
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
+        ).contains { $0.range == NSRange(location: 0, length: 5) && $0.styles.contains(.font(.bold)) })
+    }
+
+    @Test func tokenizerResolvesLinksAndImagesLikeCommonMark() throws {
+        // The innermost link wins, so link text never holds another link.
+        #expect(bracketTokens("[a [b](u) c](v)") == ["[b](u)"])
+        #expect(MarkdownDisplayService.makeDisplayState(from: "[a [b](u) c](v)", mode: .wysiwyg).display == "[a b c](v)")
+        // An image may sit in link text: the usual way to make an image clickable.
+        #expect(bracketTokens("[![img](i.png)](https://example.com)") == [
+            "[![img](i.png)](https://example.com)", "![img](i.png)",
+        ])
+        #expect(styledLinkDestinations("[![img](i.png)](https://example.com)") == ["https://example.com"])
+        #expect(styledLinkDestinations("[a ![i](u) b](v)") == ["v", "v", "v"])
+
+        // A destination is a literal string: nothing in it is markup.
+        let markedUp = "[a](https://example.com/*p*==q==$r$~~s~~^t^\\(x\\)<b>)"
+        #expect(bracketTokens(markedUp) == [markedUp])
+        let markedUpTokens = MarkdownTokenizer.parseTokens(in: markedUp)
+        #expect(!markedUpTokens.contains { $0.kind == .italic || $0.kind == .inlineCode || $0.kind == .htmlInline })
+        #expect(styledLinkDestinations(markedUp) == ["https://example.com/*p*==q==$r$~~s~~%5Et%5E(x)%3Cb%3E"])
+
+        // An angle-bracket destination is not an HTML tag, unlike a link-looking
+        // stretch inside a tag.
+        #expect(MarkdownDisplayService.makeDisplayState(from: "[text](<url with spaces>)", mode: .wysiwyg).display == "text")
+        #expect(bracketTokens(#"<b title="[x](y)">t</b>"#).isEmpty)
+        #expect(bracketTokens(#"\[not a link\](u)"#).isEmpty)
+        #expect(bracketTokens(#"[not a link\](u)"#).isEmpty)
+        #expect(MarkdownDisplayService.makeDisplayState(from: #"\[not a link\](u)"#, mode: .wysiwyg).display == "[not a link](u)")
+
+        // A link spans a soft line break, not a blank line or a code block.
+        #expect(bracketTokens("[a\nb](u)") == ["[a\nb](u)"])
+        #expect(bracketTokens("[a\n\nb](u)").isEmpty)
+        #expect(bracketTokens("[a\n\n```\ncode ](x)\n```\nb](u)").isEmpty)
+        #expect(bracketTokens("`[a](b)`").isEmpty)
+    }
+
+    @Test func inlineLinkDestinationsResolveEscapesAndKeepRelativeTargets() {
+        // Backslash escapes are resolved in an inline destination.
+        #expect(styledLinkDestinations(#"[a](https://example.com/u\(x\)a\)b)"#) == ["https://example.com/u(x)a)b"])
+
+        // A destination without a scheme that is a document stays relative, so the host
+        // can resolve it against the current document.
+        #expect(styledLinkDestinations("[t](./Other.md)") == ["./Other.md"])
+        #expect(styledLinkDestinations("[t](notes/Page.md#Section)") == ["notes/Page.md#Section"])
+        #expect(styledLinkDestinations("[t](<My Note.md>)") == ["My%20Note.md"])
+        #expect(styledLinkDestinations("[t](笔记.md)") == ["%E7%AC%94%E8%AE%B0.md"])
+        // Escapes the document already contains are kept, and a lone `%` is encoded.
+        #expect(styledLinkDestinations("[t](notes/Missing%20Note.md)") == ["notes/Missing%20Note.md"])
+        #expect(styledLinkDestinations("[t](100%.md)") == ["100%25.md"])
+        #expect(styledLinkDestinations("[t](/abs/path.md)") == ["/abs/path.md"])
+
+        // A bare host is a web address, and gets its scheme.
+        #expect(styledLinkDestinations("[t](example.com)") == ["https://example.com"])
+        #expect(styledLinkDestinations("[t](www.example.com/x)") == ["https://www.example.com/x"])
+        #expect(styledLinkDestinations("[t](//example.com/x)") == ["https://example.com/x"])
+        #expect(styledLinkDestinations("[t](file:///Users/me/a%20b.md)") == ["file:///Users/me/a%20b.md"])
+        #expect(styledLinkDestinations("[t](#heading)") == ["markdownengine-heading://heading"])
+    }
+
+    @Test func wysiwygDisplayStateHidesEscapeBackslashes() {
+        let text = #"a \* b \\ c"#
+        let state = MarkdownDisplayService.makeDisplayState(from: text, mode: .wysiwyg)
+
+        #expect(state.storage == text)
+        #expect(state.display == #"a * b \ c"#)
+        // Only the backslash is hidden; it stays in the storage text around the character.
+        #expect(state.storageRange(forDisplayRange: NSRange(location: 2, length: 1)) == NSRange(location: 3, length: 1))
+        #expect(state.displayRange(forStorageRange: NSRange(location: 7, length: 2)) == NSRange(location: 6, length: 1))
+
+        let nested = MarkdownDisplayService.makeDisplayState(
+            from: #"**bold \* star** [link \] end](https://example.com)"#,
+            mode: .wysiwyg
+        )
+        #expect(nested.display == "bold * star link ] end")
     }
 
     @Test func tokenizerDoesNotParseIntrawordUnderscoreEmphasis() {
@@ -1260,23 +1419,24 @@ struct MarkdownEngineCoreTests {
         #expect(result.metadata.values.first?.id == "node-1")
     }
 
-    @Test func sourceDisplayStateKeepsWikiLinkStorageIDsVisibleAcrossEdits() {
+    @Test func sourceDisplayStateKeepsWikiLinkTextVisibleAcrossEdits() {
         let initial = MarkdownDisplayService.makeDisplayState(
-            from: "Open [[Old|node-1]] today",
+            from: "Open [[Old|alias]] today",
             mode: .source
         )
-        #expect(initial.display == "Open [[Old|node-1]] today")
-        #expect(initial.wikiLinkMetadata.values.first?.id == "node-1")
+        #expect(initial.display == "Open [[Old|alias]] today")
+        // A wiki link stores no opaque id: the text after the `|` is its alias.
+        #expect(initial.wikiLinkMetadata.values.first?.id == nil)
         #expect(initial.segments.allSatisfy {
             $0.kind == .text && $0.displayRange == $0.storageRange
         })
 
         let edited = MarkdownDisplayService.makeStorageState(
-            from: "Open [[New|node-1]] today",
+            from: "Open [[New|alias]] today",
             previousState: initial
         )
-        #expect(edited.storage == "Open [[New|node-1]] today")
-        #expect(edited.display == "Open [[New|node-1]] today")
+        #expect(edited.storage == "Open [[New|alias]] today")
+        #expect(edited.display == "Open [[New|alias]] today")
     }
 
     @Test func sourceDisplayStateEqualsStorageForMarkdownElements() {
@@ -1396,7 +1556,7 @@ struct MarkdownEngineCoreTests {
     }
 
     @Test func wysiwygDisplayStateShowsActiveInlineSourceMarkers() throws {
-        let text = "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|node-id]] `code` end"
+        let text = "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|alias]] `code` end"
         let tokens = MarkdownTokenizer.parseTokens(in: text)
         let activeKinds: [MarkdownTokenKind] = [.bold, .italic, .strikethrough, .link, .wikiLink, .inlineCode]
         let activeIndices = Set(tokens.indices.filter { activeKinds.contains(tokens[$0].kind) })
@@ -1408,14 +1568,14 @@ struct MarkdownEngineCoreTests {
             activeTokenIndices: activeIndices
         )
 
-        #expect(inactive.display == "Start bold italic gone site Node code end")
-        #expect(active.display == "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node]] `code` end")
-        #expect(!active.display.contains("node-id"))
+        // `[[target|alias]]` renders as the alias; a revealed link shows its whole source.
+        #expect(inactive.display == "Start bold italic gone site alias code end")
+        #expect(active.display == "Start **bold** *italic* ~~gone~~ [site](https://example.com) [[Node|alias]] `code` end")
         #expect(active.display.contains("**bold**"))
         #expect(active.display.contains("*italic*"))
         #expect(active.display.contains("~~gone~~"))
         #expect(active.display.contains("[site](https://example.com)"))
-        #expect(active.display.contains("[[Node]]"))
+        #expect(active.display.contains("[[Node|alias]]"))
         #expect(active.display.contains("`code`"))
 
         let edited = MarkdownDisplayService.makeStorageState(
@@ -3647,23 +3807,38 @@ struct MarkdownEngineCoreTests {
         #expect(deletedState.display == state.display)
     }
 
-    @Test func stylePlannerUsesDisplayRangesWhenResolvingWysiwygWikiLinkIDs() {
+    @Test func stylePlannerStylesWikiLinkAliasAndIdentifiesItByTarget() {
         let state = MarkdownDisplayService.makeDisplayState(
-            from: "[[Node|node-id]]",
+            from: "[[Node|alias]]",
             mode: .wysiwyg
         )
+        #expect(state.display == "alias")
 
         let plans = MarkdownStylePlanner.makePlan(
             displayState: state,
-            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
-            wikiLinkIDProvider: { range in
-                range == NSRange(location: 0, length: 4) ? "node-id" : nil
-            }
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg)
         )
-
+        // The alias is what is rendered, and without a resolver a link is identified by
+        // its target.
         #expect(plans.contains {
-            $0.range == NSRange(location: 0, length: 4)
-                && $0.styles.contains(.wikiLink(id: "node-id", exists: false, active: false))
+            $0.range == NSRange(location: 0, length: 5)
+                && $0.styles.contains(.wikiLink(id: "Node", exists: false, active: false))
+        })
+
+        struct Resolver: WikiLinkResolver {
+            func resolve(displayName: String, range: NSRange) -> WikiLinkResolution? {
+                WikiLinkResolution(id: "resolved-id", exists: true)
+            }
+        }
+        let resolvedPlans = MarkdownStylePlanner.makePlan(
+            displayState: state,
+            configuration: MarkdownCoreConfiguration(editingMode: .wysiwyg),
+            wikiLinkResolver: Resolver()
+        )
+        // A resolver's id still identifies the link.
+        #expect(resolvedPlans.contains {
+            $0.range == NSRange(location: 0, length: 5)
+                && $0.styles.contains(.wikiLink(id: "resolved-id", exists: true, active: false))
         })
     }
 
@@ -3898,6 +4073,35 @@ struct MarkdownEngineCoreTests {
         ))
     }
 
+    @Test func typingRulesLeaveEscapedPunctuationAsTyped() {
+        func edit(_ text: String, caret: Int, _ replacement: String) -> MarkdownTextEdit? {
+            MarkdownTypingRules.edit(
+                for: text,
+                affectedRange: NSRange(location: caret, length: 0),
+                replacement: replacement
+            )
+        }
+
+        // `\>` after an escaped hyphen is a literal character, not an arrow.
+        #expect(edit("-", caret: 1, ">")?.replacement == "→")
+        #expect(edit(#"\-"#, caret: 2, ">") == nil)
+
+        // An escaped opening bracket is literal: nothing is closed or completed for it.
+        for opening in ["[", "(", "{"] {
+            #expect(edit("\\", caret: 1, opening) == nil)
+        }
+        // A doubled backslash escapes the backslash, so the bracket after it opens a pair.
+        #expect(edit(#"\\["#, caret: 2, "[") == MarkdownTextEdit(
+            range: NSRange(location: 2, length: 0),
+            replacement: "[]",
+            selectedRange: NSRange(location: 3, length: 0)
+        ))
+
+        // An escaped marker starts no list or quote to continue.
+        #expect(edit(#"\- item"#, caret: 7, "\n") == nil)
+        #expect(edit(#"\> quote"#, caret: 8, "\n") == nil)
+    }
+
     @Test func templateExpansionRulesExpandSlashCommands() throws {
         let tableEdit = try #require(MarkdownTemplateExpansionRules.edit(
             for: "/table",
@@ -4080,21 +4284,42 @@ struct MarkdownEngineCoreTests {
             replacement: "[[Node]]",
             selectedRange: NSRange(location: 2, length: 4)
         ))
+        // The text after `|` is an alias, so a link no longer stores an id.
         #expect(try #require(MarkdownFormattingRules.applyWikiLink(
-            command: MarkdownWikiLinkEditCommand(displayName: "Renamed", id: "node-id"),
+            command: MarkdownWikiLinkEditCommand(displayName: "Renamed"),
             text: "[[Node]]",
             selectedRange: NSRange(location: 2, length: 4)
         )) == MarkdownTextEdit(
             range: NSRange(location: 0, length: 8),
-            replacement: "[[Renamed|node-id]]",
+            replacement: "[[Renamed]]",
             selectedRange: NSRange(location: 2, length: 7)
+        ))
+        // Retargeting a link keeps its alias.
+        #expect(try #require(MarkdownFormattingRules.applyWikiLink(
+            command: MarkdownWikiLinkEditCommand(displayName: "Renamed"),
+            text: "[[Node|alias]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 14),
+            replacement: "[[Renamed|alias]]",
+            selectedRange: NSRange(location: 2, length: 7)
+        ))
+        // Unwrapping keeps the text the reader saw: the alias when there is one.
+        #expect(try #require(MarkdownFormattingRules.applyWikiLink(
+            command: .remove,
+            text: "[[Node|alias]]",
+            selectedRange: NSRange(location: 2, length: 4)
+        )) == MarkdownTextEdit(
+            range: NSRange(location: 0, length: 14),
+            replacement: "alias",
+            selectedRange: NSRange(location: 0, length: 5)
         ))
         #expect(try #require(MarkdownFormattingRules.applyWikiLink(
             command: .remove,
-            text: "[[Node|node-id]]",
+            text: "[[Node]]",
             selectedRange: NSRange(location: 2, length: 4)
         )) == MarkdownTextEdit(
-            range: NSRange(location: 0, length: 16),
+            range: NSRange(location: 0, length: 8),
             replacement: "Node",
             selectedRange: NSRange(location: 0, length: 4)
         ))
@@ -4216,9 +4441,9 @@ struct MarkdownEngineCoreTests {
             selectedRange: NSRange(location: 0, length: 0)
         ) == .none)
         #expect(MarkdownFormattingRules.wikiLinkSelectionState(
-            text: "[[Node|node-id]]",
+            text: "[[Node|alias]]",
             selectedRange: NSRange(location: 2, length: 4)
-        ) == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: "node-id"))
+        ) == MarkdownWikiLinkSelectionState(isWikiLink: true, displayName: "Node", id: nil))
         #expect(MarkdownFormattingRules.wikiLinkSelectionState(
             text: "plain",
             selectedRange: NSRange(location: 0, length: 0)

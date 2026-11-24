@@ -498,6 +498,8 @@ public enum MarkdownElementOverlayCoordinator {
             return "htmlInline.\(tagName)"
         case .htmlEntity:
             return "htmlEntity"
+        case .escapedCharacter:
+            return "escapedCharacter"
         case .htmlMedia(let kind):
             return "htmlMedia.\(kind.rawValue)"
         case .emojiShortcode:

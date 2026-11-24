@@ -53,8 +53,8 @@ public extension MarkdownMarkupNode {
             return nsText.substring(with: contentRange)
         } ?? ""
 
-        if let inlineDestination = Self.markdownInlineLinkDestination(fromRawLink: raw) {
-            return inlineDestination
+        if let rawDestination = inlineDestination(in: sourceText) {
+            return Self.markdownDestinationAndTitle(from: rawDestination, unescaping: true)?.source
         }
 
         if raw.hasPrefix("<"),
@@ -82,6 +82,34 @@ public extension MarkdownMarkupNode {
             return nil
         }
         return Self.decodedHTMLEntity((sourceText as NSString).substring(with: range))
+    }
+
+    /// For `[[target|alias]]`: the alias after the `|`, without the separator.
+    /// `nil` for a plain `[[target]]` link.
+    func wikiLinkAliasRange(in sourceText: String) -> NSRange? {
+        guard kind == .wikiLink,
+              let contentRange,
+              let closingMarker = markerRanges.last,
+              Self.isValid(contentRange, in: sourceText),
+              Self.isValid(closingMarker, in: sourceText) else {
+            return nil
+        }
+        let separatorLocation = NSMaxRange(contentRange)
+        guard closingMarker.location > separatorLocation,
+              (sourceText as NSString).character(at: separatorLocation) == 0x7C /* | */ else {
+            return nil
+        }
+        let aliasRange = NSRange(
+            location: separatorLocation + 1,
+            length: closingMarker.location - separatorLocation - 1
+        )
+        return aliasRange.length > 0 ? aliasRange : nil
+    }
+
+    /// What a wiki link shows when it is rendered: the alias, or the target when
+    /// there is no alias.
+    func wikiLinkLabelRange(in sourceText: String) -> NSRange? {
+        wikiLinkAliasRange(in: sourceText) ?? contentRange
     }
 
     func emojiShortcode(in sourceText: String) -> String? {
@@ -126,15 +154,8 @@ public extension MarkdownMarkupNode {
 
         let altText = nsText.substring(with: contentRange)
 
-        let inlineRange = (raw as NSString).range(of: #"\]\("#, options: .regularExpression)
-        if inlineRange.location != NSNotFound {
-            let destinationStart = inlineRange.location + inlineRange.length
-            let destinationLength = (raw as NSString).length - destinationStart - 1
-            guard destinationLength >= 0 else { return nil }
-            let rawDestination = (raw as NSString).substring(
-                with: NSRange(location: destinationStart, length: destinationLength)
-            )
-            guard let destination = Self.markdownDestinationAndTitle(from: rawDestination) else { return nil }
+        if let rawDestination = inlineDestination(in: sourceText),
+           let destination = Self.markdownDestinationAndTitle(from: rawDestination, unescaping: true) {
             return MarkdownImageRequest(
                 altText: altText,
                 source: destination.source,
@@ -272,19 +293,6 @@ public extension MarkdownMarkupNode {
         return nil
     }
 
-    private static func markdownInlineLinkDestination(fromRawLink raw: String) -> String? {
-        let rawText = raw as NSString
-        let inlineRange = rawText.range(of: #"\]\("#, options: .regularExpression)
-        guard inlineRange.location != NSNotFound, raw.hasSuffix(")") else { return nil }
-        let destinationStart = inlineRange.location + inlineRange.length
-        let destinationLength = rawText.length - destinationStart - 1
-        guard destinationLength >= 0 else { return nil }
-        let rawDestination = rawText.substring(
-            with: NSRange(location: destinationStart, length: destinationLength)
-        )
-        return markdownDestinationAndTitle(from: rawDestination)?.source
-    }
-
     private static func markdownLinkReferenceID(fromRawLink raw: String, displayText: String) -> String? {
         guard raw.hasPrefix("["),
               raw.hasSuffix("]") else {
@@ -320,7 +328,33 @@ public extension MarkdownMarkupNode {
         if hasURLScheme(trimmed) {
             return URL(string: trimmed)
         }
-        return URL(string: "https://\(trimmed)")
+        if trimmed.hasPrefix("//") {
+            return URL(string: "https:\(trimmed)")
+        }
+        // `example.com` is a web address without its scheme. Anything else without one,
+        // `./Page.md` or `notes/Page.md`, is a document the host resolves against the
+        // current one, so it keeps a relative URL.
+        if isBareWebAddress(trimmed) {
+            return URL(string: "https://\(trimmed)")
+        }
+        var allowed = CharacterSet.urlQueryAllowed
+        // Existing escapes such as `%20` are kept as they are.
+        allowed.insert(charactersIn: "#[]%")
+        if let url = URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed) {
+            return url
+        }
+        // A lone `%` is the only thing left that a URL cannot hold.
+        allowed.remove(charactersIn: "%")
+        return URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed)
+    }
+
+    private static func isBareWebAddress(_ source: String) -> Bool {
+        let authority = source.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        let host = authority.split(separator: ":", maxSplits: 1).first ?? ""
+        guard let dot = host.lastIndex(of: "."), dot != host.startIndex else { return false }
+        let topLabel = host[host.index(after: dot)...]
+        guard topLabel.allSatisfy(\.isLetter), topLabel.count >= 2 else { return false }
+        return !["md", "markdown", "txt"].contains(topLabel.lowercased())
     }
 
     private static func hasURLScheme(_ source: String) -> Bool {
@@ -337,7 +371,40 @@ public extension MarkdownMarkupNode {
         ) != nil
     }
 
-    private static func markdownDestinationAndTitle(from raw: String) -> (source: String, title: String?)? {
+    /// The destination of an inline link or image node, `[text](destination)`: the
+    /// text between its `(` and `)` markers. The first `](` would be the wrong place
+    /// when link text holds an image or another `](`.
+    private func inlineDestination(in sourceText: String) -> String? {
+        let nsText = sourceText as NSString
+        let parentheses = markerRanges.filter { range in
+            range.length == 1
+                && Self.isValid(range, in: sourceText)
+                && [0x28 /* ( */, 0x29 /* ) */].contains(nsText.character(at: range.location))
+        }
+        if parentheses.count == 2,
+           nsText.character(at: parentheses[0].location) == 0x28 /* ( */,
+           nsText.character(at: parentheses[1].location) == 0x29 /* ) */ {
+            return nsText.substring(with: NSRange(
+                location: NSMaxRange(parentheses[0]),
+                length: parentheses[1].location - NSMaxRange(parentheses[0])
+            ))
+        }
+        // Nodes without marker ranges: the first `](` ends the link text.
+        let rawText = nsText.substring(with: range) as NSString
+        let inlineRange = rawText.range(of: #"\]\("#, options: .regularExpression)
+        guard inlineRange.location != NSNotFound, rawText.hasSuffix(")") else { return nil }
+        let destinationStart = inlineRange.location + inlineRange.length
+        let destinationLength = rawText.length - destinationStart - 1
+        guard destinationLength >= 0 else { return nil }
+        return rawText.substring(with: NSRange(location: destinationStart, length: destinationLength))
+    }
+
+    /// `unescaping` resolves the backslash escapes of an inline destination and
+    /// title: `[a](u\(x\))` targets `u(x)`. Reference definitions keep them as written.
+    private static func markdownDestinationAndTitle(
+        from raw: String,
+        unescaping: Bool = false
+    ) -> (source: String, title: String?)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -358,8 +425,25 @@ public extension MarkdownMarkupNode {
         }
 
         let title = markdownOptionalTitle(from: remainder)
-        return source.isEmpty ? nil : (source, title)
+        guard !source.isEmpty else { return nil }
+        guard unescaping else { return (source, title) }
+        return (unescapingBackslashes(in: source), title.map { unescapingBackslashes(in: $0) })
     }
+
+    /// `\` before ASCII punctuation makes the punctuation literal.
+    private static func unescapingBackslashes(in source: String) -> String {
+        guard source.contains("\\") else { return source }
+        return escapedPunctuationRegex.stringByReplacingMatches(
+            in: source,
+            options: [],
+            range: NSRange(location: 0, length: (source as NSString).length),
+            withTemplate: "$1"
+        )
+    }
+
+    private static let escapedPunctuationRegex = try! NSRegularExpression(
+        pattern: ##"\\([!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])"##
+    )
 
     private static func markdownOptionalTitle(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

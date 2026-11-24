@@ -119,6 +119,9 @@ enum MarkdownTokenCompatibility {
             return .htmlInline
         case .htmlEntity:
             return .htmlEntity
+        case .escapedCharacter:
+            // An escaped character is literal text, not a token of its own.
+            return nil
         case .emojiShortcode:
             return .emojiShortcode
         case .footnoteDefinition:

@@ -73,6 +73,17 @@ public enum MarkdownTypingRules {
             return blockBoundaryEdit
         }
 
+        // A backslash makes the next character literal: `\[`, `\(` and `\{` are not
+        // pairs to close.
+        if isEscapedInsertion(in: nsText, location: insertionLocation) {
+            switch replacement {
+            case "[", "(", "{":
+                return nil
+            default:
+                break
+            }
+        }
+
         if replacement == ">" && safeRange.length == 0 && !isInCodeBlock {
             return arrowReplacementEdit(in: nsText, insertionLocation: insertionLocation)
         }
@@ -369,10 +380,25 @@ public enum MarkdownTypingRules {
         return activeFence != nil
     }
 
+    /// Whether the character at `location` is escaped by the backslash before it.
+    /// A backslash that is itself escaped (`\\[`) escapes nothing.
+    private static func isEscapedInsertion(in text: NSString, location: Int) -> Bool {
+        guard location > 0, location <= text.length else { return false }
+        var backslashes = 0
+        var index = location - 1
+        while index >= 0, text.character(at: index) == 0x5C /* backslash */ {
+            backslashes += 1
+            index -= 1
+        }
+        return backslashes % 2 == 1
+    }
+
     private static func arrowReplacementEdit(in text: NSString, insertionLocation: Int) -> MarkdownTextEdit? {
         guard insertionLocation > 0 else { return nil }
         let previousCharRange = NSRange(location: insertionLocation - 1, length: 1)
         guard text.substring(with: previousCharRange) == "-" else { return nil }
+        // `\-` is a literal hyphen, not half of an arrow.
+        guard !isEscapedInsertion(in: text, location: insertionLocation - 1) else { return nil }
         return MarkdownTextEdit(
             range: previousCharRange,
             replacement: "→",

@@ -62,9 +62,9 @@ struct MarkdownElementCase: Equatable {
             identifier: "wikiLink",
             title: "Wiki Link",
             kind: "wikiLink",
-            source: "[[Lifecycle Wiki|lifecycle-wiki]]",
+            source: "[[lifecycle-wiki|Lifecycle Wiki]]",
             renderedProbe: "Lifecycle Wiki",
-            sourceProbe: "[[Lifecycle Wiki|lifecycle-wiki]]"
+            sourceProbe: "[[lifecycle-wiki|Lifecycle Wiki]]"
         ),
         MarkdownElementCase(
             identifier: "inlineCode",

@@ -470,6 +470,8 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
             appendLatex(for: node, isBlock: true)
         case .latexInline:
             appendLatex(for: node, isBlock: false)
+        case .escapedCharacter:
+            appendMutedMarkers(for: node)
         default:
             break
         }
@@ -479,7 +481,12 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
         if case .inlineCode = node.kind {
             return false
         }
-        return suppressedInlineRanges.contains { NSIntersectionRange($0, node.range).length > 0 }
+        let contentRange = node.contentRange ?? node.range
+        return suppressedInlineRanges.contains { codeRange in
+            guard NSIntersectionRange(codeRange, node.range).length > 0 else { return false }
+            // A code span may sit inside link text: the link around it is still a link.
+            return codeRange.location < contentRange.location || NSMaxRange(codeRange) > NSMaxRange(contentRange)
+        }
     }
 
     private mutating func appendCodeBlock(for node: MarkdownMarkupNode) {
@@ -642,12 +649,15 @@ private struct MarkdownMarkupStyleCollector: MarkdownMarkupVisitor {
 
     private mutating func appendWikiLink(for node: MarkdownMarkupNode) {
         guard let contentRange = node.contentRange else { return }
-        let nodeName = nsText.substring(with: contentRange)
-        let resolution = wikiLinkResolver?.resolve(displayName: nodeName, range: contentRange)
-        let linkID = wikiLinkIDProvider(node.range) ?? resolution?.id
+        let target = nsText.substring(with: contentRange)
+        let resolution = wikiLinkResolver?.resolve(displayName: target, range: contentRange)
+        // A wiki link is identified by its target: the id a resolver hands out for it,
+        // or otherwise the target text itself. `[[target|alias]]` stores no hidden id.
+        let linkID = wikiLinkIDProvider(node.range) ?? resolution?.id ?? target
         plan.append(StyledRangePlan(range: node.range, styles: [.spellingSuppressed]))
+        // The alias is what a rendered `[[target|alias]]` shows, so it carries the link style.
         plan.append(StyledRangePlan(
-            range: contentRange,
+            range: node.wikiLinkLabelRange(in: sourceText) ?? contentRange,
             styles: [.wikiLink(id: linkID, exists: resolution?.exists ?? false, active: isActive(node))]
         ))
         appendMutedMarkersWithoutHiddenFont(for: node)

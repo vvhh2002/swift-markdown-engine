@@ -48,7 +48,7 @@ final class MarkdownEngineDemoIOSUITests: XCTestCase {
         EditStateCase(identifier: "italic", title: "Italic", renderedProbe: "Lifecycle italic", sourceProbe: "*Lifecycle italic*", hiddenSourceProbe: "*"),
         EditStateCase(identifier: "strikethrough", title: "Strikethrough", renderedProbe: "Lifecycle strikethrough", sourceProbe: "~~Lifecycle strikethrough~~", hiddenSourceProbe: "~~"),
         EditStateCase(identifier: "link", title: "Link", renderedProbe: "Lifecycle link", sourceProbe: "[Lifecycle link](https://example.com/lifecycle)", hiddenSourceProbe: "https://example.com/lifecycle"),
-        EditStateCase(identifier: "wikiLink", title: "Wiki Link", renderedProbe: "Lifecycle Wiki", sourceProbe: "[[Lifecycle Wiki|lifecycle-wiki]]", hiddenSourceProbe: "[["),
+        EditStateCase(identifier: "wikiLink", title: "Wiki Link", renderedProbe: "Lifecycle Wiki", sourceProbe: "[[lifecycle-wiki|Lifecycle Wiki]]", hiddenSourceProbe: "[["),
         EditStateCase(identifier: "inlineCode", title: "Inline Code", renderedProbe: "lifecycleCode()", sourceProbe: "`lifecycleCode()`", hiddenSourceProbe: "`"),
         EditStateCase(identifier: "codeBlock", title: "Code Block", renderedProbe: "let lifecycle", sourceProbe: "```swift", hiddenSourceProbe: "```swift", activationOffsets: [CGVector(dx: 0.28, dy: 0.16), CGVector(dx: 0.45, dy: 0.20)]),
         EditStateCase(identifier: "blockquote", title: "Blockquote", renderedProbe: "Lifecycle blockquote", sourceProbe: "> Lifecycle blockquote", hiddenSourceProbe: "> Lifecycle blockquote"),
