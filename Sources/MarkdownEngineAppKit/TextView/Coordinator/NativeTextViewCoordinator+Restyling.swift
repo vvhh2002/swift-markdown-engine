@@ -1538,55 +1538,14 @@ extension NativeTextViewCoordinator {
         activeTokenIndices: Set<Int>
     ) -> NSRange {
         guard configuration.editingMode == .wysiwyg else { return sourceSelection }
-        if sourceSelection.length > 0 {
-            return expandedWYSIWYGSourceRevealRangeSelection(
-                sourceSelection,
-                markup: markup,
-                activeTokenIndices: activeTokenIndices
-            )
-        }
-
-        let matchingNodes = markup.descendants(includingSelf: true).filter { node in
-            guard let tokenIndex = node.tokenIndex,
-                  activeTokenIndices.contains(tokenIndex),
-                  node.isSourceRevealWhenActive else {
-                return false
-            }
-
-            return sourceSelection.location >= node.range.location
-                && sourceSelection.location <= NSMaxRange(node.range) + 1
-        }
-
-        guard let node = matchingNodes.min(by: { $0.range.length < $1.range.length }) else {
-            return sourceSelection
-        }
-
-        let isBoundarySelection = sourceSelection.location <= node.range.location
-            || sourceSelection.location >= NSMaxRange(node.range)
-        guard isBoundarySelection else {
-            return sourceSelection
-        }
-
-        guard node.isSourceRevealInlineWhenActive || sourceRevealSelectionUsesContentRange(node.kind) else {
-            return sourceSelection
-        }
-
-        if sourceSelection.length == 0,
-           sourceSelection.location >= NSMaxRange(node.range) {
-            if node.kind == .wikiLink,
-               let contentRange = node.contentRange {
-                return NSRange(location: NSMaxRange(contentRange), length: 0)
-            }
-            return NSRange(location: NSMaxRange(node.range), length: 0)
-        }
-        if sourceSelection.length == 0,
-           sourceSelection.location <= node.range.location {
-            return NSRange(location: node.range.location, length: 0)
-        }
-
-        return NSRange(
-            location: preferredSourceRevealCaretLocation(in: node, fallback: sourceSelection.location),
-            length: 0
+        // A collapsed caret keeps the source position it was given. The edges of
+        // a revealed node are ordinary positions in its source text, and pulling
+        // a caret back onto them undoes the move that has just crossed one.
+        guard sourceSelection.length > 0 else { return sourceSelection }
+        return expandedWYSIWYGSourceRevealRangeSelection(
+            sourceSelection,
+            markup: markup,
+            activeTokenIndices: activeTokenIndices
         )
     }
 
@@ -1621,25 +1580,6 @@ extension NativeTextViewCoordinator {
             return sourceSelection
         }
         return NSRange(location: lower, length: max(0, upper - lower))
-    }
-
-    private func preferredSourceRevealCaretLocation(in node: MarkdownMarkupNode, fallback: Int) -> Int {
-        if let contentRange = node.contentRange, contentRange.length > 0 {
-            return contentRange.location
-        }
-
-        let lower = node.range.location
-        let upper = max(lower, NSMaxRange(node.range) - 1)
-        return min(max(max(lower, fallback), lower + 1), upper)
-    }
-
-    private func sourceRevealSelectionUsesContentRange(_ kind: MarkdownMarkupKind) -> Bool {
-        switch kind {
-        case .codeBlock, .mermaidBlock:
-            return true
-        default:
-            return false
-        }
     }
 
     @discardableResult

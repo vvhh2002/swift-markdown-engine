@@ -6747,6 +6747,192 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitWysiwygTableCellVerticalArrowsCrossWrappedCellLinesBeforeChangingRow() throws {
+        var storageText = """
+        | Name | Note |
+        | :--- | --- |
+        | short | n1 |
+        | a longer cell that wraps inside its column | n2 |
+        | tail | n3 |
+        """
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let source = storageText as NSString
+        let wrappedCellRange = source.range(of: "a longer cell that wraps inside its column")
+        let aboveCellRange = source.range(of: "short")
+        let belowCellRange = source.range(of: "tail")
+        try #require(wrappedCellRange.location != NSNotFound)
+        try #require(aboveCellRange.location != NSNotFound)
+        try #require(belowCellRange.location != NSNotFound)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [wrappedCellRange]
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: state,
+            coordinator: coordinator
+        )
+        func selectSourceLocation(_ location: Int) {
+            let displaySelection = state.displayRange(forStorageRange: NSRange(location: location, length: 0))
+            fixture.textView.setSelectedRange(displaySelection)
+            coordinator.syncEditorSession(
+                storageText: storageText,
+                displayState: state,
+                displaySelection: displaySelection
+            )
+        }
+        func move(_ command: Selector) -> Int {
+            _ = coordinator.textView(fixture.textView, doCommandBy: command)
+            return coordinator.editorSession.state.selection.storageRange.location
+        }
+
+        let cellFrame = try #require(coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView)
+            .flatMap(\.rowFrames)
+            .flatMap(\.cellFrames)
+            .first { $0.cell.sourceRange == wrappedCellRange })
+        let lines = cellFrame.cell.lineFragments
+        try #require(lines.count >= 2)
+        let secondLineStart = try #require(RenderedTableLayout.sourceLocation(
+            forContentOffset: lines[1].characterRange.location,
+            in: cellFrame.cell,
+            sourceText: storageText
+        ))
+
+        // Down from the first line of the wrapped cell stays inside that cell,
+        // on its next line, instead of jumping to the row below.
+        selectSourceLocation(wrappedCellRange.location)
+        let afterFirstDown = move(#selector(NSResponder.moveDown(_:)))
+        #expect(afterFirstDown >= secondLineStart)
+        #expect(afterFirstDown < NSMaxRange(wrappedCellRange))
+        #expect(coordinator.displayState?.sourceRevealRanges == [wrappedCellRange])
+        #expect(coordinator.wysiwygInteractionState.description.contains("tableCellEditing"))
+
+        // Only once the caret is on the cell's last line does it change row.
+        var location = afterFirstDown
+        var steps = 0
+        while location < NSMaxRange(wrappedCellRange), steps <= lines.count {
+            location = move(#selector(NSResponder.moveDown(_:)))
+            steps += 1
+        }
+        #expect(location == belowCellRange.location)
+        #expect(coordinator.displayState?.sourceRevealRanges == [belowCellRange])
+
+        // Up from the row below comes back into the cell and crosses its lines
+        // one at a time before leaving it for the row above.
+        let afterUp = move(#selector(NSResponder.moveUp(_:)))
+        #expect(afterUp >= secondLineStart)
+        #expect(afterUp < NSMaxRange(wrappedCellRange))
+        var upLocation = afterUp
+        var upSteps = 0
+        while upLocation >= secondLineStart, upSteps <= lines.count {
+            upLocation = move(#selector(NSResponder.moveUp(_:)))
+            upSteps += 1
+        }
+        #expect(upLocation >= wrappedCellRange.location)
+        #expect(move(#selector(NSResponder.moveUp(_:))) == aboveCellRange.location)
+    }
+
+    @MainActor
+    @Test func appKitWysiwygRightArrowLeavingRevealedInlineSpanAdvancesOneSourceCharacter() throws {
+        var storageText = "Before.\n\nStart **bold** mid end.\n\nAfter."
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let source = storageText as NSString
+        let boldRange = source.range(of: "**bold**")
+        try #require(boldRange.location != NSNotFound)
+        let boldEnd = NSMaxRange(boldRange)
+        let state = MarkdownDisplayService.makeDisplayState(
+            from: storageText,
+            mode: .wysiwyg,
+            sourceRevealRanges: [boldRange]
+        )
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let initialSelection = state.displayRange(forStorageRange: NSRange(location: boldEnd, length: 0))
+        textView.setSelectedRange(initialSelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialSelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveRight(_:)))
+        // The text view reports the selection change that the move made.
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(handled)
+        let finalState = try #require(coordinator.displayState)
+        let sourceSelection = finalState.storageRange(forDisplayRange: textView.selectedRange())
+        #expect(sourceSelection == NSRange(location: boldEnd + 1, length: 0))
+        #expect(textView.selectedRange() == finalState.displayRange(forStorageRange: sourceSelection))
+    }
+
+    @MainActor
+    @Test func appKitWysiwygLeftArrowEnteringCollapsedWikiLinkStopsAfterClosingBrackets() throws {
+        var storageText = "Before.\n\nSee [[wiki target|Alias]] now.\n\nAfter."
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { storageText }, set: { storageText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        let source = storageText as NSString
+        let wikiRange = source.range(of: "[[wiki target|Alias]]")
+        try #require(wikiRange.location != NSNotFound)
+        let wikiEnd = NSMaxRange(wikiRange)
+        let state = MarkdownDisplayService.makeDisplayState(from: storageText, mode: .wysiwyg)
+        coordinator.displayState = state
+        coordinator.lastSyncedText = storageText
+        let textView = NSTextView()
+        textView.string = state.display
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        let initialSelection = state.displayRange(forStorageRange: NSRange(location: wikiEnd + 1, length: 0))
+        textView.setSelectedRange(initialSelection)
+        coordinator.syncEditorSession(
+            storageText: storageText,
+            displayState: state,
+            displaySelection: initialSelection
+        )
+
+        let handled = coordinator.textView(textView, doCommandBy: #selector(NSResponder.moveLeft(_:)))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+
+        #expect(handled)
+        let finalState = try #require(coordinator.displayState)
+        let sourceSelection = finalState.storageRange(forDisplayRange: textView.selectedRange())
+        #expect(sourceSelection == NSRange(location: wikiEnd, length: 0))
+        #expect(textView.string.contains("[[wiki target|Alias]]"))
+    }
+
+    @MainActor
     @Test func appKitWysiwygTableCellMoveUpUsesRenderedLayoutForSameColumn() throws {
         var storageText = """
         | Name | Value |

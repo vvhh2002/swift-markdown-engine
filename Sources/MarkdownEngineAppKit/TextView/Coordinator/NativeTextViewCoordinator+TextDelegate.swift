@@ -3537,23 +3537,34 @@ extension NativeTextViewCoordinator {
                   forSourceLocation: sourceSelection.location,
                   in: currentFrame.cell,
                   sourceText: currentState.storage
-              ),
-              renderedTableCellVerticalNavigationIsAtBoundary(
-                  direction,
-                  contentOffset: currentContentOffset,
-                  in: currentFrame
               ) else {
             return false
         }
 
-        let targetCell = renderedTableVerticalNavigationTargetCell(
+        let targetSelection: NSRange
+        var targetDebug = "none"
+        if !renderedTableCellVerticalNavigationIsAtBoundary(
+            direction,
+            contentOffset: currentContentOffset,
+            in: currentFrame
+        ) {
+            // The cell wraps onto several lines of its own. Those are crossed
+            // first, keeping the column the way the row change below does.
+            guard let lineSelection = renderedTableCellLineNavigationSelection(
+                fromContentOffset: currentContentOffset,
+                in: currentFrame,
+                sourceText: currentState.storage,
+                direction: direction
+            ) else {
+                return false
+            }
+            targetSelection = lineSelection
+            targetDebug = "sameCellLine"
+        } else if let targetCell = renderedTableVerticalNavigationTargetCell(
             from: currentCell,
             in: cells,
             direction: direction
-        )
-        let targetSelection: NSRange
-        var targetDebug = "none"
-        if let targetCell {
+        ) {
             targetSelection = renderedTableVerticalNavigationSelection(
                 fromContentOffset: currentContentOffset,
                 currentFrame: currentFrame,
@@ -3619,6 +3630,52 @@ extension NativeTextViewCoordinator {
         case .down:
             return lineIndex == fragments.index(before: fragments.endIndex)
         }
+    }
+
+    private func renderedTableCellLineNavigationSelection(
+        fromContentOffset currentContentOffset: Int,
+        in cellFrame: RenderedTableLayout.CellFrame,
+        sourceText: String,
+        direction: WYSIWYGTableCellVerticalNavigationDirection
+    ) -> NSRange? {
+        let fragments = cellFrame.cell.lineFragments
+        let clampedOffset = min(max(0, currentContentOffset), cellFrame.cell.content.length)
+        let currentIndex = fragments.lastIndex {
+            clampedOffset >= $0.characterRange.location && clampedOffset <= $0.maxCharacterLocation
+        } ?? fragments.indices.last
+        guard let currentIndex,
+              fragments.indices.contains(currentIndex),
+              let currentCaretRect = RenderedTableLayout.caretRect(
+                  forContentOffset: currentContentOffset,
+                  in: cellFrame
+              ) else {
+            return nil
+        }
+        let targetIndex = direction == .up
+            ? fragments.index(before: currentIndex)
+            : fragments.index(after: currentIndex)
+        guard fragments.indices.contains(targetIndex) else { return nil }
+        let targetContentOffset = RenderedTableLayout.characterOffset(
+            in: cellFrame,
+            at: CGPoint(
+                x: currentCaretRect.minX,
+                y: cellFrame.drawRect.minY + fragments[targetIndex].lineRect.midY
+            )
+        )
+        guard let targetSourceLocation = RenderedTableLayout.sourceLocation(
+            forContentOffset: targetContentOffset,
+            in: cellFrame.cell,
+            sourceText: sourceText
+        ) else {
+            return nil
+        }
+        guard let cellSourceRange = cellFrame.cell.sourceRange else {
+            return NSRange(location: targetSourceLocation, length: 0)
+        }
+        return NSRange(
+            location: min(max(cellSourceRange.location, targetSourceLocation), NSMaxRange(cellSourceRange)),
+            length: 0
+        )
     }
 
     private func renderedTableVerticalNavigationTargetCell(
