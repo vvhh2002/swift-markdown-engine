@@ -2722,7 +2722,9 @@ extension NativeTextViewCoordinator {
             inputOutcome = "sourceNormalize"
             return false
         }
+        var affectedCharRange = affectedCharRange
         if configuration.editingMode == .wysiwyg {
+            let pending = pendingPlainTypingBatch
             if tryApplyPlainTypingFastPath(
                 textView: textView,
                 affectedDisplayRange: affectedCharRange,
@@ -2734,6 +2736,9 @@ extension NativeTextViewCoordinator {
                 return false
             }
             markInputPhase("plainTypingFastPathCheck")
+            if let pending {
+                affectedCharRange = pending.remappedDisplayRange(affectedCharRange, afterFlush: displayState)
+            }
             synchronizeVisibleSourceRevealTextIfNeeded(
                 textView,
                 touchedDisplayRange: affectedCharRange
@@ -2809,7 +2814,8 @@ extension NativeTextViewCoordinator {
                     affectedRange: storageRange,
                     replacement: replacement,
                     configuration: configuration.coreConfiguration,
-                    horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+                    horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView),
+                    markup: parsed.markup
                 )
                 markInputPhase("typingRules")
             } else {
@@ -2862,7 +2868,8 @@ extension NativeTextViewCoordinator {
                 affectedRange: affectedCharRange,
                 replacement: sourceReplacement,
                 configuration: configuration.coreConfiguration,
-                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+                horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView),
+                markup: parsed.markup
             )
             : MarkdownTypingRules.blockBoundaryEdit(
                 for: sourceText,
@@ -3364,7 +3371,8 @@ extension NativeTextViewCoordinator {
             affectedRange: sourceSelection,
             replacement: "\n",
             configuration: configuration.coreConfiguration,
-            horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView)
+            horizontalRuleFillColumnCount: horizontalRuleFillColumnCount(for: textView),
+            markup: parsedDocument(for: sourceText).markup
         ) else {
             return false
         }
@@ -4152,6 +4160,7 @@ extension NativeTextViewCoordinator {
     }
 
     public func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
         let currentEvent = NSApplication.shared.currentEvent
         recordKeyboardCommand(commandSelector, event: currentEvent)
         if currentEvent?.type == .keyDown {
@@ -4550,7 +4559,7 @@ extension NativeTextViewCoordinator {
             displayState: currentDisplayState,
             displaySelection: tv.selectedRange()
         )
-        let selectionContext = editorSession.viewSnapshot.selectionContext
+        let selectionContext = editorSession.selectionContext
         postSelectionStates(selectionContext)
     }
 

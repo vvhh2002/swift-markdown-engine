@@ -453,6 +453,9 @@ extension NativeTextViewWrapper.Coordinator {
         userInfo: [AnyHashable: Any]? = nil
     ) -> Bool {
         guard let tv = textView else { return false }
+        if pendingPlainTypingBatch != nil {
+            flushPendingPlainTypingBatch(reason: "tableCommand", textView: tv)
+        }
         selectionEntryOrigin = .explicitCommand
         if command == .showSource {
             return activateWYSIWYGTableSourceForEditing(in: tv)
@@ -522,6 +525,10 @@ extension NativeTextViewWrapper.Coordinator {
               let displayState else {
             return (fallbackText, fallbackSelection)
         }
+        if let batch = pendingPlainTypingBatch, batch.currentDisplayText == fallbackText,
+           let range = batch.storageRange(forPendingDisplayRange: fallbackSelection) {
+            return (batch.currentSourceText, range)
+        }
         return (
             displayState.storage,
             displayState.storageRange(forDisplayRange: fallbackSelection)
@@ -538,7 +545,7 @@ extension NativeTextViewWrapper.Coordinator {
         )
         if editorSession.state.sourceText == source.text,
            editorSession.state.selection.storageRange == source.selection {
-            return editorSession.viewSnapshot.selectionContext
+            return editorSession.selectionContext
         }
 
         let displaySelection = configuration.editingMode == .wysiwyg && displayState != nil
@@ -560,6 +567,9 @@ extension NativeTextViewWrapper.Coordinator {
         to textView: NSTextView,
         actionName: String? = nil
     ) -> Bool {
+        if pendingPlainTypingBatch != nil {
+            flushPendingPlainTypingBatch(reason: "formatting", textView: textView)
+        }
         guard configuration.editingMode == .wysiwyg,
               let currentState = displayState,
               currentState.mode == .wysiwyg else {

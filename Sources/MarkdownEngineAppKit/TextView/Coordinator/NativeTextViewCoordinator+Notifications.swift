@@ -84,6 +84,9 @@ extension NativeTextViewCoordinator {
               !insertedText.isEmpty else {
             return
         }
+        if pendingPlainTypingBatch != nil {
+            flushPendingPlainTypingBatch(reason: "insertTextRequest", textView: tv)
+        }
         let displayTextLength = (tv.string as NSString).length
         let selection = safeRange(tv.selectedRange(), inLength: displayTextLength)
         markdownEditorLogger.debug(
@@ -134,21 +137,24 @@ extension NativeTextViewCoordinator {
         postInsertTextCompletion(applied: applied, insertedText: insertedText, textView: tv)
     }
 
+    private func commandDisplayRange(_ range: NSRange, notification: Notification, in textView: NSTextView) -> NSRange {
+        guard configuration.editingMode == .wysiwyg else { return range }
+        if notification.userInfo?["coordinateSpace"] as? String == "storage" {
+            if pendingPlainTypingBatch != nil {
+                flushPendingPlainTypingBatch(reason: "storageRangeRequest", textView: textView)
+            }
+            return displayState?.displayRange(forStorageRange: range) ?? range
+        }
+        return flushAndRemapDisplayRange(range, in: textView, reason: "displayRangeRequest")
+    }
+
     @objc func handleSetSelectionNotification(_ notification: Notification) {
         guard let tv = textView,
               let requestedRange = notification.userInfo?["range"] as? NSRange else {
             return
         }
 
-        let displayRange: NSRange
-        if notification.userInfo?["coordinateSpace"] as? String == "storage",
-           configuration.editingMode == .wysiwyg,
-           let currentState = displayState,
-           currentState.mode == .wysiwyg {
-            displayRange = currentState.displayRange(forStorageRange: requestedRange)
-        } else {
-            displayRange = requestedRange
-        }
+        let displayRange = commandDisplayRange(requestedRange, notification: notification, in: tv)
 
         let selection = safeRange(displayRange, inLength: (tv.string as NSString).length)
         if notification.userInfo?["tableSelection"] as? Bool == true,
@@ -183,15 +189,7 @@ extension NativeTextViewCoordinator {
             return
         }
 
-        let displayRange: NSRange
-        if notification.userInfo?["coordinateSpace"] as? String == "storage",
-           configuration.editingMode == .wysiwyg,
-           let currentState = displayState,
-           currentState.mode == .wysiwyg {
-            displayRange = currentState.displayRange(forStorageRange: requestedRange)
-        } else {
-            displayRange = requestedRange
-        }
+        let displayRange = commandDisplayRange(requestedRange, notification: notification, in: tv)
 
         let revealRange = safeRange(displayRange, inLength: (tv.string as NSString).length)
         let applied: Bool
@@ -255,7 +253,6 @@ extension NativeTextViewCoordinator {
                 markedText: markedText,
                 replacementDisplayRange: replacementRange,
                 markedSelection: markedSelection,
-                textView: tv,
                 committing: true
             )
             if let commitStorageRange {
@@ -286,8 +283,7 @@ extension NativeTextViewCoordinator {
             updateEditorComposition(
                 markedText: markedText,
                 replacementDisplayRange: replacementRange,
-                markedSelection: markedSelection,
-                textView: tv
+                markedSelection: markedSelection
             )
             isProgrammaticEdit = true
             tv.setMarkedText(markedText, selectedRange: markedSelection, replacementRange: replacementRange)

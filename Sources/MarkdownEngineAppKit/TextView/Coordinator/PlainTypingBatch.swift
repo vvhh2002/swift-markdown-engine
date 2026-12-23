@@ -208,7 +208,24 @@ struct PendingPlainTypingBatch {
             )
         }
 
-        return nil
+        // A selection can straddle either edge of the newly inserted text.
+        // Map its endpoints separately; only the suffix has moved in the base.
+        let start = displayRange.location < insertedDisplayRange.location
+            ? baseDisplayState.storageLocation(forDisplayLocation: displayRange.location, edge: .start)
+            : originalSourceRange.location + displayRange.location - insertedDisplayRange.location
+        let end = NSMaxRange(displayRange) > NSMaxRange(insertedDisplayRange)
+            ? baseDisplayState.storageLocation(forDisplayLocation: NSMaxRange(displayRange) - displayDelta, edge: .end) + storageDelta
+            : originalSourceRange.location + NSMaxRange(displayRange) - insertedDisplayRange.location
+        guard end >= start else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    func remappedDisplayRange(_ range: NSRange, afterFlush state: MarkdownDisplayState?) -> NSRange {
+        guard let state, state.storage == currentSourceText, state.display != currentDisplayText,
+              let sourceRange = storageRange(forPendingDisplayRange: range) else {
+            return range
+        }
+        return state.displayRange(forStorageRange: sourceRange)
     }
 }
 
@@ -222,7 +239,7 @@ extension NativeTextViewCoordinator {
         let start = CFAbsoluteTimeGetCurrent()
         let diagnosticsActive = (textView as? NativeTextView)?.isSourcePasteDiagnosticsActive ?? false
         let traceLabel = inputTraceID.map(String.init) ?? "nil"
-        var appendedToExistingBatch = pendingPlainTypingBatch != nil
+        let appendedToExistingBatch = pendingPlainTypingBatch != nil
         func reject(
             _ reason: PlainTypingFastPathGuardReason,
             shouldFlushPending: Bool = false
@@ -255,25 +272,18 @@ extension NativeTextViewCoordinator {
         }
 
         if var pending = pendingPlainTypingBatch {
-            guard let pendingSourceRange = pending.storageRange(forPendingDisplayRange: affectedDisplayRange),
-                  plainTypingEditIsSemanticallyCheap(
-                    sourceRange: pendingSourceRange,
-                    displayRange: affectedDisplayRange,
-                    replacement: replacement,
-                    state: pending.baseDisplayState,
-                    requireSourceRevealContent: plainTypingRequiresSourceRevealContent(
-                        sourceRange: pendingSourceRange,
-                        displayRange: affectedDisplayRange,
-                        state: pending.baseDisplayState
-                    )
-                  ),
+            // Only the first edit touches the parsed document. Subsequent edits
+            // must stay inside the plain text inserted by this batch, whose
+            // offsets can already extend past the end of the base snapshot.
+            guard pending.baseEditorRevision == editorSession.state.revision,
+                  let pendingSourceRange = pending.storageRange(forPendingDisplayRange: affectedDisplayRange),
                   pending.canApply(
-                affectedDisplayRange: affectedDisplayRange,
-                affectedSourceRange: pendingSourceRange,
-                selectedDisplayRange: textView.selectedRange(),
-                replacement: replacement,
-                textViewString: textView.string
-            ) else {
+                    affectedDisplayRange: affectedDisplayRange,
+                    affectedSourceRange: pendingSourceRange,
+                    selectedDisplayRange: textView.selectedRange(),
+                    replacement: replacement,
+                    textViewString: textView.string
+                  ) else {
                 return reject(.appendMismatch, shouldFlushPending: true)
             }
             pending.apply(
@@ -290,7 +300,6 @@ extension NativeTextViewCoordinator {
                 pending: pending
             )
         } else {
-            appendedToExistingBatch = false
             guard let state = displayState else {
                 return reject(.missingDisplayState)
             }
@@ -375,7 +384,7 @@ extension NativeTextViewCoordinator {
             )
         }
 
-        if let pending = pendingPlainTypingBatch {
+        if !appendedToExistingBatch, let pending = pendingPlainTypingBatch {
             recordPlainTypingInteractionState(pending, textView: textView)
         }
         schedulePendingPlainTypingFlush(textView: textView)
@@ -389,6 +398,12 @@ extension NativeTextViewCoordinator {
             )
         }
         return true
+    }
+
+    func flushAndRemapDisplayRange(_ range: NSRange, in textView: NSTextView, reason: String) -> NSRange {
+        guard let batch = pendingPlainTypingBatch,
+              flushPendingPlainTypingBatch(reason: reason, textView: textView) else { return range }
+        return batch.remappedDisplayRange(range, afterFlush: displayState)
     }
 
     @discardableResult
@@ -406,15 +421,13 @@ extension NativeTextViewCoordinator {
             return false
         }
         let start = CFAbsoluteTimeGetCurrent()
-        let precomputeStart = CFAbsoluteTimeGetCurrent()
-        let precompute = precomputePlainTypingBatchFlush(batch)
-        let precomputeMS = (CFAbsoluteTimeGetCurrent() - precomputeStart) * 1_000
+        let parsed = MarkdownDocumentQuery.snapshot(for: batch.currentSourceText, configuration: configuration.coreConfiguration)
         return applyPlainTypingBatchFlush(
             batch,
-            precompute: precompute,
+            parsed: parsed,
             textView: textView,
             reason: reason,
-            precomputeMS: precomputeMS,
+            parseMS: (CFAbsoluteTimeGetCurrent() - start) * 1_000,
             scheduledAt: start
         )
     }
@@ -461,13 +474,14 @@ extension NativeTextViewCoordinator {
         textView: NSTextView
     ) {
         let parsed = MarkdownDocumentQuery.snapshot(for: editorSession.state.parsedDocument)
+        let anchor = NSRange(location: pending.originalSourceRange.location, length: 0)
         if let context = MarkdownTableEditingRules.context(
             in: parsed.document,
-            selectedRange: pending.selectedStorageRange
+            selectedRange: anchor
         ) {
             let cellRange = tableCellRange(
                 for: context,
-                sourceSelection: pending.selectedStorageRange,
+                sourceSelection: anchor,
                 sourceText: pending.baseSourceText,
                 parsed: parsed
             ) ?? context.tableRange
@@ -481,7 +495,7 @@ extension NativeTextViewCoordinator {
         }
 
         let targetRange = wysiwygEditingTargetRange(
-            sourceSelection: pending.selectedStorageRange,
+            sourceSelection: anchor,
             parsed: parsed,
             sourceText: pending.baseSourceText,
             reason: .plainTypingFastPath
@@ -547,14 +561,6 @@ extension NativeTextViewCoordinator {
             return true
         }
         return false
-    }
-
-    private func plainTypingRequiresSourceRevealContent(
-        sourceRange: NSRange,
-        displayRange: NSRange,
-        state: MarkdownDisplayState
-    ) -> Bool {
-        displayRangeTouchesActiveSourceReveal(displayRange, sourceRange: sourceRange, in: state)
     }
 
     private func plainTypingEditIsSemanticallyCheap(
@@ -672,15 +678,9 @@ extension NativeTextViewCoordinator {
             self.inputSelectionSettleDeadline = Date().addingTimeInterval(0.28)
             self.invalidateSelectionDerivedWork()
 
-            textView.textStorage?.replaceCharacters(in: affectedDisplayRange, with: replacement)
+            self.replacePlainTypingCharacters(in: textView, range: affectedDisplayRange, with: replacement)
             textView.setSelectedRangeIfNeeded(pending.selectedDisplayRange)
             textView.didChangeText()
-
-            let editedRange = NSRange(location: affectedDisplayRange.location, length: max(replacementLength, affectedDisplayRange.length))
-            let paragraphCandidates = self.paragraphRanges(in: textView.string as NSString, intersecting: editedRange)
-            for range in paragraphCandidates {
-                self.applyBaseSourceAttributes(to: textView, range: range)
-            }
             (textView as? NativeTextView)?.scheduleMinimalRevealSelectionInVisibleRect(reason: "plainTypingFastPath")
             textView.undoManager?.removeAllActions()
         }
@@ -688,6 +688,31 @@ extension NativeTextViewCoordinator {
             nativeTextView.preserveTypingScrollDuringMutation(reason: "plainTypingFastPath", mutation)
         } else {
             mutation()
+        }
+    }
+
+    private func replacePlainTypingCharacters(in textView: NSTextView, range: NSRange, with replacement: String) {
+        guard let storage = textView.textStorage else { return }
+        let display = storage.string as NSString
+        let newlines = CharacterSet.newlines as NSCharacterSet
+        let location = range.location
+        // NSTextStorage normally inherits the preceding run. At a paragraph
+        // start use this line's typography, never the previous line's metadata.
+        if !replacement.isEmpty, location == 0 || newlines.characterIsMember(display.character(at: location - 1)) {
+            if location < storage.length, !newlines.characterIsMember(display.character(at: location)),
+               storage.attribute(.attachment, at: location, effectiveRange: nil) == nil,
+               storage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor != .clear,
+               let font = storage.attribute(.font, at: location, effectiveRange: nil) as? NSFont, font.pointSize >= 1 {
+                var attributes: [NSAttributedString.Key: Any] = [.font: font]
+                attributes[.paragraphStyle] = storage.attribute(.paragraphStyle, at: location, effectiveRange: nil)
+                attributes[.foregroundColor] = storage.attribute(.foregroundColor, at: location, effectiveRange: nil)
+                storage.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: attributes))
+            } else {
+                storage.replaceCharacters(in: range, with: replacement)
+                applyBaseSourceAttributes(to: textView, range: NSRange(location: location, length: replacement.utf16.count))
+            }
+        } else {
+            storage.replaceCharacters(in: range, with: replacement)
         }
     }
 
@@ -710,11 +735,11 @@ extension NativeTextViewCoordinator {
                 self.pendingPlainTypingFlushWorkItem = nil
                 return
             }
+            let configuration = self.configuration.coreConfiguration
             DispatchQueue.global(qos: .utility).async { [weak self, weak textView] in
-                guard let self else { return }
-                let precomputeStart = CFAbsoluteTimeGetCurrent()
-                let precompute = self.precomputePlainTypingBatchFlush(batch)
-                let precomputeMS = (CFAbsoluteTimeGetCurrent() - precomputeStart) * 1_000
+                let parseStart = CFAbsoluteTimeGetCurrent()
+                let parsed = MarkdownDocumentQuery.snapshot(for: batch.currentSourceText, configuration: configuration)
+                let parseMS = (CFAbsoluteTimeGetCurrent() - parseStart) * 1_000
                 DispatchQueue.main.async { [weak self, weak textView] in
                     guard let self,
                           let textView,
@@ -724,10 +749,10 @@ extension NativeTextViewCoordinator {
                     }
                     _ = self.applyPlainTypingBatchFlush(
                         batch,
-                        precompute: precompute,
+                        parsed: parsed,
                         textView: textView,
                         reason: "idle",
-                        precomputeMS: precomputeMS,
+                        parseMS: parseMS,
                         scheduledAt: scheduledAt
                     )
                 }
@@ -742,12 +767,9 @@ extension NativeTextViewCoordinator {
     }
 
     private func precomputePlainTypingBatchFlush(
-        _ batch: PendingPlainTypingBatch
+        _ batch: PendingPlainTypingBatch,
+        parsed: MarkdownParsedDocumentSnapshot
     ) -> PlainTypingBatchFlushPrecompute {
-        let parsed = MarkdownDocumentQuery.snapshot(
-            for: batch.currentSourceText,
-            configuration: configuration.coreConfiguration
-        )
         let sourceLength = (batch.currentSourceText as NSString).length
         let selectionLocation = min(batch.selectedStorageRange.location, sourceLength)
         let safeSourceSelection = NSRange(
@@ -801,10 +823,10 @@ extension NativeTextViewCoordinator {
 
     private func applyPlainTypingBatchFlush(
         _ batch: PendingPlainTypingBatch,
-        precompute: PlainTypingBatchFlushPrecompute,
+        parsed: MarkdownParsedDocumentSnapshot,
         textView: NSTextView?,
         reason: String,
-        precomputeMS: Double,
+        parseMS: Double,
         scheduledAt: CFAbsoluteTime
     ) -> Bool {
         guard let current = pendingPlainTypingBatch,
@@ -820,6 +842,17 @@ extension NativeTextViewCoordinator {
             return false
         }
 
+        // The user can move the caret or extend the selection while the parse
+        // is in flight. Resolve the live selection before planning the reveal.
+        let planStart = CFAbsoluteTimeGetCurrent()
+        var batch = batch
+        if let selection = textView?.selectedRange(), selection != batch.selectedDisplayRange,
+           let storageSelection = batch.storageRange(forPendingDisplayRange: selection) {
+            batch.selectedDisplayRange = selection
+            batch.selectedStorageRange = storageSelection
+        }
+        let precompute = precomputePlainTypingBatchFlush(batch, parsed: parsed)
+        let precomputeMS = parseMS + (CFAbsoluteTimeGetCurrent() - planStart) * 1_000
         let applyStart = CFAbsoluteTimeGetCurrent()
         let result = editorSession.applyPrecomputedTextEdit(
             batch.coalescedEdit(),
@@ -832,7 +865,9 @@ extension NativeTextViewCoordinator {
         wikiLinkMetadata = result.state.displayState.wikiLinkMetadata
         activeTokenIndices = result.state.activeTokenIndices
         previousActiveTokenIndices = result.state.activeTokenIndices
-        text = result.state.sourceText
+        if text != result.state.sourceText {
+            text = result.state.sourceText
+        }
         lastSyncedText = result.state.sourceText
         transitionWYSIWYGInteractionState(
             sourceText: result.state.sourceText,

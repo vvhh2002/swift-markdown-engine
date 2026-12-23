@@ -237,15 +237,11 @@ extension NativeTextViewCoordinator {
         markedText: String,
         replacementDisplayRange: NSRange,
         markedSelection: NSRange,
-        textView: NSTextView,
         committing: Bool = false
     ) -> EditorTransactionResult {
-        let storageText = displayState?.storage ?? styleSourceText(for: textView.string)
-        let state = syncEditorSession(
-            storageText: storageText,
-            displayState: displayState,
-            displaySelection: replacementDisplayRange
-        )
+        // AppKit's string includes the preedit. Only the committed projection
+        // knows the original selection, even when it is longer than the preedit.
+        let state = editorSession.state
         let compositionSession = MarkdownInputCompositionSession(
             displayLength: (state.displayState.display as NSString).length,
             storageLength: (state.sourceText as NSString).length,
@@ -254,13 +250,17 @@ extension NativeTextViewCoordinator {
         var composition = compositionSession.editorCompositionState(
             markedText: markedText,
             replacementDisplayRange: replacementDisplayRange,
-            markedSelection: markedSelection,
+            markedSelection: markedSelection
         )
         composition.isCommitting = committing
+        if state.selection != composition.replacementSelection {
+            editorSession.replacePresentationState(selectedStorageRange: composition.replacementSelection.storageRange)
+        }
         return editorSession.dispatch(.updateComposition(composition))
     }
 
     func performCoreUndo(in textView: NSTextView) -> Bool {
+        flushPendingPlainTypingBatch(reason: "coreUndo", textView: textView)
         guard editorSession.canUndo else { return false }
         syncEditorSession(
             storageText: styleSourceText(for: textView.string),
@@ -272,6 +272,7 @@ extension NativeTextViewCoordinator {
     }
 
     func performCoreRedo(in textView: NSTextView) -> Bool {
+        flushPendingPlainTypingBatch(reason: "coreRedo", textView: textView)
         guard editorSession.canRedo else { return false }
         syncEditorSession(
             storageText: styleSourceText(for: textView.string),
@@ -343,17 +344,8 @@ extension NativeTextViewCoordinator {
 
             self.displayState = nextState.displayState
             self.lastSyncedText = nextState.sourceText
-            if shouldDeferLargeSourcePasteUI {
-                self.scheduleDeferredSourcePasteBindingPublish(
-                    sourceText: nextState.sourceText,
-                    expectedDisplayText: nextDisplay,
-                    textView: textView,
-                    delay: 1.0
-                )
-            } else {
-                self.pendingSourcePasteBindingText = nil
-                self.text = nextState.sourceText
-            }
+            // Save and document switches must see the paste even while parsing is deferred.
+            self.text = nextState.sourceText
             self.activeTokenIndices = []
             self.previousActiveTokenIndices = []
 
@@ -401,8 +393,9 @@ extension NativeTextViewCoordinator {
                 "Source paste caret reveal skipped. reason=largeSourcePaste, selection=(\(revealRange.location, privacy: .public), \(revealRange.length, privacy: .public)), replacementLength=\(context.replacementLength, privacy: .public), lineBreaks=\(context.lineBreakCount, privacy: .public), recalcMS=\(recalcMS, privacy: .public), clampMS=\(clampMS, privacy: .public), scrollY=\(scrollView.contentView.bounds.origin.y, privacy: .public)"
             )
             nativeTextView.markSourcePasteDiagnostics("coordinator.postUI.overscroll.end")
-            DispatchQueue.main.async { [weak nativeTextView] in
-                guard let nativeTextView,
+            let pastedDocumentId = documentId
+            DispatchQueue.main.async { [weak self, weak nativeTextView] in
+                guard let self, self.documentId == pastedDocumentId, let nativeTextView,
                       (nativeTextView.string as NSString).length == displayLength else {
                     return
                 }
@@ -442,52 +435,6 @@ extension NativeTextViewCoordinator {
         return true
     }
 
-    private func scheduleDeferredSourcePasteBindingPublish(
-        sourceText: String,
-        expectedDisplayText: String,
-        textView: NSTextView,
-        delay: TimeInterval
-    ) {
-        pendingSourcePasteBindingGeneration += 1
-        let generation = pendingSourcePasteBindingGeneration
-        pendingSourcePasteBindingText = sourceText
-        let sourceLength = (sourceText as NSString).length
-        let displayLength = (expectedDisplayText as NSString).length
-        (textView as? NativeTextView)?.markSourcePasteDiagnostics("source.binding.publish.scheduled")
-        markdownEditorLogger.debug(
-            "Source paste binding publish scheduled. delayMS=\(delay * 1_000, privacy: .public), generation=\(generation, privacy: .public), sourceLength=\(sourceLength, privacy: .public), displayLength=\(displayLength, privacy: .public)"
-        )
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay * 1_000))) { [weak self, weak textView] in
-            guard let self else { return }
-            guard self.pendingSourcePasteBindingGeneration == generation,
-                  self.pendingSourcePasteBindingText == sourceText else {
-                return
-            }
-            let nativeTextView = textView as? NativeTextView
-            nativeTextView?.markSourcePasteDiagnostics("source.binding.publish.begin")
-            guard let textView,
-                  textView.string == expectedDisplayText else {
-                self.pendingSourcePasteBindingText = nil
-                markdownEditorLogger.debug(
-                    "Source paste binding publish skipped. reason=textViewChanged, generation=\(generation, privacy: .public), expectedDisplayLength=\(displayLength, privacy: .public), actualDisplayLength=\(((textView?.string ?? "") as NSString).length, privacy: .public)"
-                )
-                nativeTextView?.stopSourcePasteDiagnostics(reason: "bindingPublishSkipped")
-                return
-            }
-            let publishStart = CFAbsoluteTimeGetCurrent()
-            self.text = sourceText
-            self.pendingSourcePasteBindingText = nil
-            let publishMS = (CFAbsoluteTimeGetCurrent() - publishStart) * 1_000
-            markdownEditorLogger.debug(
-                "Source paste binding publish applied. generation=\(generation, privacy: .public), publishMS=\(publishMS, privacy: .public), sourceLength=\(sourceLength, privacy: .public), displayLength=\(displayLength, privacy: .public)"
-            )
-            nativeTextView?.markSourcePasteDiagnostics("source.binding.publish.end")
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(700)) { [weak nativeTextView] in
-                nativeTextView?.stopSourcePasteDiagnostics(reason: "bindingPublished")
-            }
-        }
-    }
-
     private func scheduleDeferredSourcePasteFrameFlush(
         textView: NSTextView,
         expectedDisplayLength: Int,
@@ -501,8 +448,9 @@ extension NativeTextViewCoordinator {
         markdownEditorLogger.debug(
             "Source paste frame flush scheduled. delayMS=\(delay * 1_000, privacy: .public), expectedDisplayLength=\(expectedDisplayLength, privacy: .public)"
         )
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay * 1_000))) { [weak nativeTextView, weak scrollView] in
-            guard let nativeTextView,
+        let pastedDocumentId = documentId
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay * 1_000))) { [weak self, weak nativeTextView, weak scrollView] in
+            guard let self, self.documentId == pastedDocumentId, let nativeTextView,
                   let scrollView,
                   (nativeTextView.string as NSString).length == expectedDisplayLength else {
                 return
@@ -579,11 +527,8 @@ extension NativeTextViewCoordinator {
         let scheduledAt = CFAbsoluteTimeGetCurrent()
         let sourcePasteProbe = (textView as? NativeTextView)?.sourcePasteMainThreadProbe
         sourcePasteProbe?.mark("deferred.scheduled")
-        let workItem = DispatchWorkItem(qos: .utility) { [weak self] in
-            guard let self,
-                  self.sourcePasteDeferredRefreshGeneration == generation else {
-                return
-            }
+        // Only inspect coordinator state on the main thread when applying the result.
+        let workItem = DispatchWorkItem(qos: .utility) { [weak self, weak textView] in
             sourcePasteProbe?.mark("deferred.parse.started")
             let startedAt = CFAbsoluteTimeGetCurrent()
             let waitMS = (startedAt - scheduledAt) * 1_000
@@ -615,6 +560,8 @@ extension NativeTextViewCoordinator {
                 guard let self,
                       let textView,
                       self.sourcePasteDeferredRefreshGeneration == generation,
+                      (self.documentId ?? self.editorSession.state.documentId) == targetDocumentId,
+                      self.editorSession.state.sourceText == sourceText,
                       self.configuration.editingMode == .source,
                       textView.string == sourceText else {
                     return
@@ -650,11 +597,7 @@ extension NativeTextViewCoordinator {
                     "Source paste deferred parse applied. scheduler=mainRunLoopCommonModes, elapsedMS=\(elapsedMS, privacy: .public), waitMS=\(waitMS, privacy: .public), deadlineLagMS=\(deadlineLagMS, privacy: .public), parseMS=\(parseMS, privacy: .public), mainWaitMS=\(mainWaitMS, privacy: .public), mainMS=\(mainMS, privacy: .public), displaySelection=(\(displaySelection.location, privacy: .public), \(displaySelection.length, privacy: .public)), tokenCount=\(parsedSnapshot.tokens.count, privacy: .public), codeBlocks=\(codeBlockCount, privacy: .public)"
                 )
                 sourcePasteProbe?.mark("deferred.apply.end")
-                if self.pendingSourcePasteBindingText == nil {
-                    (textView as? NativeTextView)?.stopSourcePasteDiagnostics(reason: "deferredParseApplied")
-                } else {
-                    sourcePasteProbe?.mark("deferred.apply.end.pendingBinding")
-                }
+                (textView as? NativeTextView)?.stopSourcePasteDiagnostics(reason: "deferredParseApplied")
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
@@ -931,7 +874,7 @@ extension NativeTextViewCoordinator {
 
     func containsTypingSemanticStructureCharacter(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
-        let structureCharacters = CharacterSet(charactersIn: "`*_$[]()!#>-+=|~^:@<>\n\t\\")
+        let structureCharacters = CharacterSet(charactersIn: "`*_$[](){}!#>-+=|~^:@<>\r\n\t\\")
         return text.rangeOfCharacter(from: structureCharacters) != nil
     }
 

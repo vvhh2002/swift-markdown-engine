@@ -483,6 +483,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
 
         let isNodeSwitch = context.coordinator.documentId != documentId
+        let coordinator = context.coordinator
+        coordinator.rebind(text: $text, isWikiLinkActive: $isWikiLinkActive)
+        coordinator.onLinkClick = onLinkClick
+        coordinator.onCaretRectChange = onCaretRectChange
+        coordinator.onSelectionRangeChange = onSelectionRangeChange
+        coordinator.onInlineSelectionChange = onInlineSelectionChange
+        coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        coordinator.onTableSelectionChange = onTableSelectionChange
         let wtActive: Bool = {
             if #available(macOS 15.0, *), textView.isWritingToolsActive { return true }
             return context.coordinator.isWritingToolsActive
@@ -497,6 +505,19 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         } else if wtActive {
             // WT active on the same node — don't interfere with the session.
             return
+        }
+
+        let editingModeChanged = coordinator.configuration.editingMode != configuration.editingMode
+        let fontChanged = coordinator.fontName != fontName || coordinator.fontSize != fontSize
+        let liveSource = coordinator.pendingPlainTypingBatch?.currentSourceText ?? coordinator.lastSyncedText
+        let replacingSource = isNodeSwitch || liveSource != text
+        if replacingSource {
+            coordinator.isProgrammaticEdit = true
+            (textView as? NativeTextView)?.prepareForDocumentReplacement()
+            coordinator.invalidateDocumentWork()
+            coordinator.isProgrammaticEdit = false
+        } else if (editingModeChanged || fontChanged), coordinator.pendingPlainTypingBatch != nil {
+            coordinator.flushPendingPlainTypingBatch(reason: "configurationChange", textView: textView)
         }
 
         if let bottomTextView = nsView.documentView as? NativeTextView {
@@ -537,9 +558,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.configuration.services = configuration.services
             (nsView.documentView as? NativeTextView)?.configuration.services = configuration.services
         }
-        let editingModeChanged = context.coordinator.configuration.editingMode != configuration.editingMode
         let sourceSelectionToRestore: NSRange? = {
-            guard editingModeChanged else { return nil }
+            guard !replacingSource, editingModeChanged || fontChanged else { return nil }
             let displaySelection = textView.selectedRange()
             return context.coordinator.displayState?.storageRange(forDisplayRange: displaySelection)
                 ?? displaySelection
@@ -550,36 +570,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.insertionPointColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
-        let fontChanged = (context.coordinator.fontName != fontName) || (context.coordinator.fontSize != fontSize)
-        if let pendingSourcePasteText = context.coordinator.pendingSourcePasteBindingText,
-           configuration.editingMode == .source,
-           !isNodeSwitch,
-           !fontChanged,
-           !editingModeChanged,
-           text != pendingSourcePasteText,
-           context.coordinator.lastSyncedText == pendingSourcePasteText {
-            let expectedDisplay = context.coordinator.displayState?.display ?? pendingSourcePasteText
-            if textView.string == expectedDisplay {
-                if diagnosticsActive {
-                    diagnosticsTextView?.markSourcePasteDiagnostics("swiftUI.updateNSView.skipStaleBinding")
-                    markdownEditorLogger.debug(
-                        "Source paste updateNSView skipped stale binding. bindingLength=\((text as NSString).length, privacy: .public), pendingLength=\((pendingSourcePasteText as NSString).length, privacy: .public), textViewLength=\((textView.string as NSString).length, privacy: .public)"
-                    )
-                }
-                return
+        defer {
+            if let pendingInlineReplacement {
+                applyPendingInlineReplacement(pendingInlineReplacement, coordinator: coordinator, textView: textView)
             }
-        }
-        if let pendingInlineReplacement {
-            if pendingInlineReplacement.documentId == documentId,
-               context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
-                context.coordinator.applyInlineReplacement(pendingInlineReplacement, to: textView)
-            }
-            DispatchQueue.main.async {
-                if self.pendingInlineReplacement?.id == pendingInlineReplacement.id {
-                    self.pendingInlineReplacement = nil
-                }
-            }
-            return
         }
         if let pendingPlainTypingBatch = context.coordinator.pendingPlainTypingBatch,
            configuration.editingMode == .wysiwyg,
@@ -597,6 +591,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             return
         }
         if context.coordinator.didInitialFormatting
+            && !replacingSource
             && context.coordinator.lastSyncedText == text
             && !fontChanged
             && !editingModeChanged {
@@ -605,7 +600,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         if fontChanged || editingModeChanged {
             context.coordinator.didInitialFormatting = false
         }
-        let previousSyncedText = context.coordinator.lastSyncedText
+        let previousSyncedText = liveSource
         let shouldCenterExternalAppend = !isNodeSwitch
             && !fontChanged
             && !editingModeChanged
@@ -613,12 +608,18 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             && (text as NSString).length > (previousSyncedText as NSString).length
         if isNodeSwitch {
             context.coordinator.documentId = documentId
+            coordinator.lastAppliedInlineReplacementID = nil
+            coordinator.lastPublishedTableSelection = nil
+            coordinator.cachedCodeBlockTokens = []
             context.coordinator.editorSession = EditorSession(
                 documentId: documentId,
                 text: text,
                 configuration: configuration.coreConfiguration
             )
             textView.undoManager?.removeAllActions()
+            coordinator.isProgrammaticEdit = true
+            textView.setSelectedRangeIfNeeded(NSRange(location: 0, length: 0))
+            coordinator.isProgrammaticEdit = false
             context.coordinator.didInitialFormatting = false
             context.coordinator.didEnsureLayoutForCurrentDocument = false
             context.coordinator.resetImageEmbedState()
@@ -745,12 +746,20 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             }
         }
 
-        context.coordinator.onCaretRectChange = onCaretRectChange
-        context.coordinator.onSelectionRangeChange = onSelectionRangeChange
-        context.coordinator.onInlineSelectionChange = onInlineSelectionChange
-        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
-        context.coordinator.onTableSelectionChange = onTableSelectionChange
         context.coordinator.didInitialFormatting = true
+    }
+
+    private func applyPendingInlineReplacement(
+        _ request: InlineReplacementRequest, coordinator: Coordinator, textView: NSTextView
+    ) {
+        if request.documentId == documentId, coordinator.lastAppliedInlineReplacementID != request.id {
+            coordinator.applyInlineReplacement(request, to: textView)
+        }
+        DispatchQueue.main.async {
+            if self.pendingInlineReplacement?.id == request.id {
+                self.pendingInlineReplacement = nil
+            }
+        }
     }
 
     public func makeCoordinator() -> Coordinator {

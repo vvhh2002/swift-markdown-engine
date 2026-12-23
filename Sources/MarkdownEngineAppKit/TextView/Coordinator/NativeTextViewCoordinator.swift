@@ -68,7 +68,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// One-shot guard so `updateCodeBlockSelection` only forces a full-document layout once per document.
     var didEnsureLayoutForCurrentDocument: Bool = false
     var lastSyncedText: String {
-        get { editorSession.viewSnapshot.sourceText }
+        get { editorSession.state.sourceText }
         set {
             guard editorSession.state.sourceText != newValue else { return }
             editorSession.replaceExternalState(
@@ -99,14 +99,14 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     }
     var previousActiveTokenIndices: Set<Int> = []
     var displayState: MarkdownDisplayState? {
-        get { editorSession.viewSnapshot.displayState }
+        get { editorSession.state.displayState }
         set {
             guard let newValue else { return }
             editorSession.replacePresentationState(displayState: newValue)
         }
     }
     var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
-        get { editorSession.viewSnapshot.wikiLinkMetadata }
+        get { editorSession.state.displayState.wikiLinkMetadata }
         set { _ = newValue }
     }
     var previousBacktickCount: Int = 0
@@ -153,8 +153,6 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var lastScrollBoundsChangeAt: CFAbsoluteTime = 0
     var lastScrollBoundsChangeTraceID = 0
     var lastScrollBoundsChangeSummary: String = "none"
-    var pendingSourcePasteBindingText: String?
-    var pendingSourcePasteBindingGeneration = 0
     var deferredInitialStyleGeneration = 0
     var lastUserTypingAt: Date?
     var wysiwygInputLatencyTraceID = 0
@@ -310,6 +308,55 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
 
     // Inline selection geometry, image-embed activation, and inline-token
     // detection live in `NativeTextViewCoordinator+InlineSelection.swift`.
+
+    func rebind(text: Binding<String>, isWikiLinkActive: Binding<Bool>) {
+        _text = text
+        _isWikiLinkActive = isWikiLinkActive
+    }
+
+    // A new source snapshot owns its own offsets, selection and deferred UI work.
+    func invalidateDocumentWork() {
+        invalidateSelectionDerivedWork()
+        cancelDeferredTypingSemanticRefresh()
+        pendingPlainTypingFlushGeneration &+= 1
+        pendingPlainTypingFlushWorkItem?.cancel()
+        pendingPlainTypingFlushWorkItem = nil
+        pendingPlainTypingBatch = nil
+        inputSettledSelectionGeneration &+= 1
+        inputSettledSelectionWorkItem?.cancel()
+        inputSettledSelectionWorkItem = nil
+        inputSelectionSettleDeadline = nil
+        sourcePasteDeferredRefreshGeneration &+= 1
+        sourcePasteDeferredRefreshWorkItem?.cancel()
+        sourcePasteDeferredRefreshWorkItem = nil
+        sourcePasteSelectionFastPathGeneration &+= 1
+        sourcePasteSelectionFastPathUntil = nil
+        wysiwygPasteSelectionFastPathGeneration &+= 1
+        wysiwygPasteSelectionFastPathUntil = nil
+        wysiwygPasteImmediateSelectionFastPathUntil = nil
+        deferredInitialStyleGeneration &+= 1
+        pendingPointerSourceBlockRefreshGeneration &+= 1
+        pendingPointerSourceBlockRefreshWorkItem?.cancel()
+        pendingPointerSourceBlockRefreshWorkItem = nil
+        pendingPointerSourceBlockRefresh = nil
+        pendingKeyboardSourceBlockRefreshGeneration &+= 1
+        pendingKeyboardSourceBlockRefreshWorkItem?.cancel()
+        pendingKeyboardSourceBlockRefreshWorkItem = nil
+        pendingKeyboardSourceBlockRefresh = nil
+        pendingRenderedTablePointerSourceSelection = nil
+        selectionStateRevision &+= 1
+        lastSelectionNotificationFastPathKey = nil
+        lastSelectionFastPathKey = nil
+        lastNaturalSelectionFastPathKey = nil
+        lastUserTypingAt = nil
+        pendingEditedRange = nil
+        pendingPreEditActiveTokenIndices = nil
+        previousCaretLocation = nil
+        activeTokenIndices = []
+        previousActiveTokenIndices = []
+        wysiwygInteractionState = .viewing
+        selectionEntryOrigin = .programmatic
+    }
 
     init(text: Binding<String>,
          fontName: String,

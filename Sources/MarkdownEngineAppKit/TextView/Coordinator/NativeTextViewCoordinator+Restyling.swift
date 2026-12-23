@@ -371,6 +371,8 @@ extension NativeTextViewCoordinator {
         if normalizeSourceTextStorageIfNeeded(textView, reason: "restyle") {
             return
         }
+        // Appearance and attachment changes may alter table cells without changing the text.
+        renderedTableLayoutCache.invalidate()
 
         let (baseFont, paragraphStyle) = TextStylingService.makeBaseFontAndStyle(
             fontName: fontName,
@@ -2749,6 +2751,8 @@ extension NativeTextViewCoordinator {
             location: min(edit.selectedRange.location, nextStorageLength),
             length: min(edit.selectedRange.length, max(0, nextStorageLength - min(edit.selectedRange.location, nextStorageLength)))
         )
+        let previousInteraction = wysiwygInteractionState
+        let previousReason = lastWYSIWYGTransitionReason
         transitionWYSIWYGInteractionState(
             sourceText: nextStorage,
             displaySelection: textView.selectedRange(),
@@ -2815,24 +2819,6 @@ extension NativeTextViewCoordinator {
             emojiResolver: configuration.services.emoji
         )
         markPreparePhase("makeDisplayState")
-        if editorSession.state.sourceText != currentState.storage {
-            _ = installPrecomputedEditorPresentationState(
-                storageText: currentState.storage,
-                parsedDocument: parsedDocument(for: currentState.storage).document,
-                displayState: currentState,
-                selectedStorageRange: storageSelectionRange(forDisplaySelection: textView.selectedRange()),
-                activeTokenIndices: activeTokenIndices
-            )
-            markPreparePhase("sessionCurrentState")
-        }
-        let transaction = editorSession.applyPrecomputedTextEdit(
-            edit,
-            parsedDocument: nextParsed.document,
-            displayState: nextState,
-            activeTokenIndices: nextActiveTokens,
-            source: .programmatic
-        )
-        markPreparePhase("sessionPrecomputedEdit")
         let displaySelection = nextState.displayRange(forStorageRange: safeSourceSelection)
         let displayLength = (nextState.display as NSString).length
         let selectionLocation = min(displaySelection.location, displayLength)
@@ -2860,7 +2846,7 @@ extension NativeTextViewCoordinator {
         let shouldTraceWYSIWYGStorageEditApply = suppressesTransientTypingReveal
             || storageDiagnosticsActive
             || inputTraceID != nil
-        let applyDisplayEdit = {
+        let applyDisplayEdit = { [self, textView] in
             var applyTimer = PerformancePhaseTimer(phaseThresholdMS: 1)
             let diagnosticsActive = storageDiagnosticsActive
             var didApplyDisplayText = false
@@ -2888,11 +2874,21 @@ extension NativeTextViewCoordinator {
                 let allowed = textView.shouldChangeText(in: fullDisplayRange, replacementString: nextState.display)
                 shouldChangeAllowed = allowed
                 markApplyPhase("shouldChangeText")
-                guard allowed else { return true }
+                guard allowed else {
+                    self.wysiwygInteractionState = previousInteraction
+                    self.lastWYSIWYGTransitionReason = previousReason
+                    return true
+                }
             }
 
-            self.displayState = nextState
-            markApplyPhase("displayStateAssign")
+            let transaction = self.editorSession.applyPrecomputedTextEdit(
+                edit,
+                parsedDocument: nextParsed.document,
+                displayState: nextState,
+                activeTokenIndices: nextActiveTokens,
+                source: .programmatic
+            )
+            markApplyPhase("sessionPrecomputedEdit")
             _ = self.installPrecomputedEditorPresentationState(
                 storageText: nextState.storage,
                 parsedDocument: nextParsed.document,
@@ -2939,8 +2935,9 @@ extension NativeTextViewCoordinator {
             markApplyPhase("revealSchedule")
             if reassertSelectionAsync {
                 let expectedDisplay = nextState.display
-                DispatchQueue.main.async { [weak textView] in
-                    guard let textView,
+                let expectedDocument = self.documentId
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, self.documentId == expectedDocument, let textView,
                           textView.string == expectedDisplay,
                           !textView.hasMarkedText(),
                           textView.selectedRange() != safeSelection else {
@@ -3183,8 +3180,8 @@ extension NativeTextViewCoordinator {
     func applyInlineReplacement(_ request: InlineReplacementRequest, to textView: NSTextView) {
         lastAppliedInlineReplacementID = request.id
 
+        let range = flushAndRemapDisplayRange(request.selection.displayRange, in: textView, reason: "inlineReplacement")
         let currentText = textView.string as NSString
-        let range = request.selection.displayRange
         guard range.location != NSNotFound,
               range.location + range.length <= currentText.length else {
             return

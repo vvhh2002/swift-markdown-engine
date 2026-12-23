@@ -692,12 +692,15 @@ extension NativeTextViewCoordinator {
         guard displayRange.location != NSNotFound, displayRange.length > 0 else { return nil }
         let sourceText: String
         let sourceRange: NSRange
-        if let displayState {
-            sourceText = editorSession.state.sourceText
-            let displayLength = (displayText as NSString).length
-            if displayRange.location == 0, NSMaxRange(displayRange) >= displayLength {
-                return sourceText
-            }
+        let selectsAll = displayRange.location == 0 && NSMaxRange(displayRange) >= displayText.utf16.count
+        if let batch = pendingPlainTypingBatch, batch.currentDisplayText == displayText {
+            sourceText = batch.currentSourceText
+            if selectsAll { return sourceText }
+            guard let range = batch.storageRange(forPendingDisplayRange: displayRange) else { return nil }
+            sourceRange = range
+        } else if let displayState {
+            sourceText = displayState.storage
+            if selectsAll { return sourceText }
             sourceRange = displayState.storageRange(forDisplayRange: displayRange)
         } else {
             sourceText = displayText

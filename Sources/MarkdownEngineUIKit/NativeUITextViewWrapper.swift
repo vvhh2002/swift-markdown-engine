@@ -123,15 +123,13 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
             configuration: configuration.core,
             emojiResolver: configuration.services.emoji
         )
-        context.coordinator.displayState = displayState
-        context.coordinator.wikiLinkMetadata = displayState.wikiLinkMetadata
-        context.coordinator.lastSyncedText = text
         context.coordinator.documentId = documentId
         context.coordinator.editorSession = EditorSession(
             documentId: documentId,
             text: text,
             configuration: configuration.core
         )
+        context.coordinator.displayState = displayState
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onSelectionRangeChange = onSelectionRangeChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
@@ -145,6 +143,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: NativeUITextView, context: Context) {
+        context.coordinator.rebind(text: $text, isWikiLinkActive: $isWikiLinkActive)
         let isDocumentSwitch = context.coordinator.documentId != documentId
         let previousSyncedText = context.coordinator.lastSyncedText
         let shouldCenterExternalAppend = !isDocumentSwitch
@@ -173,21 +172,9 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
         }
         applyTextInsetsAndLayoutPolicy(to: uiView, configuration: configuration)
 
-        if let pendingInlineReplacement {
-            if pendingInlineReplacement.documentId == documentId,
-               context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
-                context.coordinator.applyInlineReplacement(pendingInlineReplacement, to: uiView)
-            }
-            DispatchQueue.main.async {
-                if self.pendingInlineReplacement?.id == pendingInlineReplacement.id {
-                    self.pendingInlineReplacement = nil
-                }
-            }
-            return
-        }
-
         let editingModeChanged = context.coordinator.displayState?.mode != configuration.core.editingMode
         let sourceSelectionToRestore: NSRange? = {
+            if isDocumentSwitch { return NSRange(location: 0, length: 0) }
             guard editingModeChanged else { return nil }
             return context.coordinator.displayState?.storageRange(forDisplayRange: uiView.selectedRange)
                 ?? uiView.selectedRange
@@ -224,6 +211,17 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 )
             }
         }
+        if let pendingInlineReplacement {
+            if pendingInlineReplacement.documentId == documentId,
+               context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
+                context.coordinator.applyInlineReplacement(pendingInlineReplacement, to: uiView)
+            }
+            DispatchQueue.main.async {
+                if self.pendingInlineReplacement?.id == pendingInlineReplacement.id {
+                    self.pendingInlineReplacement = nil
+                }
+            }
+        }
         context.coordinator.restyle(uiView)
         context.coordinator.updateInlineSelectionState(in: uiView)
         context.coordinator.updateCodeBlockSelections(in: uiView)
@@ -243,19 +241,25 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
     public final class Coordinator: NSObject, UITextViewDelegate {
         @Binding private var text: String
         @Binding private var isWikiLinkActive: Bool
+
+        func rebind(text: Binding<String>, isWikiLinkActive: Binding<Bool>) {
+            _text = text
+            _isWikiLinkActive = isWikiLinkActive
+        }
+
         var displayState: MarkdownDisplayState? {
-            get { editorSession.viewSnapshot.displayState }
+            get { editorSession.state.displayState }
             set {
                 guard let newValue else { return }
                 editorSession.replacePresentationState(displayState: newValue)
             }
         }
         var wikiLinkMetadata: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
-            get { editorSession.viewSnapshot.wikiLinkMetadata }
+            get { editorSession.state.displayState.wikiLinkMetadata }
             set { _ = newValue }
         }
         var lastSyncedText: String {
-            get { editorSession.viewSnapshot.sourceText }
+            get { editorSession.state.sourceText }
             set {
                 guard editorSession.state.sourceText != newValue else { return }
                 editorSession.replaceExternalState(
@@ -2152,7 +2156,7 @@ public struct NativeUITextViewWrapper: UIViewRepresentable {
                 displayState: currentDisplayState,
                 displaySelection: textView.selectedRange
             )
-            return editorSession.viewSnapshot.selectionContext
+            return editorSession.selectionContext
         }
 
         private func storageSelectionRange(forDisplaySelection selection: NSRange) -> NSRange {

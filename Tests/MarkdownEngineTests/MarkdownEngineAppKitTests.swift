@@ -1122,6 +1122,66 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test func appKitTableStylingOnlyMeasuresRowsInDisplayScope() throws {
+        let fixture = try renderedTableFixture("""
+        **Intro**
+
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        | three | four |
+        """)
+        let display = fixture.state.display as NSString
+        func styledCells(_ scope: NSRange?) -> [String] {
+            MarkdownStyler.styleAttributes(
+                text: fixture.state.display, fontName: fixture.coordinator.fontName, fontSize: 14,
+                layoutBridge: fixture.bridge, caretLocation: 0, activeTokenIndices: [],
+                scopedRanges: scope.map { [$0] }, displayState: fixture.state,
+                configuration: fixture.coordinator.configuration
+            ).compactMap {
+                ($0.attributes[.markdownRenderedTableCellContent] as? NSAttributedString)?.string
+            }
+        }
+        #expect(styledCells(nil) == ["Name", "Count", "one", "two", "three", "four"])
+        #expect(styledCells(display.range(of: "Intro")).isEmpty)
+        #expect(styledCells(display.range(of: "two")) == ["one", "two"])
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableScrollReusesMeasurementsButUpdatesGeometry() throws {
+        let source = """
+        | Name | Count |
+        | --- | ---: |
+        | one | two<br>lines |
+        | three | four |
+        """ + String(repeating: "\n\nMore text", count: 30)
+        let fixture = try renderedTableFixture(source, height: 150)
+        let cache = RenderedTableLayoutCache()
+        let view = fixture.textView
+        let bridge = fixture.bridge
+        let initial = RenderedTableLayoutRequest(textView: view, layoutBridge: bridge)
+        let before = cache.layouts(for: initial, textView: view, layoutBridge: bridge)
+        let first = try #require(before.first?.rowFrames.first?.cellFrames.first)
+        let clip = fixture.scrollView.contentView
+        clip.setBoundsOrigin(NSPoint(x: 0, y: 18))
+        fixture.scrollView.reflectScrolledClipView(clip)
+        let scrolled = RenderedTableLayoutRequest(textView: view, layoutBridge: bridge)
+        try #require(scrolled.visibleRect.origin != initial.visibleRect.origin)
+        let after = cache.layouts(for: scrolled, textView: view, layoutBridge: bridge)
+        let fresh = RenderedTableLayoutManager.default.layouts(for: scrolled, textView: view, layoutBridge: bridge)
+        let moved = try #require(after.first?.rowFrames.first?.cellFrames.first)
+        #expect(moved.cell.content === first.cell.content)
+        #expect(moved.frameRect.minY != first.frameRect.minY)
+        let frames = after.flatMap(\.rowFrames).flatMap(\.cellFrames)
+        let expected = fresh.flatMap(\.rowFrames).flatMap(\.cellFrames)
+        #expect(frames.count == 6)
+        #expect(frames.map(\.frameRect) == expected.map(\.frameRect))
+        #expect(frames.map(\.contentRect) == expected.map(\.contentRect))
+        #expect(frames.map(\.drawRect) == expected.map(\.drawRect))
+        #expect(frames.map(\.usedContentRect) == expected.map(\.usedContentRect))
+    }
+
+    @MainActor
     @Test func appKitRenderedTableLayoutCacheReusesRequestAndInvalidatesOnTextChange() throws {
         let source = """
         | Left | Center | Right |
@@ -3928,6 +3988,529 @@ struct MarkdownEngineAppKitTests {
     }
 
     @MainActor
+    @Test(arguments: [MarkdownEditingMode.wysiwyg, .source])
+    func appKitMarkedTextCommitsOnceAgainstOriginalSelection(mode: MarkdownEditingMode) throws {
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        for old in ["", "old", "1234567"] {
+            let prefix = "**Title**\n\nA"
+            let original = prefix + old + "TAILMORE"
+            var source = original
+            var writes: [String] = []
+            let binding = Binding(get: { source }, set: { source = $0; writes.append($0) })
+            let (view, coordinator, window) = try makeInputMethodEditor(
+                text: binding, mode: mode, selection: NSRange(location: prefix.utf16.count, length: old.utf16.count)
+            )
+            defer { window.close() }
+            let selection = view.selectedRange()
+            for marked in ["z", "zh", "zhong"] {
+                view.setMarkedText(marked, selectedRange: NSRange(location: marked.utf16.count, length: 0),
+                                   replacementRange: automatic)
+                #expect(view.hasMarkedText())
+                #expect(coordinator.editorSession.state.composition?.replacementSelection.displayRange == selection)
+                #expect(coordinator.editorSession.state.sourceText == original)
+                #expect(writes.isEmpty)
+            }
+            view.insertText("中", replacementRange: old.isEmpty ? automatic : view.markedRange())
+            let expected = prefix + "中TAILMORE"
+            #expect(writes == [expected])
+            #expect(source == expected)
+            #expect(view.string.hasSuffix("A中TAILMORE"))
+            #expect(view.selectedRange() == NSRange(location: selection.location + 1, length: 0))
+            #expect(!view.hasMarkedText())
+            #expect(coordinator.editorSession.state.composition == nil)
+            #expect(coordinator.editorSession.history.count == 1)
+            #expect(coordinator.performCoreUndo(in: view))
+            #expect(source == original)
+            #expect(!coordinator.editorSession.canUndo)
+            #expect(coordinator.performCoreRedo(in: view))
+            #expect(source == expected)
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [MarkdownEditingMode.wysiwyg, .source])
+    func appKitMarkedTextEndsBeforeNextComposition(mode: MarkdownEditingMode) throws {
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        for action in ["unmark", "clear", "emptyCommit", "commit"] {
+            let original = "**Title**\n\nAtail"
+            var source = original
+            let (view, coordinator, window) = try makeInputMethodEditor(
+                text: Binding(get: { source }, set: { source = $0 }), mode: mode,
+                selection: NSRange(location: (source as NSString).range(of: "tail").location, length: 0)
+            )
+            defer { window.close() }
+            view.setMarkedText("abc", selectedRange: NSRange(location: 3, length: 0), replacementRange: automatic)
+            let first: String
+            switch action {
+            case "unmark":
+                view.unmarkText()
+                first = "abc"
+            case "clear":
+                view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: automatic)
+                first = ""
+            case "emptyCommit":
+                view.insertText("", replacementRange: automatic)
+                first = ""
+            default:
+                view.insertText("中", replacementRange: automatic)
+                first = "中"
+            }
+            #expect(!view.hasMarkedText(), "\(action)")
+            #expect(view.markedTextOriginalDisplayRange == nil, "\(action)")
+            #expect(coordinator.editorSession.state.composition == nil, "\(action)")
+            #expect(source == "**Title**\n\nA\(first)tail", "\(action)")
+            #expect(view.string.hasSuffix("A\(first)tail"), "\(action)")
+            #expect(coordinator.editorSession.history.count == (first.isEmpty ? 0 : 1), "\(action)")
+            view.setMarkedText("wen", selectedRange: NSRange(location: 3, length: 0), replacementRange: automatic)
+            view.insertText("文", replacementRange: automatic)
+            #expect(source == "**Title**\n\nA\(first)文tail", "\(action)")
+            #expect(view.string.hasSuffix("A\(first)文tail"), "\(action)")
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [MarkdownEditingMode.wysiwyg, .source])
+    func appKitMarkedTextCancelRestoresSelectionAtEnd(mode: MarkdownEditingMode) throws {
+        let original = "**Title**\n\n## Select me"
+        let selection = (original as NSString).range(of: "Select me")
+        var source = original
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: mode, selection: selection
+        )
+        defer { window.close() }
+        let originalDisplay = view.string
+        let originalSelection = view.selectedRange()
+        coordinator.restyleTextView(view, paragraphCandidates: [
+            (originalDisplay as NSString).paragraphRange(for: originalSelection)
+        ])
+        func selectionFont() -> NSFont? {
+            view.textStorage?.attribute(.font, at: originalSelection.location, effectiveRange: nil) as? NSFont
+        }
+        let originalFont = try #require(selectionFont())
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("z", selectedRange: NSRange(location: 1, length: 0), replacementRange: automatic)
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: automatic)
+        #expect(view.string == originalDisplay)
+        #expect(view.selectedRange() == originalSelection)
+        #expect(selectionFont() == originalFont)
+        #expect(source == original)
+        #expect(coordinator.editorSession.state.selection.storageRange == selection)
+        #expect(coordinator.editorSession.state.composition == nil)
+        #expect(!coordinator.editorSession.canUndo)
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextAfterPlainTypingPreservesBothEdits() throws {
+        var source = "**Title**\n\nA long tail"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: (source as NSString).range(of: "long").location, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        for letter in "abcde" {
+            view.insertText(String(letter), replacementRange: automatic)
+        }
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        let typed = "**Title**\n\nA abcdelong tail"
+        #expect(source == typed)
+        view.setMarkedText("zhongwen", selectedRange: NSRange(location: 8, length: 0), replacementRange: automatic)
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+        #expect(coordinator.editorSession.state.sourceText == typed)
+        view.insertText("中文", replacementRange: automatic)
+        #expect(source == "**Title**\n\nA abcde中文long tail")
+        #expect(view.string.hasSuffix("A abcde中文long tail"))
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == typed)
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextCommitRespectsImmediateCaretMove() async throws {
+        var source = "ABCD"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 4, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: automatic)
+        view.insertText("你", replacementRange: automatic)
+        #expect(coordinator.editorSession.state.sourceText == "ABCD你")
+        let moved = NSRange(location: 1, length: 0)
+        view.setSelectedRange(moved)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(view.selectedRange() == moved)
+        view.insertText("X", replacementRange: automatic)
+        #expect(source == "AXBCD你")
+    }
+
+    @MainActor
+    @Test(arguments: ["", "**Title**\n\nFocus ", "**Title**\n\n# Focus"])
+    func appKitPlainTypingAtDocumentEndStaysInOneBatch(prefix: String) throws {
+        var source = prefix
+        var writes = 0
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0; writes += 1 }), mode: .wysiwyg,
+            selection: NSRange(location: prefix.utf16.count, length: 0)
+        )
+        defer { window.close() }
+        let letters = "abc文𠮷def"
+        for letter in letters {
+            view.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        #expect(source == prefix + letters)
+        #expect(view.string.hasSuffix(letters))
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == letters)
+        #expect(coordinator.editorSession.state.sourceText == prefix)
+        #expect(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: view))
+        #expect(writes == letters.count)
+        #expect(coordinator.editorSession.state.sourceText == prefix + letters)
+        #expect(view.selectedRange() == NSRange(location: view.string.utf16.count, length: 0))
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == prefix)
+        #expect(coordinator.performCoreRedo(in: view))
+        #expect(source == prefix + letters)
+    }
+
+    @MainActor
+    @Test func appKitPlainTypingInRevealedHeadingUsesCurrentDisplayOffsets() throws {
+        var source = "**Title**\n\n# Heading"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: source.utf16.count, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.insertText("a", replacementRange: automatic)
+        try #require(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: view))
+        try #require(view.string.hasSuffix("# Headinga"))
+        for letter in "bcdef" {
+            view.insertText(String(letter), replacementRange: automatic)
+        }
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == "bcdef")
+        view.insertText("*", replacementRange: automatic)
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+        #expect(source == "**Title**\n\n# Headingabcdef*")
+        #expect(view.string.hasSuffix("# Headingabcdef*"))
+    }
+
+    @MainActor
+    @Test(arguments: ["()", "{}"])
+    func appKitPlainTypingBeforeHeadingRevealRemapsStructuralInsertion(pair: String) throws {
+        var source = "**Title**\n\n# Heading"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: source.utf16.count, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.insertText("a", replacementRange: automatic)
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        view.insertText(String(pair.prefix(1)), replacementRange: automatic)
+        #expect(source == "**Title**\n\n# Headinga" + pair)
+        #expect(view.string.hasSuffix("# Headinga" + pair))
+        #expect(view.selectedRange().location == view.string.utf16.count - 1)
+    }
+
+    @MainActor
+    @Test(arguments: [NSRange(location: 1, length: 0), NSRange(location: 3, length: 3)])
+    func appKitMarkedTextAfterMovingWithinPendingPlainTyping(selection: NSRange) throws {
+        var source = "ABCD"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 4, length: 0)
+        )
+        defer { window.close() }
+        coordinator.selectionEntryOrigin = .keyboard
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        for letter in "xyz" {
+            view.insertText(String(letter), replacementRange: automatic)
+        }
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        view.setSelectedRange(selection)
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: automatic)
+        view.insertText("你", replacementRange: automatic)
+        let expected = ("ABCDxyz" as NSString).replacingCharacters(in: selection, with: "你")
+        #expect(source == expected)
+        #expect(view.string == expected)
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "ABCDxyz")
+    }
+
+    @MainActor
+    @Test func appKitWrapperSwitchesEqualDocumentsAndRebinds() throws {
+        _ = NSApplication.shared
+        var first = "same"
+        var second = "same"
+        func editor(_ id: String, _ binding: Binding<String>) -> NativeTextViewWrapper {
+            NativeTextViewWrapper(text: binding, configuration: .init(editingMode: .wysiwyg), documentId: id)
+        }
+        let host = NSHostingView(rootView: editor("first", Binding(get: { first }, set: { first = $0 })))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let view = try #require(findEditor(host))
+        let coordinator = try #require(view.delegate as? NativeTextViewCoordinator)
+        let secondBinding = Binding(get: { second }, set: { second = $0 })
+        host.rootView = editor("second", secondBinding)
+        host.layoutSubtreeIfNeeded()
+        #expect(findEditor(host) === view)
+        #expect(coordinator.documentId == "second")
+        #expect(coordinator.editorSession.state.documentId == "second")
+        view.clearInitialWYSIWYGTopLock(reason: "test", expectedDeadline: nil)
+        view.setSelectedRange(NSRange(location: 4, length: 0))
+        view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(first == "same")
+        #expect(second == "samex")
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        host.rootView = editor("first", Binding(get: { first }, set: { first = $0 }))
+        host.layoutSubtreeIfNeeded()
+        #expect(view.string == "same")
+        #expect(coordinator.pendingPlainTypingBatch == nil)
+        #expect(!coordinator.editorSession.canUndo)
+
+        view.clearInitialWYSIWYGTopLock(reason: "test", expectedDeadline: nil)
+        view.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(view.hasMarkedText())
+        host.rootView = editor("second", secondBinding)
+        host.layoutSubtreeIfNeeded()
+        #expect(!view.hasMarkedText())
+        #expect(coordinator.editorSession.state.composition == nil)
+        #expect(view.string == "samex")
+        #expect(second == "samex")
+        #expect(first == "same")
+    }
+
+    @MainActor
+    @Test func appKitLargeSourcePastePublishesBeforeDeferredParse() throws {
+        var source = "A"
+        let selection = NSRange(location: 1, length: 0)
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .source, selection: selection
+        )
+        defer { window.close() }
+        let scroll = NSScrollView(frame: view.frame)
+        window.contentView = scroll
+        scroll.documentView = view
+        let pasted = String(repeating: "abc\n", count: 250)
+        try #require(coordinator.applySourcePasteFastPathEdit(
+            textView: view, affectedDisplayRange: selection, replacement: pasted,
+            context: .init(replacementRange: selection, replacementLength: pasted.utf16.count, lineBreakCount: 250)
+        ))
+        #expect(source == "A" + pasted)
+        #expect(view.string == source)
+        #expect(coordinator.editorSession.state.sourceText == source)
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "A")
+    }
+
+    @MainActor
+    @Test func appKitWrapperModeChangeMapsPendingCaretInSource() throws {
+        _ = NSApplication.shared
+        var source = "**Title**\n\nA"
+        let binding = Binding(get: { source }, set: { source = $0 })
+        let host = NSHostingView(rootView: NativeTextViewWrapper(text: binding, configuration: .init(editingMode: .wysiwyg)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let view = try #require(findEditor(host))
+        let coordinator = try #require(view.delegate as? NativeTextViewCoordinator)
+        view.clearInitialWYSIWYGTopLock(reason: "test", expectedDeadline: nil)
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        host.rootView = NativeTextViewWrapper(text: binding, configuration: .init(editingMode: .source))
+        host.layoutSubtreeIfNeeded()
+        #expect(source == "**Title**\n\nAx")
+        #expect(view.string == source)
+        #expect(view.selectedRange().location == source.utf16.count)
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "**Title**\n\nA")
+    }
+
+    @MainActor
+    @Test func appKitPendingTypingClipboardAndUndoUseLiveSource() throws {
+        var source = "**Title**\n\nA"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: source.utf16.count, length: 0)
+        )
+        defer { window.close() }
+        for letter in "xyz" {
+            view.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        let length = view.string.utf16.count
+        #expect(coordinator.markdownSourceForClipboard(
+            displayRange: NSRange(location: 0, length: length), displayText: view.string
+        ) == "**Title**\n\nAxyz")
+        #expect(coordinator.markdownSourceForClipboard(
+            displayRange: NSRange(location: length - 3, length: 3), displayText: view.string
+        ) == "xyz")
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "**Title**\n\nA")
+        #expect(coordinator.performCoreRedo(in: view))
+        #expect(source == "**Title**\n\nAxyz")
+    }
+
+    @MainActor
+    @Test(arguments: [true, false])
+    func appKitPendingTypingBeforeCommand(bold: Bool) throws {
+        var source = "A"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 1, length: 0)
+        )
+        defer { window.close() }
+        coordinator.selectionEntryOrigin = .keyboard
+        for letter in "xyz" {
+            view.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        if bold {
+            view.setSelectedRange(NSRange(location: 1, length: 3))
+            coordinator.didMarkdownBold(nil)
+            #expect(source == "A**xyz**")
+        } else {
+            coordinator.handleInsertTextNotification(Notification(name: .init("insert"), userInfo: ["text": "!"]))
+            #expect(source == "Axyz!")
+        }
+        #expect(coordinator.editorSession.state.sourceText == source)
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "Axyz")
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "A")
+    }
+
+    @MainActor
+    @Test func appKitPendingTypingBeforeTaskToggle() throws {
+        var source = "A\n\n- [ ] todo"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 1, length: 0)
+        )
+        defer { window.close() }
+        for letter in "longer text" {
+            view.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        let checkbox = (view.string as NSString).range(of: MarkdownDisplayService.uncheckedTaskCharacter)
+        try #require(checkbox.location != NSNotFound)
+        #expect(coordinator.applyTaskCheckboxToggle(displayRange: checkbox, in: view))
+        #expect(source == "Alonger text\n\n- [x] todo")
+        #expect(coordinator.performCoreUndo(in: view))
+        #expect(source == "Alonger text\n\n- [ ] todo")
+    }
+
+    @MainActor
+    @Test func appKitVetoDoesNotCommitPreparedEdit() throws {
+        final class RejectingView: NSTextView {
+            override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool { false }
+        }
+        var source = "abc"
+        let (_, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 0, length: 0)
+        )
+        defer { window.close() }
+        let view = RejectingView(frame: .zero)
+        view.string = source
+        let edit = MarkdownTextEdit(range: NSRange(location: 0, length: 1), replacement: "x",
+                                    selectedRange: NSRange(location: 1, length: 0))
+        #expect(coordinator.applyWYSIWYGStorageEdit(edit, to: view))
+        #expect(source == "abc")
+        #expect(view.string == source)
+        #expect(coordinator.editorSession.state.sourceText == source)
+        #expect(!coordinator.editorSession.canUndo)
+    }
+
+    @MainActor
+    @Test func appKitMarkedTextExplicitReplacementFollowsHeadingReveal() throws {
+        var source = "**Title**\n\n# Heading"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: source.utf16.count, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.insertText("x", replacementRange: automatic)
+        try #require(coordinator.pendingPlainTypingBatch != nil)
+        let target = NSRange(location: view.string.utf16.count - 1, length: 1)
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: target)
+        view.insertText("你", replacementRange: automatic)
+        #expect(source == "**Title**\n\n# Heading你")
+        #expect(view.string.hasSuffix("Heading你"))
+    }
+
+    @MainActor
+    @Test func appKitPlainTypingInRevealedInlineCodeKeepsSurroundingMarkup() throws {
+        var source = "**Title**\n\nUse `code`."
+        let location = (source as NSString).range(of: "code").location + 2
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: location, length: 0)
+        )
+        defer { window.close() }
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        view.insertText("a", replacementRange: automatic)
+        try #require(coordinator.flushPendingPlainTypingBatch(reason: "test", textView: view))
+        try #require(view.string.contains("`coade`"))
+        for letter in "bcdef" {
+            view.insertText(String(letter), replacementRange: automatic)
+        }
+        #expect(coordinator.pendingPlainTypingBatch?.replacementStorageText == "bcdef")
+        #expect(source == "**Title**\n\nUse `coabcdefde`.")
+        #expect(view.string.hasSuffix("Use `coabcdefde`."))
+    }
+
+    @MainActor
+    @Test func appKitPlainTypingAtParagraphStartDoesNotCarryCodeStyle() throws {
+        var source = "First\nNext"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: 6, length: 0)
+        )
+        defer { window.close() }
+        let storage = try #require(view.textStorage)
+        storage.addAttribute(.markdownCodeBlock, value: true, range: NSRange(location: 0, length: 6))
+        view.insertText("X", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        #expect(source == "First\nXNext")
+        #expect(storage.attribute(.markdownCodeBlock, at: 5, effectiveRange: nil) as? Bool == true)
+        #expect(storage.attribute(.markdownCodeBlock, at: 6, effectiveRange: nil) == nil)
+    }
+
+    @MainActor
+    @Test(arguments: [2, 5, 9])
+    func appKitPlainTypingInHeadingKeepsFontUntilFlush(position: Int) throws {
+        var source = "# Heading"
+        let (view, coordinator, window) = try makeInputMethodEditor(
+            text: Binding(get: { source }, set: { source = $0 }), mode: .wysiwyg,
+            selection: NSRange(location: position, length: 0)
+        )
+        defer { window.close() }
+        let storage = try #require(view.textStorage)
+        let font = NSFont.boldSystemFont(ofSize: 32)
+        storage.addAttribute(.font, value: font, range: NSRange(location: 0, length: storage.length))
+        let insertion = view.selectedRange().location
+        view.insertText("X", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(source == ("# Heading" as NSString).replacingCharacters(in: NSRange(location: position, length: 0), with: "X"))
+        #expect(coordinator.pendingPlainTypingBatch != nil)
+        for index in [insertion - 1, insertion, insertion + 1] where (0..<storage.length).contains(index) {
+            #expect(storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont == font)
+        }
+    }
+
+    @MainActor
     @Test func appKitMarkedTextCompositionBypassesMarkdownTypingInterceptor() throws {
         var storageText = "Hello "
         var isWikiLinkActive = false
@@ -3983,7 +4566,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.activeTokenIndices = [codeIndex]
         coordinator.lastSyncedText = storageText
 
-        let textView = NativeTextView()
+        let textView = NativeTextView(usingTextLayoutManager: true)
         textView.configuration = coordinator.configuration
         textView.delegate = coordinator
         textView.string = activeState.display
@@ -4026,7 +4609,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.displayState = displayState
         coordinator.lastSyncedText = storageText
 
-        let textView = NativeTextView()
+        let textView = NativeTextView(usingTextLayoutManager: true)
         textView.configuration = coordinator.configuration
         textView.delegate = coordinator
         textView.string = displayState.display
@@ -4803,7 +5386,7 @@ struct MarkdownEngineAppKitTests {
         coordinator.displayState = displayState
         coordinator.lastSyncedText = storageText
 
-        let textView = NativeTextView()
+        let textView = NativeTextView(usingTextLayoutManager: true)
         textView.configuration = coordinator.configuration
         textView.delegate = coordinator
         textView.string = displayState.display
@@ -10417,6 +11000,45 @@ private struct FixedCompletionProvider: MarkdownCompletionProvider {
     func completions(for context: MarkdownCompletionContext) -> [String] {
         values.filter { $0.hasPrefix(context.partialWord) }
     }
+}
+
+@MainActor
+private func findEditor(_ parent: NSView) -> NativeTextView? {
+    if let view = parent as? NativeTextView { return view }
+    for child in parent.subviews {
+        if let view = findEditor(child) { return view }
+    }
+    return nil
+}
+
+@MainActor
+private func makeInputMethodEditor(
+    text: Binding<String>, mode: MarkdownEditingMode, selection: NSRange
+) throws -> (NativeTextView, NativeTextViewCoordinator, NSWindow) {
+    _ = NSApplication.shared
+    let coordinator = NativeTextViewCoordinator(
+        text: text, fontName: NSFont.systemFont(ofSize: 14).fontName, fontSize: 14,
+        isWikiLinkActive: .constant(false), onLinkClick: nil, onInlineSelectionChange: nil
+    )
+    coordinator.configuration = MarkdownEditorConfiguration(editingMode: mode)
+    let state = MarkdownDisplayService.makeDisplayState(
+        from: text.wrappedValue, mode: mode, configuration: coordinator.configuration.coreConfiguration
+    )
+    let view = NativeTextView(usingTextLayoutManager: true)
+    view.configuration = coordinator.configuration
+    view.allowsUndo = true
+    view.string = state.display
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    try #require(window.makeFirstResponder(view))
+    view.setSelectedRange(state.displayRange(forStorageRange: selection))
+    view.delegate = coordinator
+    coordinator.textView = view
+    coordinator.lastSyncedText = text.wrappedValue
+    coordinator.syncEditorSession(storageText: text.wrappedValue, displayState: state, displaySelection: view.selectedRange())
+    return (view, coordinator, window)
 }
 
 @MainActor

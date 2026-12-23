@@ -123,9 +123,8 @@ struct RenderedTableLayoutRequest: Equatable {
         runtimeSettings: RenderedTableRuntimeSettings = .appKitCurrent
     ) {
         let coordinator = textView.delegate as? NativeTextViewCoordinator
-        let snapshot = coordinator?.editorSession.viewSnapshot
-        let resolvedDisplayState = displayState ?? coordinator?.displayState ?? snapshot?.displayState
-        let resolvedParsedDocument = parsedDocument ?? snapshot?.parsedDocument
+        let resolvedDisplayState = displayState ?? coordinator?.displayState
+        let resolvedParsedDocument = parsedDocument ?? coordinator?.editorSession.state.parsedDocument
         let resolvedConfiguration = configuration
             ?? coordinator?.configuration
             ?? (textView as? NativeTextView)?.configuration
@@ -158,18 +157,24 @@ struct RenderedTableLayoutRequest: Equatable {
     }
 
     static func == (lhs: RenderedTableLayoutRequest, rhs: RenderedTableLayoutRequest) -> Bool {
-        lhs.displayRange == rhs.displayRange
-            && lhs.textStorageID == rhs.textStorageID
-            && lhs.textLength == rhs.textLength
-            && lhs.textHash == rhs.textHash
-            && lhs.sourceHash == rhs.sourceHash
-            && lhs.displayHash == rhs.displayHash
-            && lhs.sourceRevealRangesFingerprint == rhs.sourceRevealRangesFingerprint
-            && lhs.containerWidth.rounded(.toNearestOrAwayFromZero) == rhs.containerWidth.rounded(.toNearestOrAwayFromZero)
-            && lhs.visibleRect == rhs.visibleRect
-            && lhs.fontName == rhs.fontName
-            && lhs.fontSize == rhs.fontSize
-            && lhs.runtimeSettings == rhs.runtimeSettings
+        lhs.visibleRect == rhs.visibleRect && lhs.canReuseCellMeasurements(from: rhs)
+    }
+
+    fileprivate func canReuseCellMeasurements(from other: RenderedTableLayoutRequest) -> Bool {
+        displayRange == other.displayRange
+            && textStorageID == other.textStorageID
+            && textLength == other.textLength
+            && textHash == other.textHash
+            && sourceHash == other.sourceHash
+            && displayHash == other.displayHash
+            && sourceRevealRangesFingerprint == other.sourceRevealRangesFingerprint
+            && containerWidth == other.containerWidth
+            && baseFont == other.baseFont
+            && runtimeSettings == other.runtimeSettings
+            && sourceText == other.sourceText
+            && displayState?.mode == other.displayState?.mode
+            && displayState?.display == other.displayState?.display
+            && displayState?.segments == other.displayState?.segments
     }
 
     private static func fingerprint(ranges: [NSRange]) -> Int {
@@ -205,10 +210,21 @@ final class RenderedTableLayoutCache {
         missCount += 1
         var resolvedManager = manager
         resolvedManager.runtimeSettings = request.runtimeSettings
+        // Row positions are viewport-relative. Re-query TextKit after scrolling,
+        // but keep the previous local cell layouts when only the viewport changed.
+        var measuredRows: [NSRange: RenderedTableLayout.RowFrame] = [:]
+        if let cachedRequest, request.canReuseCellMeasurements(from: cachedRequest) {
+            for layout in cachedLayouts {
+                for row in layout.rowFrames {
+                    measuredRows[row.row.displayRange] = row
+                }
+            }
+        }
         let layouts = resolvedManager.layouts(
             for: request,
             textView: textView,
-            layoutBridge: layoutBridge
+            layoutBridge: layoutBridge,
+            measuredRows: measuredRows
         )
         cachedRequest = request
         cachedLayouts = layouts
@@ -543,12 +559,14 @@ struct RenderedTableLayoutManager {
     func layouts(
         for request: RenderedTableLayoutRequest,
         textView: NSTextView,
-        layoutBridge: LayoutBridge?
+        layoutBridge: LayoutBridge?,
+        measuredRows: [NSRange: RenderedTableLayout.RowFrame] = [:]
     ) -> [RenderedTableLayout] {
         let parserBackedRows = rowFrames(
             for: request,
             textView: textView,
-            layoutBridge: layoutBridge
+            layoutBridge: layoutBridge,
+            measuredRows: measuredRows
         )
         if !parserBackedRows.isEmpty {
             return groupedLayouts(from: parserBackedRows)
@@ -752,6 +770,7 @@ struct RenderedTableLayoutManager {
     func styleAttributes(
         document: MarkdownParsedDocument,
         displayState: MarkdownDisplayState?,
+        scopedRanges: [NSRange]? = nil,
         baseFont: NSFont,
         fontName: String,
         fontSize: CGFloat,
@@ -792,6 +811,12 @@ struct RenderedTableLayoutManager {
                     continue
                 }
 
+                // Restyling a single paragraph must not parse and measure every other cell.
+                if let scopedRanges, !scopedRanges.contains(where: {
+                    NSIntersectionRange($0, rowDisplayRange).length > 0
+                }) {
+                    continue
+                }
                 var cellAttributes: [(range: NSRange, attributes: [NSAttributedString.Key: Any])] = []
                 var rowHasSoftBreak = false
                 var rowHasWrappedCell = false
@@ -1094,7 +1119,8 @@ struct RenderedTableLayoutManager {
     func rowFrames(
         for request: RenderedTableLayoutRequest,
         textView: NSTextView,
-        layoutBridge: LayoutBridge?
+        layoutBridge: LayoutBridge?,
+        measuredRows: [NSRange: RenderedTableLayout.RowFrame] = [:]
     ) -> [RenderedTableLayout.RowFrame] {
         guard let parsedDocument = request.parsedDocument,
               let displayState = request.displayState,
@@ -1163,14 +1189,20 @@ struct RenderedTableLayoutManager {
                     width: resolvedTableWidth,
                     height: max(8, input.rect.height)
                 ))
-                let measuredCellFrames = cellFrames(
-                    for: input.row,
-                    columnCount: columnCount,
-                    alignments: alignments,
-                    rowRect: provisionalRowRect,
-                    request: request,
-                    displayState: displayState
-                )
+                let measuredCellFrames: [RenderedTableLayout.CellFrame]
+                if let cached = measuredRows[input.displayRange],
+                   cached.row.cellCount == columnCount, cached.rowRect.width == resolvedTableWidth {
+                    measuredCellFrames = cached.cellFrames
+                } else {
+                    measuredCellFrames = cellFrames(
+                        for: input.row,
+                        columnCount: columnCount,
+                        alignments: alignments,
+                        rowRect: provisionalRowRect,
+                        request: request,
+                        displayState: displayState
+                    )
+                }
                 guard !measuredCellFrames.isEmpty else { continue }
 
                 let finalRowHeight = rowHeight(
@@ -1183,15 +1215,10 @@ struct RenderedTableLayoutManager {
                     width: resolvedTableWidth,
                     height: finalRowHeight
                 ))
-                let cellFrames = cellFrames(
-                    for: input.row,
-                    columnCount: columnCount,
-                    alignments: alignments,
-                    rowRect: effectiveRowRect,
-                    request: request,
-                    displayState: displayState
-                )
-                guard !cellFrames.isEmpty else { continue }
+                let columns = columnRects(rowRect: effectiveRowRect, columnCount: columnCount)
+                let cellFrames = measuredCellFrames.map { measured in
+                    positionedCell(measured, in: columns[measured.cell.column])
+                }
                 let layoutRow = RenderedTableLayout.Row(
                     key: input.displayRange.location,
                     displayRange: input.displayRange,
@@ -1203,7 +1230,7 @@ struct RenderedTableLayoutManager {
                     layoutID: layoutID(for: input.displayRange),
                     row: layoutRow,
                     rowRect: effectiveRowRect,
-                    columnRects: columnRects(rowRect: effectiveRowRect, columnCount: columnCount),
+                    columnRects: columns,
                     cellFrames: cellFrames
                 ))
                 rowY = effectiveRowRect.maxY
@@ -1252,6 +1279,31 @@ struct RenderedTableLayoutManager {
         "table-row-\(rowRange.location)-\(rowRange.length)"
     }
 
+    private func positionedCell(
+        _ measured: RenderedTableLayout.CellFrame,
+        in frameRect: CGRect
+    ) -> RenderedTableLayout.CellFrame {
+        guard frameRect != measured.frameRect else { return measured }
+        let content = contentRect(in: frameRect)
+        let used = measured.usedContentRect.offsetBy(
+            dx: content.minX - measured.contentRect.minX,
+            dy: content.minY - measured.contentRect.minY
+        )
+        return RenderedTableLayout.CellFrame(
+            cell: measured.cell,
+            frameRect: frameRect,
+            contentRect: content,
+            drawRect: alignedDrawRect(
+                usedHeight: max(1, ceil(used.height)),
+                contentRect: content,
+                verticalAlignment: measured.cell.verticalAlignment,
+                allowsDrawingSlack: runtimeSettings.rowHeightMode == .automatic
+            ),
+            usedContentRect: used,
+            hasOverflow: measured.hasOverflow
+        )
+    }
+
     private func cellFrames(
         for row: MarkdownTableRow,
         columnCount: Int,
@@ -1263,7 +1315,8 @@ struct RenderedTableLayoutManager {
         let nsSource = displayState.storage as NSString
         let nsDisplay = displayState.display as NSString
         return row.cells.sorted(by: { $0.columnIndex < $1.columnIndex }).compactMap { cell in
-            guard cell.contentRange.location != NSNotFound,
+            guard (0..<columnCount).contains(cell.columnIndex),
+                  cell.contentRange.location != NSNotFound,
                   NSMaxRange(cell.contentRange) <= nsSource.length else {
                 return nil
             }

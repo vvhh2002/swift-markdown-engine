@@ -78,6 +78,7 @@ final class NativeTextView: NSTextView {
     var pendingCaretRevealCoalescedCount = 0
     var pendingCaretRevealGeneration = 0
     var isApplyingMarkedText: Bool = false
+    private var isUnmarkingForCommit = false
     var markedTextOriginalDisplayRange: NSRange?
     var pendingSourcePasteFastPath: SourcePasteFastPathContext?
     var isApplyingWYSIWYGMarkdownSourcePaste = false
@@ -181,6 +182,10 @@ final class NativeTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let coordinator = delegate as? NativeTextViewCoordinator
         coordinator?.selectionEntryOrigin = .keyboard
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
         if event.charactersIgnoringModifiers == "\u{1b}",
            let coordinator,
            coordinator.collapseWYSIWYGEditingState(reason: .escape, textView: self) {
@@ -240,14 +245,12 @@ final class NativeTextView: NSTextView {
         }
         if modifiers == .command,
            event.charactersIgnoringModifiers?.lowercased() == "z" {
-            coordinator?.flushPendingPlainTypingBatch(reason: "undoShortcut", textView: self)
             if performCoreUndo?() == true {
                 return true
             }
         }
         if modifiers == [.command, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "z" {
-            coordinator?.flushPendingPlainTypingBatch(reason: "redoShortcut", textView: self)
             if performCoreRedo?() == true {
                 return true
             }
@@ -301,10 +304,23 @@ final class NativeTextView: NSTextView {
         return event.keyCode == 51 || event.keyCode == 117 || input == "\u{7F}" || input == "\u{8}"
     }
 
-    // AppKit skips textDidChange for setMarkedText, so markdown attrs (heading font, code-block bg) don't reach the marked range — restyle the affected paragraph to fix it.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        // Flush while the view still matches the batch, before AppKit inserts
+        // temporary characters and the pending display can no longer be mapped.
+        var replacementRange = replacementRange
+        if let coordinator = delegate as? NativeTextViewCoordinator,
+           let pending = coordinator.pendingPlainTypingBatch,
+           coordinator.flushPendingPlainTypingBatch(reason: "beginComposition", textView: self) {
+            replacementRange = pending.remappedDisplayRange(replacementRange, afterFlush: coordinator.displayState)
+        }
         let existingMarkedRange = markedRange()
         let isUpdatingExistingMarkedText = existingMarkedRange.location != NSNotFound && existingMarkedRange.length > 0
+        let markedText = replacementString(from: string)
+        if markedText.isEmpty, !isUnmarkingForCommit, isUpdatingExistingMarkedText,
+           markedTextOriginalDisplayRange != nil {
+            insertText("", replacementRange: existingMarkedRange)
+            return
+        }
         if isUnsafeRange(replacementRange) {
             insertTextWithoutAppKitUndoCoalescing(string, replacementRange: sanitizedReplacementRange(replacementRange))
             return
@@ -330,48 +346,44 @@ final class NativeTextView: NSTextView {
             selectedRange: selectedRange,
             replacementRange: appKitReplacementRange
         )
-        let markedText: String
-        if let attributed = string as? NSAttributedString {
-            markedText = attributed.string
-        } else {
-            markedText = String(describing: string)
-        }
         if !super.hasMarkedText() {
             let markedLength = (markedText as NSString).length
             installSyntheticMarkedTextRange(NSRange(location: appKitReplacementRange.location, length: markedLength))
         }
-        guard hasMarkedText(),
-              let coord = delegate as? NativeTextViewCoordinator else { return }
-        coord.updateEditorComposition(
+        guard hasMarkedText() else {
+            finishInputComposition()
+            return
+        }
+        (delegate as? NativeTextViewCoordinator)?.updateEditorComposition(
             markedText: markedText,
             replacementDisplayRange: compositionReplacementRange,
-            markedSelection: selectedRange,
-            textView: self
+            markedSelection: selectedRange
         )
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        // unmarkText can synchronously call insertText with the old preedit.
+        // Only the outer insert owns the candidate and the undo transaction.
+        guard !isUnmarkingForCommit else { return }
         let wasCommittingMarkedText = hasMarkedText() || markedTextOriginalDisplayRange != nil
         let compositionReplacementRange = markedTextOriginalDisplayRange
-        let committedMarkedRange = markedRange()
+        // AppKit can report a collapsed marked range at EOF even without a
+        // composition. Ordinary typing must use the actual insertion point.
+        let committedMarkedRange = wasCommittingMarkedText && !isApplyingWYSIWYGMarkdownSourcePaste
+            ? sanitizedQueryRange(markedRange()) : nil
         clearSyntheticMarkedTextRange()
-        let effectiveRange: NSRange
-        if isApplyingWYSIWYGMarkdownSourcePaste {
-            // A paste always targets the requested range. `markedRange()` reports a
-            // collapsed range at the end of the text when nothing is marked, which
-            // would otherwise move the paste to the end of the document.
-            effectiveRange = compositionReplacementRange
-                ?? effectiveInsertionRange(replacementRange)
-        } else {
-            effectiveRange = compositionReplacementRange
-                ?? sanitizedQueryRange(committedMarkedRange)
-                ?? effectiveInsertionRange(replacementRange)
-        }
+        let effectiveRange = compositionReplacementRange ?? committedMarkedRange
+            ?? effectiveInsertionRange(replacementRange)
         if wasCommittingMarkedText {
+            // Applying the candidate can trigger another unmark via setSelectedRange.
+            // Consume this range before calling back into AppKit.
+            markedTextOriginalDisplayRange = nil
+            isUnmarkingForCommit = true
             super.unmarkText()
+            isUnmarkingForCommit = false
         }
         if wasCommittingMarkedText,
-           commitWYSIWYGInputComposition(
+           commitInputComposition(
                insertString,
                replacementDisplayRange: compositionReplacementRange ?? effectiveRange
            ) {
@@ -404,17 +416,57 @@ final class NativeTextView: NSTextView {
         setSelectedRangeIfNeeded(NSRange(location: 0, length: currentTextLength()))
     }
 
+    func prepareForDocumentReplacement() {
+        if hasMarkedText() || markedTextOriginalDisplayRange != nil {
+            // The normal unmark path commits the preedit into the current binding.
+            isUnmarkingForCommit = true
+            clearSyntheticMarkedTextRange()
+            markedTextOriginalDisplayRange = nil
+            super.unmarkText()
+            inputContext?.discardMarkedText()
+            isUnmarkingForCommit = false
+        }
+        pendingSourcePasteFastPath = nil
+        pendingCaretRevealGeneration &+= 1
+        pendingCaretRevealWorkItem?.cancel()
+        pendingCaretRevealWorkItem = nil
+        pendingCaretRevealPolicy = nil
+        pendingCaretRevealRange = nil
+        pendingCaretRevealReason = nil
+        pendingCaretRevealCoalescedCount = 0
+        clearInitialWYSIWYGTopLock(reason: "documentReplacement", expectedDeadline: nil)
+        pointerMouseDownMutationRevision &+= 1
+        pointerScrollLockOrigin = nil
+        pointerScrollLockUntil = nil
+        suppressPostClickMomentumScrollUntil = nil
+        suppressPostClickMomentumScrollOrigin = nil
+        suppressPostClickMomentumScrollStartedAt = nil
+        suppressTypingRevealUntil = nil
+        typingRevealScrollOrigin = nil
+        typingViewportAnchorOrigin = nil
+        typingViewportAnchorUntil = nil
+        suppressAutoRevealOnce = false
+        suppressAutoRevealUntil = nil
+        suppressPointerStaticClickCorrectionUntil = nil
+    }
+
     override func unmarkText() {
+        guard !isUnmarkingForCommit else { return }
         let marked = markedRange()
-        clearSyntheticMarkedTextRange()
-        markedTextOriginalDisplayRange = nil
         if marked.location != NSNotFound, isUnsafeRange(marked) {
+            clearSyntheticMarkedTextRange()
+            finishInputComposition()
             return
         }
-        super.unmarkText()
-        if let coord = delegate as? NativeTextViewCoordinator {
-            coord.editorSession.dispatch(.clearComposition)
+        if !isApplyingMarkedText, markedTextOriginalDisplayRange != nil,
+           marked.location != NSNotFound, marked.length > 0 {
+            // Accept the literal preedit with the same replacement range as a candidate.
+            insertText((string as NSString).substring(with: marked), replacementRange: marked)
+            return
         }
+        clearSyntheticMarkedTextRange()
+        super.unmarkText()
+        finishInputComposition()
     }
 
     override func hasMarkedText() -> Bool {
@@ -448,7 +500,7 @@ final class NativeTextView: NSTextView {
 
     func finishInputComposition() {
         markedTextOriginalDisplayRange = nil
-        if let coord = delegate as? NativeTextViewCoordinator {
+        if let coord = delegate as? NativeTextViewCoordinator, coord.editorSession.state.composition != nil {
             coord.editorSession.dispatch(.clearComposition)
         }
     }
@@ -582,27 +634,52 @@ final class NativeTextView: NSTextView {
         super.insertText(insertString, replacementRange: replacementRange)
     }
 
-    private func commitWYSIWYGInputComposition(
+    private func commitInputComposition(
         _ insertString: Any,
         replacementDisplayRange: NSRange
     ) -> Bool {
-        guard configuration.editingMode == .wysiwyg,
-              let coordinator = delegate as? NativeTextViewCoordinator,
+        guard let coordinator = delegate as? NativeTextViewCoordinator,
               let displayState = coordinator.displayState,
-              displayState.mode == .wysiwyg else {
+              displayState.mode == configuration.editingMode else {
             return false
         }
         let replacement = replacementString(from: insertString)
+        if replacement.isEmpty {
+            // Cancel the preedit without replacing the original selection or recording an edit.
+            let wasProgrammatic = coordinator.isProgrammaticEdit
+            coordinator.isProgrammaticEdit = true
+            defer { coordinator.isProgrammaticEdit = wasProgrammatic }
+            let display = displayState.display as NSString
+            let selection = sanitizedRange(replacementDisplayRange, textLength: display.length)
+                ?? coordinator.editorSession.state.selection.displayRange
+            AppKitRenderAdapter.applyDisplayText(displayState.display, to: self)
+            setSelectedRangeIfNeeded(selection)
+            if selection.length > 0 {
+                coordinator.restyleTextView(
+                    self,
+                    paragraphCandidates: [display.paragraphRange(for: selection)],
+                    document: coordinator.editorSession.state.parsedDocument
+                )
+            }
+            return true
+        }
         let replacementLength = (replacement as NSString).length
-        let storageRange = inputCompositionSession().storageSelection(forDisplayRange: replacementDisplayRange)
-        coordinator.updateEditorComposition(
+        let state = coordinator.updateEditorComposition(
             markedText: replacement,
             replacementDisplayRange: replacementDisplayRange,
             markedSelection: NSRange(location: replacementLength, length: 0),
-            textView: self,
             committing: true
-        )
-        let applied = coordinator.applyWYSIWYGStorageEdit(
+        ).state
+        guard let selection = state.composition?.replacementSelection else { return false }
+        if displayState.mode == .source {
+            let result = coordinator.editorSession.dispatch(
+                .commitComposition(replacement, replacementSelection: selection, source: .typing)
+            )
+            coordinator.applyEditorSessionResult(result, to: self, reason: "typing")
+            return true
+        }
+        let storageRange = selection.storageRange
+        return coordinator.applyWYSIWYGStorageEdit(
             MarkdownTextEdit(
                 range: storageRange,
                 replacement: replacement,
@@ -611,7 +688,6 @@ final class NativeTextView: NSTextView {
             to: self,
             checksShouldChange: false,
             actionName: "Commit Marked Text",
-            reassertSelectionAsync: true,
             preservesTouchedSourceReveal: coordinator.shouldPreserveTouchedSourceReveal(
                 for: replacementDisplayRange,
                 displayText: displayState.display,
@@ -619,8 +695,6 @@ final class NativeTextView: NSTextView {
             ),
             suppressesTransientTypingReveal: true
         )
-        _ = coordinator.editorSession.dispatch(.clearComposition)
-        return applied
     }
 
     private func applyWYSIWYGSourceRevealInsertion(
@@ -630,6 +704,21 @@ final class NativeTextView: NSTextView {
     ) -> Bool {
         guard configuration.editingMode == .wysiwyg,
               let coordinator = delegate as? NativeTextViewCoordinator else {
+            return false
+        }
+        let replacement = replacementString(from: insertString)
+        var replacementRange = replacementRange
+        if let pending = coordinator.pendingPlainTypingBatch {
+            // The delegate owns the pending projection and will remap the next
+            // edit if a structural character ends the batch.
+            guard isApplyingWYSIWYGMarkdownSourcePaste else { return false }
+            if coordinator.flushPendingPlainTypingBatch(reason: "markdownPaste", textView: self) {
+                replacementRange = pending.remappedDisplayRange(replacementRange, afterFlush: coordinator.displayState)
+            }
+        }
+        if !isApplyingWYSIWYGMarkdownSourcePaste, synchronizesVisibleSourceReveal,
+           !coordinator.shouldRunTypingRules(replacement: replacement, affectedRange: replacementRange),
+           coordinator.displayState?.display == string {
             return false
         }
         if synchronizesVisibleSourceReveal {
@@ -648,7 +737,6 @@ final class NativeTextView: NSTextView {
             return false
         }
 
-        let replacement = replacementString(from: insertString)
         let mappedStorageRange = displayState.storageRange(forDisplayRange: replacementRange)
         let storageRange = adjustedStorageRangeForWYSIWYGMarkdownSourcePaste(
             mappedStorageRange,
@@ -661,7 +749,8 @@ final class NativeTextView: NSTextView {
             affectedRange: storageRange,
             replacement: replacement,
             configuration: coordinator.configuration.coreConfiguration,
-            horizontalRuleFillColumnCount: coordinator.horizontalRuleFillColumnCount(for: self)
+            horizontalRuleFillColumnCount: coordinator.horizontalRuleFillColumnCount(for: self),
+            markup: coordinator.parsedDocument(for: displayState.storage).markup
         ) ?? MarkdownTextEdit(
             range: storageRange,
             replacement: replacement,

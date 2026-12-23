@@ -33,7 +33,7 @@ extension NativeUITextViewWrapper.Coordinator {
                   textView.bounds.height > 1,
                   let displayState = self.displayState,
                   displayState.mode == .wysiwyg,
-                  let notificationName = textView.markdownConfiguration.services.bus.renderedElementBoxesDidChange else {
+                  textView.markdownConfiguration.services.bus.renderedElementBoxesDidChange == notificationName else {
                 return
             }
             self.publishRenderedElementBoxesDebugNow(

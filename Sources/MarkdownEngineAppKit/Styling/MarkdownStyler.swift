@@ -223,6 +223,7 @@ enum MarkdownStyler {
             let tableAttributes = renderedTableLayoutAttributes(
                 document: document,
                 displayState: displayState,
+                scopedRanges: scopedRanges,
                 baseFont: baseFont,
                 fontName: fontName,
                 fontSize: fontSize,
@@ -307,6 +308,7 @@ extension MarkdownStyler {
     static func renderedTableLayoutAttributes(
         document: MarkdownParsedDocument,
         displayState: MarkdownDisplayState?,
+        scopedRanges: [NSRange]? = nil,
         baseFont: NSFont,
         fontName: String,
         fontSize: CGFloat,
@@ -316,6 +318,7 @@ extension MarkdownStyler {
         RenderedTableLayoutManager(runtimeSettings: .appKitCurrent).styleAttributes(
             document: document,
             displayState: displayState,
+            scopedRanges: scopedRanges,
             baseFont: baseFont,
             fontName: fontName,
             fontSize: fontSize,

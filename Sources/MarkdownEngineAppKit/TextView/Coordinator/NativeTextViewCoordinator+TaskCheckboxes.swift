@@ -11,10 +11,11 @@ import MarkdownEngineCore
 extension NativeTextViewCoordinator {
     @discardableResult
     func applyTaskCheckboxToggle(
-        displayRange: NSRange,
+        displayRange requestedRange: NSRange,
         in textView: NSTextView,
         actionName: String = "Toggle Task"
     ) -> Bool {
+        let displayRange = flushAndRemapDisplayRange(requestedRange, in: textView, reason: "taskCheckbox")
         let sourceText: String
         let sourceSelection: NSRange
         if configuration.editingMode == .wysiwyg,
