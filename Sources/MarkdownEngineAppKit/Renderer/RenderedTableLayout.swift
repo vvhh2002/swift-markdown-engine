@@ -781,7 +781,7 @@ struct RenderedTableLayoutManager {
                 .sorted { $0.range.location < $1.range.location }
             let columnCount = max(1, columns.map(\.index).max().map { $0 + 1 } ?? 0)
 
-            for rowNode in rows {
+            for (rowIndex, rowNode) in rows.enumerated() {
                 let rowDisplayRange = displayParagraphRange(
                     containing: displayState.displayRange(forStorageRange: rowNode.range),
                     in: nsDisplay
@@ -888,7 +888,17 @@ struct RenderedTableLayoutManager {
                 )
                 paragraph.minimumLineHeight = rowHeight
                 paragraph.maximumLineHeight = rowHeight
-                paragraph.paragraphSpacing = automaticCellDrawingSlack + 4
+                // The rows of a table are drawn edge to edge. Their backing lines lie
+                // under them only with nothing between them, and TextKit finds its
+                // selection highlight and caret on the backing lines. Room after the
+                // table stays with the last row.
+                paragraph.paragraphSpacing = rowIndex == rows.count - 1 ? automaticCellDrawingSlack + 4 : 0
+                paragraph.tabStops = tabStops(
+                    columnCount: max(columnCount, cells.count),
+                    columns: columns,
+                    baseFont: baseFont,
+                    layoutBridge: layoutBridge
+                )
 
                 result.append((rowDisplayRange, [
                     .paragraphStyle: paragraph,
@@ -910,6 +920,38 @@ struct RenderedTableLayoutManager {
         }
 
         return result
+    }
+
+    /// The tab stops that put a row's text on its cells: one per column, at the
+    /// content edge the column is aligned to. The leading tab of a row and the ones
+    /// between its cells take each cell's text to its stop, so the row's backing text
+    /// lies under the text the cells are drawn with.
+    func tabStops(
+        columnCount: Int,
+        columns: [MarkdownTableColumn],
+        baseFont: NSFont,
+        layoutBridge: LayoutBridge?
+    ) -> [NSTextTab] {
+        let count = max(1, columnCount)
+        let columnWidth = tableWidth(
+            columnCount: columnCount,
+            baseFont: baseFont,
+            layoutBridge: layoutBridge
+        ) / CGFloat(count)
+        let alignmentByColumn = Dictionary(uniqueKeysWithValues: columns.map { ($0.index, $0.alignment) })
+        let padding = runtimeSettings.padding
+        return (0..<count).map { column in
+            let leading = CGFloat(column) * columnWidth + padding.left
+            let trailing = CGFloat(column + 1) * columnWidth - padding.right
+            switch alignmentByColumn[column] ?? .none {
+            case .right:
+                return NSTextTab(textAlignment: .right, location: trailing)
+            case .center:
+                return NSTextTab(textAlignment: .center, location: (leading + trailing) / 2)
+            case .none, .left:
+                return NSTextTab(textAlignment: .left, location: leading)
+            }
+        }
     }
 
     func rowHeight(

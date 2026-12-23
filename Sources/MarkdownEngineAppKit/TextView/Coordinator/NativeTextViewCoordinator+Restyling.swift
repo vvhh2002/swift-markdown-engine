@@ -130,6 +130,7 @@ extension NativeTextViewCoordinator {
             layoutBridge: layoutBridge
         )
         rebuildTimer.mark("styleApply")
+        tableStylingWidth = layoutBridge?.tableLayoutWidth
 
         textView.typingAttributes = TextStylingService.makeBaseTypingAttributes(
             font: baseFont,

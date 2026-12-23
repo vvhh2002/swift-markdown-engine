@@ -710,6 +710,220 @@ struct MarkdownEngineAppKitTests {
         #expect(content.attribute(.backgroundColor, at: plainRange.location, effectiveRange: nil) == nil)
     }
 
+    /// A text view in a scroll view that shows `source` in WYSIWYG, with its table laid out.
+    @MainActor
+    private func renderedTableFixture(
+        _ source: String,
+        width: CGFloat = 360,
+        height: CGFloat = 220
+    ) throws -> (
+        scrollView: ClampedScrollView,
+        textView: NativeTextView,
+        bridge: LayoutBridge,
+        coordinator: NativeTextViewCoordinator,
+        state: MarkdownDisplayState
+    ) {
+        let displayState = MarkdownDisplayService.makeDisplayState(from: source, mode: .wysiwyg)
+        var bindingText = source
+        var isWikiLinkActive = false
+        let coordinator = NativeTextViewCoordinator(
+            text: Binding(get: { bindingText }, set: { bindingText = $0 }),
+            fontName: NSFont.systemFont(ofSize: 14).fontName,
+            fontSize: 14,
+            isWikiLinkActive: Binding(get: { isWikiLinkActive }, set: { isWikiLinkActive = $0 }),
+            onLinkClick: nil,
+            onInlineSelectionChange: nil
+        )
+        coordinator.configuration = MarkdownEditorConfiguration(editingMode: .wysiwyg)
+        coordinator.displayState = displayState
+        let fixture = try makeRenderedTableNativeTextViewFixture(
+            state: displayState,
+            coordinator: coordinator,
+            width: width,
+            height: height
+        )
+        return (fixture.scrollView, fixture.textView, fixture.bridge, coordinator, displayState)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableRowsLieUnderTheirBackingLines() throws {
+        let fixture = try renderedTableFixture("""
+        | Name | Count |
+        | --- | --- |
+        | one | two |
+        | three | four |
+        """)
+        let layouts = fixture.coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView)
+        let rows = try #require(layouts.first?.rowFrames)
+        #expect(rows.count == 3)
+
+        // TextKit draws its selection highlight and caret on the backing lines. A row
+        // covers its line only when the two are the same rect, so the highlight lands
+        // on the row that is selected.
+        for (index, row) in rows.enumerated() {
+            let backing = try #require(
+                fixture.textView.viewRect(forCharacterRange: row.row.displayRange, using: fixture.bridge)
+            )
+            #expect(abs(backing.minX - row.rowRect.minX) < 0.5, "row \(index)")
+            #expect(abs(backing.minY - row.rowRect.minY) < 0.5, "row \(index): line \(backing), row \(row.rowRect)")
+            #expect(abs(backing.height - row.rowRect.height) < 0.5, "row \(index)")
+
+            // Nothing between two rows; the room after the table stays with the last one.
+            let style = try #require(
+                fixture.textView.textStorage?.attribute(.paragraphStyle, at: row.row.displayRange.location, effectiveRange: nil)
+                    as? NSParagraphStyle
+            )
+            if index < rows.count - 1 {
+                #expect(style.paragraphSpacing == 0, "row \(index)")
+            } else {
+                #expect(style.paragraphSpacing > 0, "row \(index)")
+            }
+        }
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableBackingTextSitsOnItsCells() throws {
+        let fixture = try renderedTableFixture("""
+        | Left | Center | Right |
+        | :--- | :----: | ----: |
+        | alpha | beta | gamma |
+        | a longer left cell | b | g |
+        """)
+        let layouts = fixture.coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView)
+        let row = try #require(layouts.first?.rowFrames.dropFirst().first)
+        let originX = fixture.textView.textContainerOrigin.x
+        let textContentManager = try #require(fixture.textView.textLayoutManager?.textContentManager)
+
+        // Each column's tab stop is at the content edge the column aligns to.
+        let style = try #require(
+            fixture.textView.textStorage?.attribute(.paragraphStyle, at: row.row.displayRange.location, effectiveRange: nil)
+                as? NSParagraphStyle
+        )
+        #expect(style.tabStops.count == row.cellFrames.count)
+        // The leading tab and the ones between the cells take each cell's text to its
+        // stop, so the row's backing glyphs lie under the glyphs the cells are drawn with.
+        for cell in row.cellFrames {
+            let content = cell.contentRect
+            let alignment = (cell.cell.content.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.alignment
+            let tab = try #require(style.tabStops.first { $0.location >= content.minX - originX - 0.5 })
+            let expectedTabLocation: CGFloat
+            var expectedTextMinX: CGFloat?
+            var expectedTextMaxX: CGFloat?
+            switch alignment {
+            case .right:
+                expectedTabLocation = content.maxX - originX
+                expectedTextMaxX = content.maxX - originX
+                #expect(tab.alignment == .right)
+            case .center:
+                expectedTabLocation = content.midX - originX
+                #expect(tab.alignment == .center)
+            default:
+                expectedTabLocation = content.minX - originX
+                expectedTextMinX = content.minX - originX
+                #expect(tab.alignment == .left)
+            }
+            #expect(abs(tab.location - expectedTabLocation) < 0.5, "column \(cell.cell.column)")
+
+            let start = try #require(textContentManager.location(textContentManager.documentRange.location, offsetBy: cell.cell.displayRange.location))
+            let end = try #require(textContentManager.location(start, offsetBy: cell.cell.displayRange.length))
+            var textRect: CGRect?
+            let cellTextRange = try #require(NSTextRange(location: start, end: end))
+            fixture.textView.textLayoutManager?.enumerateTextSegments(
+                in: cellTextRange,
+                type: .standard,
+                options: []
+            ) { _, frame, _, _ in
+                textRect = textRect.map { $0.union(frame) } ?? frame
+                return true
+            }
+            let text = try #require(textRect, "column \(cell.cell.column)")
+            if let expectedTextMinX {
+                #expect(abs(text.minX - expectedTextMinX) < 0.5, "column \(cell.cell.column): text \(text)")
+            }
+            if let expectedTextMaxX {
+                #expect(abs(text.maxX - expectedTextMaxX) < 0.5, "column \(cell.cell.column): text \(text)")
+            }
+        }
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableClicksFindTheCellTheyLandOnWhenScrolled() throws {
+        let filler = (1...30).map { "Filler paragraph \($0) with a line of its own." }.joined(separator: "\n\n")
+        let fixture = try renderedTableFixture(
+            filler + "\n\n| Name | Count |\n| --- | --- |\n| one | two |\n| three | four |\n",
+            height: 200
+        )
+        let clip = fixture.scrollView.contentView
+        let layoutsBeforeScroll = fixture.coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView)
+        let firstRowY = try #require(layoutsBeforeScroll.first?.rowFrames.first?.rowRect.minY)
+        try #require(firstRowY > 400, "the table starts below the first viewport")
+
+        clip.setBoundsOrigin(NSPoint(x: 0, y: firstRowY - 100))
+        fixture.scrollView.reflectScrolledClipView(clip)
+        fixture.textView.textLayoutManager?.ensureLayout(for: fixture.textView.textLayoutManager!.documentRange)
+        let scrollOffset = clip.bounds.origin
+        #expect(scrollOffset.y > 0)
+
+        // The layout measures its rects from the visible top. A click arrives as a point
+        // in the text view, which is further down by the scroll offset.
+        let layouts = fixture.coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView)
+        let cells = layouts.flatMap(\.rowFrames).flatMap(\.cellFrames)
+        #expect(cells.count == 6)
+        for cell in cells {
+            let visiblePoint = CGPoint(x: cell.contentRect.minX + 4, y: cell.contentRect.midY)
+            let documentPoint = CGPoint(x: visiblePoint.x, y: visiblePoint.y + scrollOffset.y)
+            let windowPoint = clip.convert(documentPoint, to: nil)
+            let context = try #require(fixture.textView.makePointerTextHitContext(windowPoint: windowPoint))
+            let hit = try #require(context.renderedTableHit?.cellHit, "cell «\(cell.cell.content.string)» at \(visiblePoint)")
+            #expect(hit.displayRange == cell.cell.displayRange)
+            // The click lands a few points into the cell's text, so the insertion
+            // point is one of the cell's own positions.
+            #expect((cell.cell.displayRange.location...NSMaxRange(cell.cell.displayRange)).contains(context.chosenDisplayIndex))
+        }
+        // Drawing moves the rects by the same distance the other way.
+        let drawOffset = MarkdownTextLayoutFragment.tableDrawOffset(in: fixture.textView)
+        #expect(abs(drawOffset.x - (scrollOffset.x - fixture.textView.textContainerOrigin.x)) < 0.001)
+        #expect(abs(drawOffset.y - (scrollOffset.y - fixture.textView.textContainerOrigin.y)) < 0.001)
+    }
+
+    @MainActor
+    @Test func appKitRenderedTableRowsAreStyledAgainWhenTheWidthChanges() throws {
+        let fixture = try renderedTableFixture("| Name | Count |\n| --- | --- |\n| one | two |\n")
+        let rowLocation = try #require(fixture.coordinator.renderedTableLayouts(intersecting: nil, in: fixture.textView).first?.rowFrames.dropFirst().first?.row.displayRange.location)
+        let font = fixture.textView.baseFont
+        let manager = RenderedTableLayoutManager(runtimeSettings: .appKitCurrent)
+
+        func tabLocations() throws -> [CGFloat] {
+            let style = try #require(
+                fixture.textView.textStorage?.attribute(.paragraphStyle, at: rowLocation, effectiveRange: nil) as? NSParagraphStyle
+            )
+            return style.tabStops.map(\.location)
+        }
+        func secondColumnTab() throws -> CGFloat {
+            let width = try #require(fixture.bridge.tableLayoutWidth)
+            return manager.tableWidth(columnCount: 2, baseFont: font, layoutBridge: fixture.bridge) / 2
+                + manager.runtimeSettings.padding.left
+        }
+
+        // The fixture styles its rows with the text view already sized.
+        #expect(try abs(tabLocations().last! - secondColumnTab()) < 0.5)
+
+        // A wider text view makes the table wider, and the rows are styled for it.
+        let narrowTab = try tabLocations().last!
+        fixture.scrollView.frame.size.width = 860
+        fixture.scrollView.tile()
+        fixture.textView.syncManagedWidth(to: fixture.scrollView)
+        fixture.coordinator.restyleTablesStyledAtAnotherWidth(in: fixture.textView)
+        let wideTab = try tabLocations().last!
+        #expect(wideTab > narrowTab + 100)
+        #expect(try abs(wideTab - secondColumnTab()) < 0.5)
+        #expect(fixture.coordinator.tableStylingWidth == fixture.bridge.tableLayoutWidth)
+
+        // Nothing changes at the same width.
+        fixture.coordinator.restyleTablesStyledAtAnotherWidth(in: fixture.textView)
+        #expect(try tabLocations().last! == wideTab)
+    }
+
     @Test func appKitRenderedTableLayoutCollectsDrawableCellsFromAttributes() throws {
         let source = """
         | Left | Center | Right |

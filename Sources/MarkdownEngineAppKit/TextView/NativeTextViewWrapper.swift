@@ -314,6 +314,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             if abs(newWidth - lastObservedViewportWidth) > 0.5 {
                 lastObservedViewportWidth = newWidth
                 configureTextLayout(textView, in: scrollView, configuration: textView.configuration)
+                coordinator.restyleTablesStyledAtAnotherWidth(in: textView)
                 textView.invalidateLineNumberRuler()
                 coordinator.didEnsureLayoutForCurrentDocument = false
                 coordinator.updateCodeBlockSelection(textView: textView)
@@ -523,6 +524,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         if let nativeTextView = nsView.documentView as? NativeTextView {
             configureTextLayout(nativeTextView, in: nsView, configuration: configuration)
+            context.coordinator.restyleTablesStyledAtAnotherWidth(in: nativeTextView)
         }
         // Refresh services/theme when the embedder hands us a new configuration
         // (e.g. when the available wiki-link targets change). Cheap pointer-/

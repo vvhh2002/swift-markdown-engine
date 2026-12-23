@@ -1185,8 +1185,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
             var rows = renderedTableRowsFromLayout(
                 intersecting: intersection,
-                textStorage: ts,
-                at: point
+                textStorage: ts
             )
             let layoutRowCount = rows.count
             var usedFallbackRows = false
@@ -1296,17 +1295,31 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         draw()
     }
 
+    /// How far to move a rendered table's rects from what `viewRect(forCharacterRange:)`
+    /// measures to the text container's coordinates: that method adds the container
+    /// origin and takes the scroll offset off, so both go back on the other way round.
+    static func tableDrawOffset(in textView: NSTextView) -> CGPoint {
+        let scrollOffset = textView.enclosingScrollView?.contentView.bounds.origin ?? .zero
+        let containerOrigin = textView.textContainerOrigin
+        return CGPoint(
+            x: scrollOffset.x - containerOrigin.x,
+            y: scrollOffset.y - containerOrigin.y
+        )
+    }
+
+    /// A fragment draws in its own coordinates, with the fragment's origin at zero,
+    /// so the fragment's place in the container comes off too.
     private func renderedTableRowsFromLayout(
         intersecting displayRange: NSRange,
-        textStorage: NSTextStorage,
-        at point: CGPoint
+        textStorage: NSTextStorage
     ) -> [TableRowDrawInfo] {
         guard let textView = textLayoutManager?.textContainer?.textView else {
             return []
         }
+        let containerOffset = Self.tableDrawOffset(in: textView)
         let drawOffset = CGPoint(
-            x: point.x - layoutFragmentFrame.origin.x,
-            y: point.y - layoutFragmentFrame.origin.y
+            x: containerOffset.x - layoutFragmentFrame.origin.x,
+            y: containerOffset.y - layoutFragmentFrame.origin.y
         )
         if let coordinator = textView.delegate as? NativeTextViewCoordinator {
             return coordinator.renderedTableLayouts(

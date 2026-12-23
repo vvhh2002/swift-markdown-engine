@@ -135,8 +135,10 @@ extension NativeTextView {
             viewportFractionHitIndex = NSNotFound
             viewportCaretHitIndex = NSNotFound
         }
+        // The table layout measures its rects with the scroll offset taken off, as
+        // `viewRect(forCharacterRange:)` does, so the point has to match.
         let renderedTableHit = includeHitTesting
-            ? renderedTableHit(at: localPoint, visibleRange: visibleRange)
+            ? renderedTableHit(at: viewportPoint ?? localPoint, visibleRange: visibleRange)
             : nil
         let renderedTableCellHit = renderedTableHit?.cellHit
 
@@ -177,6 +179,8 @@ extension NativeTextView {
         )
     }
 
+    /// - Parameter textViewPoint: A point in the text view's coordinates less the
+    ///   scroll offset, the space `viewRect(forCharacterRange:)` returns rects in.
     func renderedTableHit(
         at textViewPoint: CGPoint,
         visibleRange: NSRange?

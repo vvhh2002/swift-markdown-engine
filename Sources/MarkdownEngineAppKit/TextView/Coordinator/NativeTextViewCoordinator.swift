@@ -164,6 +164,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPlainTypingFlushWorkItem: DispatchWorkItem?
     var pendingRenderedTablePointerSourceSelection: RenderedTablePointerSourceSelection?
     let renderedTableLayoutCache = RenderedTableLayoutCache()
+    /// The container width the table rows in the text storage were last styled at.
+    var tableStylingWidth: CGFloat?
     var lastPublishedCodeBlockSelectionsEmpty = true
     var typingSemanticRefreshGeneration = 0
     var typingSemanticRefreshWorkItem: DispatchWorkItem?
