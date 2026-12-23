@@ -682,6 +682,14 @@ struct MarkdownEngineCoreTests {
         }
     }
 
+    @Test func bareEmailDetectionSkipsLongWordsAndPreservesAddresses() {
+        let word = String(repeating: "a", count: 16_000)
+        #expect(bracketTokens(word).isEmpty)
+        let email = "first.last+tag@example.org"
+        #expect(bracketTokens(word + " " + email + " and \\*escaped\\*") == [email])
+        #expect(bracketTokens("before " + word + "@example.org") == [word + "@example.org"])
+    }
+
     @Test func tokenizerParsesLinkTextWithCodeSpansNestedBracketsAndParenthesizedDestinations() {
         let text = """
         [link with `code`](https://example.com/a) and [outer [inner] text](https://example.com/b)
@@ -1278,6 +1286,36 @@ struct MarkdownEngineCoreTests {
         #expect(state.displayRanges(forBlockID: mermaidBlock.id).count == 1)
         #expect(state.block(containingDisplayLocation: state.displayRanges(forBlockID: mermaidBlock.id)[0].location)?.id == mermaidBlock.id)
         #expect(mermaidBlock.renderedRuntime?.state == .sourceExpanded)
+    }
+
+    @Test func displaySegmentsFollowInnermostBlockBoundaries() {
+        let text = """
+        # Title
+
+        > A **quote**
+        > next
+
+        - one
+          - two
+
+        | a | b |
+        | - | - |
+        |   | c |
+
+        ![Alt](https://example.com/image.png)
+        """
+        for mode in [MarkdownEditingMode.source, .wysiwyg] {
+            let state = MarkdownDisplayService.makeDisplayState(from: text, mode: mode)
+            let mapping = state.documentModel.sourceMapping
+            for segment in state.segments {
+                let range = segment.storageRange
+                #expect(segment.blockID == mapping.blockID(containingStorageLocation: range.location))
+                guard case .text = segment.kind, range.length == segment.displayRange.length else { continue }
+                for entry in mapping.entries(intersecting: range) {
+                    #expect(NSIntersectionRange(entry.sourceRange.nsRange, range) == range)
+                }
+            }
+        }
     }
 
     @Test func markdownDisplaySegmentsCarryBlockIdentityAcrossWysiwygProjection() throws {
@@ -5499,6 +5537,45 @@ struct MarkdownEngineCoreTests {
         #expect(!cancel.didChangeDocument)
         #expect(session.history.count == 1)
         #expect(session.state.composition == nil)
+    }
+
+    @Test func editorSessionExternalReplacementIsolatesHistoryAndSelection() {
+        var session = EditorSession(documentId: "A", text: "a", selectedRange: NSRange(location: 1, length: 0))
+        session.dispatch(.insertText("b", replacing: nil, source: .typing))
+        let revision = session.state.revision
+        session.replaceExternalState(text: "ab", selectedStorageRange: NSRange(location: 1, length: 0))
+        #expect(session.canUndo)
+        #expect(session.state.revision == revision)
+
+        session.replaceExternalState(documentId: "B", text: "ab")
+        #expect(session.state.revision > revision)
+        #expect(session.state.selection.storageRange == NSRange(location: 0, length: 0))
+        #expect(!session.undo().didChangeDocument)
+        #expect(session.state.sourceText == "ab")
+
+        session.dispatch(.insertText("x", replacing: nil, source: .typing))
+        _ = session.undo()
+        #expect(session.canRedo)
+        session.replaceExternalState(text: "cd")
+        #expect(!session.redo().didChangeDocument)
+        #expect(session.state.sourceText == "cd")
+    }
+
+    @Test func editorSessionRejectsStaleExternalProjection() {
+        var session = EditorSession(documentId: "A", text: "a")
+        session.dispatch(.insertText("b", replacing: nil, source: .typing))
+        let old = session.state
+        session.replacePrecomputedExternalState(
+            documentId: "B", text: "# New", parsedDocument: old.parsedDocument, displayState: old.displayState
+        )
+        #expect(session.state.displayState.storage == "# New")
+        #expect(session.state.parsedDocument.text == "# New")
+        #expect(!session.canUndo)
+
+        session.dispatch(.insertText("c", replacing: nil, source: .typing))
+        session.replacePresentationState(displayState: old.displayState)
+        #expect(!session.canUndo)
+        #expect(NSMaxRange(session.state.selection.storageRange) <= old.sourceText.utf16.count)
     }
 
     @Test func editorSessionUndoRedoUsesCoreHistory() {

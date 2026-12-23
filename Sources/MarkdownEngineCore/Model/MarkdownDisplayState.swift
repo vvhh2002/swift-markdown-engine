@@ -1126,45 +1126,16 @@ public enum MarkdownDisplayService {
         emojiResolver: (any EmojiShortcodeResolver)? = nil,
         documentURL: URL? = nil
     ) -> MarkdownDisplayState {
-        let document = MarkdownParsedDocument.parse(storageText, configuration: configuration)
-        let expandedTokenIndices = activeTokenIndices.union(sourceRevealTokenIndices)
-        let expandedBlockIDs = Set(document.markup.descendants(includingSelf: true).compactMap { node -> MarkdownBlockID? in
-            guard let tokenIndex = node.tokenIndex,
-                  expandedTokenIndices.contains(tokenIndex) else {
-                return nil
-            }
-            return MarkdownBlockID(node.range)
-        })
-        let documentModel = MarkdownDocumentModel.build(
-            from: storageText,
-            markup: document.markup,
-            expandedBlockIDs: expandedBlockIDs
-        )
-        let state = buildDisplayState(
-            storageText: storageText,
+        makeDisplayState(
+            from: MarkdownParsedDocument.parse(storageText, configuration: configuration),
             mode: mode,
-            markup: document.markup,
             activeTokenIndices: activeTokenIndices,
             sourceRevealTokenIndices: sourceRevealTokenIndices,
             sourceRevealRanges: sourceRevealRanges,
             sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
             configuration: configuration,
-            documentModel: documentModel,
             emojiResolver: emojiResolver,
             documentURL: documentURL
-        )
-        let metadata = wikiLinkMetadata(in: storageText, markup: document.markup, state: state)
-        return MarkdownDisplayState(
-            mode: mode,
-            storage: state.storage,
-            display: state.display,
-            segments: state.segments,
-            wikiLinkMetadata: metadata,
-            activeTokenIndices: activeTokenIndices,
-            sourceRevealTokenIndices: sourceRevealTokenIndices,
-            sourceRevealRanges: sourceRevealRanges,
-            sourcePreviewSuppressedTokenIndices: sourcePreviewSuppressedTokenIndices,
-            documentModel: documentModel
         )
     }
 
@@ -1180,14 +1151,15 @@ public enum MarkdownDisplayService {
         documentURL: URL? = nil
     ) -> MarkdownDisplayState {
         let expandedTokenIndices = activeTokenIndices.union(sourceRevealTokenIndices)
-        let expandedBlockIDs = Set(parsedDocument.markup.descendants(includingSelf: true).compactMap { node -> MarkdownBlockID? in
-            guard let tokenIndex = node.tokenIndex,
-                  expandedTokenIndices.contains(tokenIndex) else {
-                return nil
+        var expandedBlockIDs: Set<MarkdownBlockID> = []
+        if !expandedTokenIndices.isEmpty {
+            for node in parsedDocument.markup.descendants(includingSelf: true) {
+                if let index = node.tokenIndex, expandedTokenIndices.contains(index) {
+                    expandedBlockIDs.insert(MarkdownBlockID(node.range))
+                }
             }
-            return MarkdownBlockID(node.range)
-        })
-        let documentModel = MarkdownDocumentModel.build(
+        }
+        let documentModel = expandedBlockIDs.isEmpty ? parsedDocument.model : MarkdownDocumentModel.build(
             from: parsedDocument.text,
             markup: parsedDocument.markup,
             expandedBlockIDs: expandedBlockIDs
@@ -1579,19 +1551,23 @@ public enum MarkdownDisplayService {
         var segments: [MarkdownDisplaySegment] = []
         var cursor = 0
         var displayLocation = 0
+        var blocks = BlockCursor(documentModel.sourceMapping)
 
         func appendVisibleStorage(_ range: NSRange) {
-            guard range.length > 0 else { return }
-            for blockRange in blockAwareStorageRanges(intersecting: range, documentModel: documentModel) {
-                guard blockRange.range.length > 0 else { continue }
-                display.append(nsStorage.substring(with: blockRange.range))
+            var location = range.location
+            while location < NSMaxRange(range) {
+                let block = blocks.advance(to: location)
+                let end = min(block.end, NSMaxRange(range))
+                let piece = NSRange(location: location, length: end - location)
+                display.append(nsStorage.substring(with: piece))
                 segments.append(MarkdownDisplaySegment(
-                    displayRange: NSRange(location: displayLocation, length: blockRange.range.length),
-                    storageRange: blockRange.range,
+                    displayRange: NSRange(location: displayLocation, length: piece.length),
+                    storageRange: piece,
                     kind: .text,
-                    blockID: blockRange.blockID
+                    blockID: block.id
                 ))
-                displayLocation += blockRange.range.length
+                displayLocation += piece.length
+                location = end
             }
         }
 
@@ -1607,15 +1583,16 @@ public enum MarkdownDisplayService {
 
             if let replacement = operation.replacement, !replacement.isEmpty {
                 let replacementLength = (replacement as NSString).length
+                var blockID = blocks.advance(to: operation.storageRange.location).id
+                if blockID == nil, operation.storageRange.length > 0 {
+                    blockID = blocks.advance(to: NSMaxRange(operation.storageRange) - 1).id
+                }
                 display.append(replacement)
                 segments.append(MarkdownDisplaySegment(
                     displayRange: NSRange(location: displayLocation, length: replacementLength),
                     storageRange: operation.storageRange,
                     kind: operation.kind ?? .text,
-                    blockID: blockID(
-                        for: operation.storageRange,
-                        documentModel: documentModel
-                    )
+                    blockID: blockID
                 ))
                 displayLocation += replacementLength
             }
@@ -1641,49 +1618,41 @@ public enum MarkdownDisplayService {
         )
     }
 
-    private static func blockAwareStorageRanges(
-        intersecting range: NSRange,
-        documentModel: MarkdownDocumentModel
-    ) -> [(range: NSRange, blockID: MarkdownBlockID?)] {
-        guard range.location != NSNotFound, range.length > 0 else { return [] }
-        let lower = range.location
-        let upper = NSMaxRange(range)
-        var boundaries: Set<Int> = [lower, upper]
-        for entry in documentModel.sourceMapping.entries {
-            let sourceRange = entry.sourceRange.nsRange
-            guard NSIntersectionRange(sourceRange, range).length > 0 else { continue }
-            boundaries.insert(max(lower, sourceRange.location))
-            boundaries.insert(min(upper, NSMaxRange(sourceRange)))
-        }
-        let sorted = boundaries.sorted()
-        var result: [(range: NSRange, blockID: MarkdownBlockID?)] = []
-        for index in sorted.indices.dropLast() {
-            let start = sorted[index]
-            let end = sorted[sorted.index(after: index)]
-            guard end > start else { continue }
-            let piece = NSRange(location: start, length: end - start)
-            result.append((
-                range: piece,
-                blockID: blockID(for: piece, documentModel: documentModel)
-            ))
-        }
-        return result
-    }
+    // Display operations visit storage in order. Keep only the overlapping
+    // blocks and stop each text segment at the next start or end boundary.
+    private struct BlockCursor {
+        private let entries: [SourceMapping.Entry]
+        private var index = 0
+        private var active: [SourceMapping.Entry] = []
 
-    private static func blockID(
-        for storageRange: NSRange,
-        documentModel: MarkdownDocumentModel
-    ) -> MarkdownBlockID? {
-        guard storageRange.location != NSNotFound else { return nil }
-        if storageRange.length == 0 {
-            return documentModel.block(containingStorageLocation: storageRange.location)?.id
+        init(_ mapping: SourceMapping) {
+            entries = mapping.entries.filter { $0.sourceRange.nsRange.length > 0 }
+                .sorted { $0.sourceRange.nsRange.location < $1.sourceRange.nsRange.location }
         }
-        let location = storageRange.location
-        if let block = documentModel.block(containingStorageLocation: location) {
-            return block.id
+
+        mutating func advance(to location: Int) -> (id: MarkdownBlockID?, end: Int) {
+            active.removeAll { NSMaxRange($0.sourceRange.nsRange) <= location }
+            while index < entries.count, entries[index].sourceRange.nsRange.location <= location {
+                let entry = entries[index]
+                if NSMaxRange(entry.sourceRange.nsRange) > location {
+                    active.append(entry)
+                }
+                index += 1
+            }
+            var end = index < entries.count ? entries[index].sourceRange.nsRange.location : Int.max
+            var owner: SourceMapping.Entry?
+            for entry in active {
+                let range = entry.sourceRange.nsRange
+                end = min(end, NSMaxRange(range))
+                // Match SourceMapping.blockID(containingStorageLocation:).
+                if let current = owner?.sourceRange.nsRange,
+                   range.length > current.length || (range.length == current.length && range.location <= current.location) {
+                    continue
+                }
+                owner = entry
+            }
+            return (owner?.blockID, end)
         }
-        let endLocation = max(storageRange.location, NSMaxRange(storageRange) - 1)
-        return documentModel.block(containingStorageLocation: endLocation)?.id
     }
 
     private static func tableDisplayOperations(

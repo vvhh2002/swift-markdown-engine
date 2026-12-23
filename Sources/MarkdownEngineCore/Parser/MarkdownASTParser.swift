@@ -51,7 +51,9 @@ enum MarkdownASTParser {
         pattern: #"(?i)(?:https?://|www\.)[^\s<>\[\]()]+(?:\([^\s<>\[\]]+\)|[^\s<>\[\]().,;:!?])?"#
     )
     private static let bareEmailRegex = try! NSRegularExpression(
-        pattern: #"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#
+        // Only start at the beginning of a possible local part. Otherwise
+        // a long unbroken word retries the same suffix at every character.
+        pattern: #"(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#
     )
     /// A backslash before an HTML tag, an entity or an emoji shortcode makes the
     /// character after it literal, so none of them may start there.
@@ -1212,6 +1214,11 @@ enum MarkdownASTParser {
         // which no other syntax applies, not even backslash escapes.
         let autolinkMatches = autolinkRegex.matches(in: text, options: [], range: fullRange)
         let autolinkRanges = autolinkMatches.map { $0.range(at: 0) }
+        let bareURLRanges = bareURLRegex.matches(in: text, options: [], range: fullRange)
+            .map { trimmedBareURLRange($0.range, in: nsText) }
+        let bareEmailRanges = text.utf8.contains(0x40)
+            ? bareEmailRegex.matches(in: text, options: [], range: fullRange).map(\.range)
+            : []
         let imageEmbedMatches = imageEmbedRegex.matches(in: text, options: [], range: fullRange)
             .filter { !rangeOverlaps($0.range(at: 0), htmlTagRanges) }
         let imageEmbedRanges = imageEmbedMatches.map { $0.range(at: 0) }
@@ -1235,6 +1242,7 @@ enum MarkdownASTParser {
             nsText: nsText,
             fullRange: fullRange,
             excluding: excludedRanges + inlineCodeRanges + htmlTagRanges + inlineDestinationRanges
+                + autolinkRanges + bareURLRanges + bareEmailRanges
         )
         var nodes: [MarkdownMarkupNode] = []
 
@@ -1479,8 +1487,7 @@ enum MarkdownASTParser {
             markdownLinkRanges.append(full)
         }
 
-        for match in bareURLRegex.matches(in: text, options: [], range: fullRange) {
-            let full = trimmedBareURLRange(match.range(at: 0), in: nsText)
+        for full in bareURLRanges {
             guard full.length > 0,
                   isBareLinkBoundary(full, in: nsText),
                   !rangeOverlaps(
@@ -1499,8 +1506,7 @@ enum MarkdownASTParser {
             markdownLinkRanges.append(full)
         }
 
-        for match in bareEmailRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
+        for full in bareEmailRanges {
             guard full.length > 0,
                   isBareLinkBoundary(full, in: nsText),
                   !rangeOverlaps(
@@ -1868,16 +1874,8 @@ enum MarkdownASTParser {
         fullRange: NSRange,
         excluding excludedRanges: [NSRange]
     ) -> [NSRange] {
+        guard text.utf8.contains(0x5C) else { return [] }
         var keepsBackslashes = excludedRanges
-        for match in autolinkRegex.matches(in: text, options: [], range: fullRange) {
-            keepsBackslashes.append(match.range(at: 0))
-        }
-        for match in bareURLRegex.matches(in: text, options: [], range: fullRange) {
-            keepsBackslashes.append(trimmedBareURLRange(match.range(at: 0), in: nsText))
-        }
-        for match in bareEmailRegex.matches(in: text, options: [], range: fullRange) {
-            keepsBackslashes.append(match.range(at: 0))
-        }
         for match in parenInlineLatexRegex.matches(in: text, options: [], range: fullRange) {
             guard isInlineMathContent(nsText.substring(with: match.range(at: 1))) else { continue }
             keepsBackslashes.append(match.range(at: 0))

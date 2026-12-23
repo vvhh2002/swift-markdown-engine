@@ -36,10 +36,12 @@ public enum MarkdownTypingRules {
             length: min(affectedRange.length, max(0, nsText.length - min(affectedRange.location, nsText.length)))
         )
         let insertionLocation = safeRange.location
-        let isInCodeBlock = text.contains("`") || text.contains("~")
-            ? MarkdownDetection.isInsideCodeBlock(location: insertionLocation, in: text)
+        func insertionIsInCodeBlock() -> Bool {
+            guard text.contains("`") || text.contains("~") else { return false }
+            let tree = markup ?? MarkdownParsedDocument.parse(text, configuration: configuration).markup
+            return MarkdownDetection.isInsideCodeBlock(location: insertionLocation, markup: tree)
                 || isInsideUnclosedCodeFence(in: nsText, location: insertionLocation)
-            : false
+        }
 
         if replacement == "\t",
            let templateEdit = MarkdownTemplateExpansionRules.edit(for: text, selectedRange: safeRange) {
@@ -84,7 +86,7 @@ public enum MarkdownTypingRules {
             }
         }
 
-        if replacement == ">" && safeRange.length == 0 && !isInCodeBlock {
+        if replacement == ">" && safeRange.length == 0 && !insertionIsInCodeBlock() {
             return arrowReplacementEdit(in: nsText, insertionLocation: insertionLocation)
         }
 
@@ -103,7 +105,7 @@ public enum MarkdownTypingRules {
             return autoPairEdit(open: replacement, close: close, affectedRange: safeRange)
         }
 
-        if replacement == "\t" && !isInCodeBlock {
+        if replacement == "\t" && !insertionIsInCodeBlock() {
             return listIndentEdit(
                 in: nsText,
                 affectedRange: safeRange,
@@ -117,6 +119,7 @@ public enum MarkdownTypingRules {
         // would turn the line into an indented code block for every other Markdown reader.
 
         if replacement == "\n" {
+            let isInCodeBlock = insertionIsInCodeBlock()
             if !isInCodeBlock,
                let tableHeaderEdit = MarkdownTableEditingRules.completeTableHeaderEdit(
                 for: text,
@@ -305,7 +308,7 @@ public enum MarkdownTypingRules {
         markup: MarkdownMarkupNode? = nil
     ) -> MarkdownTextEdit? {
         guard !replacement.isEmpty, replacement != "\n" else { return nil }
-        let nodes = (markup ?? MarkdownMarkupParser.parse(text as String))
+        let nodes = (markup ?? MarkdownParsedDocument.parse(text as String).markup)
             .descendants(includingSelf: true)
             .filter { matches($0.kind) }
 

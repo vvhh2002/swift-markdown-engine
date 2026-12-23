@@ -640,6 +640,15 @@ public struct EditorSession: Sendable {
         return document
     }
 
+    // Inverse operations contain UTF-16 offsets into one specific document version.
+    private mutating func invalidateHistoryForReplacement(documentId: String, text: String) {
+        guard state.documentId != documentId || state.sourceText != text else { return }
+        history.removeAll()
+        redoHistory.removeAll()
+        state.revision += 1
+        state.composition = nil
+    }
+
     @discardableResult
     public mutating func replaceExternalState(
         documentId: String? = nil,
@@ -652,7 +661,9 @@ public struct EditorSession: Sendable {
             self.configuration = configuration
         }
         let nextDocumentId = documentId ?? state.documentId
-        let selection = selectedStorageRange ?? state.selection.storageRange
+        let selection = selectedStorageRange ?? (nextDocumentId == state.documentId
+            ? state.selection.storageRange : NSRange(location: 0, length: 0))
+        invalidateHistoryForReplacement(documentId: nextDocumentId, text: text)
         state = Self.makeState(
             documentId: nextDocumentId,
             sourceText: text,
@@ -680,7 +691,18 @@ public struct EditorSession: Sendable {
         composition: EditorCompositionState? = nil
     ) -> EditorState {
         let nextDocumentId = documentId ?? state.documentId
-        let selectionRange = selectedStorageRange ?? state.selection.storageRange
+        guard parsedDocument.matches(text: text, syntaxExtensions: configuration.syntaxExtensions),
+              displayState.storage == text else {
+            return replaceExternalState(
+                documentId: nextDocumentId,
+                text: text,
+                selectedStorageRange: selectedStorageRange,
+                composition: composition
+            )
+        }
+        let selectionRange = selectedStorageRange ?? (nextDocumentId == state.documentId
+            ? state.selection.storageRange : NSRange(location: 0, length: 0))
+        invalidateHistoryForReplacement(documentId: nextDocumentId, text: text)
         let safeSelection = clamped(selectionRange, inLength: (text as NSString).length)
         let selection = EditorSelection.storage(safeSelection, displayState: displayState)
         state = EditorState(
@@ -709,6 +731,7 @@ public struct EditorSession: Sendable {
     ) -> EditorState {
         if let nextDisplayState {
             if state.sourceText != nextDisplayState.storage {
+                invalidateHistoryForReplacement(documentId: state.documentId, text: nextDisplayState.storage)
                 state.parsedDocument = MarkdownParsedDocument.parse(
                     nextDisplayState.storage,
                     configuration: configuration
@@ -726,8 +749,8 @@ public struct EditorSession: Sendable {
             state.activeTokenIndices = nextActiveTokenIndices
         }
 
-        if let selectedStorageRange {
-            state.selection = .storage(selectedStorageRange, displayState: state.displayState)
+        if selectedStorageRange != nil || nextDisplayState != nil {
+            state.selection = .storage(selectedStorageRange ?? state.selection.storageRange, displayState: state.displayState)
         }
         return state
     }
